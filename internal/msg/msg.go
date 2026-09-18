@@ -1,0 +1,139 @@
+// Package msg 定义客户端与服务端之间的控制消息协议。
+//
+// 传输封帧：每条消息为 [4 字节大端长度][JSON 负载]。
+// 工作连接（用于承载真实业务流量）在发送 NewWorkConn 之后即转为裸字节流透传。
+package msg
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+)
+
+// 消息类型常量。
+const (
+	TypeLogin          = "login"
+	TypeLoginResp      = "loginResp"
+	TypeNewProxy       = "newProxy"
+	TypeNewProxyResp   = "newProxyResp"
+	TypeCloseProxy     = "closeProxy"
+	TypeReqWorkConn    = "reqWorkConn"
+	TypeNewWorkConn    = "newWorkConn"
+	TypePing           = "ping"
+	TypePong           = "pong"
+	TypeCloseClient    = "closeClient"
+	TypeLog            = "log"
+)
+
+// 通用错误，便于上层判断。
+var (
+	ErrMsgTooLarge = errors.New("message too large")
+	ErrClosed      = errors.New("connection closed")
+)
+
+// maxMsgLen 限制单条控制消息大小，防止异常客户端撑爆内存。
+const maxMsgLen = 4 << 20 // 4 MiB
+
+// Message 是所有控制消息的统一信封。
+// Type 指明消息种类，其余字段按需用 JSON 承载。
+type Message struct {
+	Type string `json:"type"`
+
+	// Login
+	Token     string `json:"token,omitempty"`
+	Hostname  string `json:"hostname,omitempty"`
+	OS        string `json:"os,omitempty"`
+	Arch      string `json:"arch,omitempty"`
+	Version   string `json:"version,omitempty"`
+	Timestamp int64  `json:"timestamp,omitempty"`
+	// InstanceID 客户端进程级唯一标识。
+	// 服务端用它区分「同一客户端重连」与「同主机上的不同客户端」，
+	// 避免后者被误判为重复登录而互相踢除。
+	InstanceID string `json:"instanceId,omitempty"`
+
+	// LoginResp
+	RunID  string `json:"runId,omitempty"`
+	Server string `json:"server,omitempty"`
+
+	// Proxy 配置
+	Proxies []*ProxyConf `json:"proxies,omitempty"`
+
+	// NewProxyResp / 通用
+	RemoteAddr string `json:"remoteAddr,omitempty"`
+	ProxyName  string `json:"proxyName,omitempty"`
+	Error      string `json:"error,omitempty"`
+
+	// Log
+	Content string `json:"content,omitempty"`
+	Level   string `json:"level,omitempty"`
+}
+
+// ProxyConf 描述一条端口映射（隧道）。
+type ProxyConf struct {
+	Name       string `json:"name"`
+	Type       string `json:"type"`       // tcp / udp / http / https
+	LocalIP    string `json:"localIp"`    // 内网目标地址，默认 127.0.0.1
+	LocalPort  int    `json:"localPort"`  // 内网目标端口
+	RemotePort int    `json:"remotePort"` // 服务端对外端口，0 表示自动分配
+	CustomDomain string `json:"customDomain,omitempty"` // http(s) 类型：绑定域名
+	SubDomain    string `json:"subDomain,omitempty"`    // http(s) 类型：子域名前缀
+	Locations    string `json:"locations,omitempty"`    // 预留：URL 路由
+	Encryption   bool   `json:"encryption,omitempty"`   // 预留：工作流加密
+	Compression  bool   `json:"compression,omitempty"`  // 预留：工作流压缩
+	BandwidthLimit string `json:"bandwidthLimit,omitempty"` // 预留：带宽限制，如 "1MB"
+	Enabled    bool   `json:"enabled"`
+}
+
+// ReadMsgInto 从连接读取一条完整消息并解析到 m。
+func ReadMsgInto(conn net.Conn, m *Message) error {
+	buf := make([]byte, 4)
+	if _, err := io.ReadFull(conn, buf); err != nil {
+		if errors.Is(err, io.EOF) {
+			return ErrClosed
+		}
+		return err
+	}
+	length := binary.BigEndian.Uint32(buf)
+	if length == 0 {
+		return errors.New("empty message length")
+	}
+	if length > maxMsgLen {
+		return ErrMsgTooLarge
+	}
+	payload := make([]byte, length)
+	if _, err := io.ReadFull(conn, payload); err != nil {
+		if errors.Is(err, io.EOF) {
+			return ErrClosed
+		}
+		return err
+	}
+	return json.Unmarshal(payload, m)
+}
+
+// ReadMsg 读取并返回一条新消息。
+func ReadMsg(conn net.Conn) (*Message, error) {
+	m := &Message{}
+	if err := ReadMsgInto(conn, m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// WriteMsg 把消息编码后写入连接。
+func WriteMsg(conn net.Conn, m any) error {
+	payload, err := json.Marshal(m)
+	if err != nil {
+		return fmt.Errorf("marshal message: %w", err)
+	}
+	if len(payload) > maxMsgLen {
+		return ErrMsgTooLarge
+	}
+	buf := make([]byte, 4+len(payload))
+	binary.BigEndian.PutUint32(buf, uint32(len(payload)))
+	copy(buf[4:], payload)
+	_, err = conn.Write(buf)
+	return err
+}

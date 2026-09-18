@@ -1,0 +1,451 @@
+// Package server 实现内网穿透服务端：
+// 接受客户端控制连接与工作连接、管理多客户端与多隧道、
+// 对外监听远端端口并把流量经工作连接转发回客户端内网服务，
+// 同时提供 Web 管理面板。
+package server
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"tunnel/internal/config"
+	"tunnel/internal/log"
+	"tunnel/internal/msg"
+	"tunnel/internal/util"
+)
+
+// Version 程序版本号。
+const Version = "1.0.0"
+
+// Server 服务端实例。
+type Server struct {
+	store *config.Store[config.ServerConfig]
+
+	bindListener net.Listener
+	vhostHTTP    net.Listener // HTTP 域名路由监听
+	vhostHTTPS   net.Listener // HTTPS 域名路由监听（TLS 透传，按 SNI 路由）
+
+	ctlHub *ControlHub
+
+	// 待匹配的工作连接：reqID -> 通道
+	pendingMu   sync.Mutex
+	pendingWork map[string]chan net.Conn
+
+	// 远端端口占用登记：port -> 拥有者 runID
+	portMu   sync.Mutex
+	portUsed map[int]string
+
+	// HTTP 域名路由表：host -> *Proxy
+	vhostMu      sync.RWMutex
+	vhostHTTPmap map[string]*Proxy
+	// HTTPS 域名路由表：SNI -> *Proxy（TLS 透传，服务端不解密）
+	vhostHTTPSmap map[string]*Proxy
+
+	closeCh chan struct{}
+	closed  bool
+	closeMu sync.Mutex
+}
+
+// New 创建服务端实例。
+func New(store *config.Store[config.ServerConfig]) *Server {
+	cfg := store.Get()
+	log.SetLevel(log.ParseLevel(cfg.LogLevel))
+	return &Server{
+		store:         store,
+		ctlHub:        newControlHub(),
+		pendingWork:   make(map[string]chan net.Conn),
+		portUsed:      make(map[int]string),
+		vhostHTTPmap:  make(map[string]*Proxy),
+		vhostHTTPSmap: make(map[string]*Proxy),
+		closeCh:       make(chan struct{}),
+	}
+}
+
+// Config 返回当前服务端配置。
+func (s *Server) Config() config.ServerConfig { return s.store.Get() }
+
+// Hub 暴露控制中枢给面板使用。
+func (s *Server) Hub() *ControlHub { return s.ctlHub }
+
+// Run 启动所有监听并阻塞运行，直到出错或被 Close。
+func (s *Server) Run() error {
+	cfg := s.store.Get()
+
+	addr := net.JoinHostPort(cfg.BindAddr, strconv.Itoa(cfg.BindPort))
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("监听客户端端口 %s 失败: %w", addr, err)
+	}
+	s.bindListener = ln
+	log.Infof("服务端已启动，客户端接入端口 %s", addr)
+
+	// HTTP 域名路由
+	if cfg.VhostHTTPPort > 0 {
+		if vl, err := net.Listen("tcp", net.JoinHostPort(cfg.BindAddr, strconv.Itoa(cfg.VhostHTTPPort))); err == nil {
+			s.vhostHTTP = vl
+			go s.acceptVHostHTTP(vl)
+			log.Infof("HTTP 域名路由监听 :%d", cfg.VhostHTTPPort)
+		} else {
+			log.Warnf("HTTP 域名路由 :%d 监听失败: %v", cfg.VhostHTTPPort, err)
+		}
+	}
+
+	// HTTPS 域名路由（TLS 透传，按 SNI 路由）
+	if cfg.VhostHTTPSPort > 0 {
+		if vl, err := net.Listen("tcp", net.JoinHostPort(cfg.BindAddr, strconv.Itoa(cfg.VhostHTTPSPort))); err == nil {
+			s.vhostHTTPS = vl
+			go s.acceptVHostHTTPS(vl)
+			log.Infof("HTTPS 域名路由监听 :%d", cfg.VhostHTTPSPort)
+		} else {
+			log.Warnf("HTTPS 域名路由 :%d 监听失败: %v", cfg.VhostHTTPSPort, err)
+		}
+	}
+
+	go s.acceptLoop(ln)
+
+	<-s.closeCh
+	return nil
+}
+
+// vhostEnabled 是否启用域名路由（存在 http/https 类型隧道或配置了 subDomainHost）。
+func (s *Server) vhostEnabled() bool {
+	return s.store.Get().SubDomainHost != ""
+}
+
+// acceptLoop 接受客户端连接，读取首包类型后分发。
+func (s *Server) acceptLoop(ln net.Listener) {
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			if s.isClosed() {
+				return
+			}
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Temporary() {
+				continue
+			}
+			log.Errorf("接受连接失败: %v", err)
+			continue
+		}
+		go s.handleNewConn(conn)
+	}
+}
+
+// handleNewConn 读取首包，区分控制连接（login）与工作连接（newWorkConn）。
+func (s *Server) handleNewConn(conn net.Conn) {
+	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+	first, err := msg.ReadMsg(conn)
+	_ = conn.SetReadDeadline(time.Time{})
+	if err != nil {
+		log.Debugf("读取首包失败 %s: %v", conn.RemoteAddr(), err)
+		_ = conn.Close()
+		return
+	}
+
+	switch first.Type {
+	case msg.TypeLogin:
+		s.handleLogin(conn, first)
+	case msg.TypeNewWorkConn:
+		s.handleWorkConn(conn, first)
+	default:
+		log.Warnf("未知首包类型 %q from %s", first.Type, conn.RemoteAddr())
+		_ = msg.WriteMsg(conn, &msg.Message{Type: msg.TypeLoginResp, Error: "invalid first packet"})
+		_ = conn.Close()
+	}
+}
+
+// handleLogin 处理客户端登录，建立控制连接。
+func (s *Server) handleLogin(conn net.Conn, m *msg.Message) {
+	cfg := s.store.Get()
+	remote := conn.RemoteAddr().String()
+
+	if cfg.Token != "" && m.Token != cfg.Token {
+		log.Warnf("令牌校验失败 from %s", remote)
+		_ = msg.WriteMsg(conn, &msg.Message{Type: msg.TypeLoginResp, Error: "token 不正确"})
+		_ = conn.Close()
+		return
+	}
+
+	runID := util.RandomToken(8)
+	ctl := newControl(s, runID, conn, m)
+
+	// 同一客户端（以 hostname+ip 标识）重复登录时，踢掉旧的
+	if old := s.ctlHub.GetByFingerprint(ctl.fingerprint()); old != nil && old.runID != runID {
+		log.Infof("客户端 %s 重复登录，关闭旧连接", ctl.fingerprint())
+		old.Close()
+	}
+
+	if err := s.ctlHub.Register(ctl); err != nil {
+		_ = msg.WriteMsg(conn, &msg.Message{Type: msg.TypeLoginResp, Error: err.Error()})
+		_ = conn.Close()
+		return
+	}
+
+	resp := &msg.Message{
+		Type:   msg.TypeLoginResp,
+		RunID:  runID,
+		Server: fmt.Sprintf("%s:%d", cfg.BindAddr, cfg.BindPort),
+	}
+	if err := msg.WriteMsg(conn, resp); err != nil {
+		log.Errorf("发送登录响应失败: %v", err)
+		s.ctlHub.Unregister(ctl)
+		_ = conn.Close()
+		return
+	}
+
+	log.Infof("客户端已接入: name=%s os=%s arch=%s ip=%s runID=%s",
+		m.Hostname, m.OS, m.Arch, remote, runID)
+
+	ctl.Run() // 阻塞，直到连接断开
+}
+
+// handleWorkConn 把新到达的工作连接按 reqID 投递给等待方。
+func (s *Server) handleWorkConn(conn net.Conn, m *msg.Message) {
+	cfg := s.store.Get()
+	if cfg.Token != "" && m.Token != cfg.Token {
+		log.Warnf("工作连接令牌校验失败 from %s", conn.RemoteAddr())
+		_ = conn.Close()
+		return
+	}
+
+	s.pendingMu.Lock()
+	ch, ok := s.pendingWork[m.RunID] // 复用 RunID 字段承载 reqID
+	if ok {
+		delete(s.pendingWork, m.RunID)
+	}
+	s.pendingMu.Unlock()
+
+	if !ok {
+		log.Debugf("收到无主工作连接 reqID=%s，关闭", m.RunID)
+		_ = conn.Close()
+		return
+	}
+
+	select {
+	case ch <- conn:
+	default:
+		_ = conn.Close()
+	}
+}
+
+// GetWorkConn 向指定客户端请求一条工作连接，并等待其回连。
+// proxyName 用于客户端侧日志。超时未返回则报错。
+func (s *Server) GetWorkConn(ctl *Control, proxyName string, timeout time.Duration) (net.Conn, error) {
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	reqID := util.RandomToken(8)
+	ch := make(chan net.Conn, 1)
+
+	s.pendingMu.Lock()
+	s.pendingWork[reqID] = ch
+	s.pendingMu.Unlock()
+
+	defer func() {
+		s.pendingMu.Lock()
+		delete(s.pendingWork, reqID)
+		s.pendingMu.Unlock()
+	}()
+
+	if err := ctl.SendMsg(&msg.Message{Type: msg.TypeReqWorkConn, RunID: reqID, ProxyName: proxyName}); err != nil {
+		return nil, fmt.Errorf("请求工作连接失败: %w", err)
+	}
+
+	select {
+	case conn := <-ch:
+		return conn, nil
+	case <-time.After(timeout):
+		return nil, errors.New("等待客户端工作连接超时")
+	case <-ctl.closed:
+		return nil, errors.New("客户端连接已关闭")
+	}
+}
+
+// ============================================================
+// 远端端口分配与管理
+// ============================================================
+
+// allowRanges 解析 allowPorts 配置，如 "2000-3000,4000,5000-6000"。
+type portRange struct{ start, end int }
+
+func parseAllowPorts(spec string) []portRange {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return nil
+	}
+	var ranges []portRange
+	for _, part := range strings.Split(spec, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if idx := strings.Index(part, "-"); idx >= 0 {
+			lo, err1 := strconv.Atoi(strings.TrimSpace(part[:idx]))
+			hi, err2 := strconv.Atoi(strings.TrimSpace(part[idx+1:]))
+			if err1 == nil && err2 == nil && lo > 0 && hi >= lo {
+				ranges = append(ranges, portRange{lo, hi})
+			}
+			continue
+		}
+		p, err := strconv.Atoi(part)
+		if err == nil && p > 0 {
+			ranges = append(ranges, portRange{p, p})
+		}
+	}
+	return ranges
+}
+
+// portAllowed 判断端口是否在允许范围内（未配置 allowPorts 则全部允许）。
+func (s *Server) portAllowed(port int) bool {
+	ranges := parseAllowPorts(s.store.Get().AllowPorts)
+	if len(ranges) == 0 {
+		return port > 0 && port <= 65535
+	}
+	for _, r := range ranges {
+		if port >= r.start && port <= r.end {
+			return true
+		}
+	}
+	return false
+}
+
+// reservePort 为某客户端占用一个远端端口。port==0 时自动分配。
+func (s *Server) reservePort(runID string, port int) (int, error) {
+	s.portMu.Lock()
+	defer s.portMu.Unlock()
+
+	if port > 0 {
+		if !s.portAllowed(port) {
+			return 0, fmt.Errorf("端口 %d 不在服务端允许范围 %s 内", port, s.store.Get().AllowPorts)
+		}
+		if owner, ok := s.portUsed[port]; ok && owner != runID {
+			return 0, fmt.Errorf("端口 %d 已被其他客户端占用", port)
+		}
+		s.portUsed[port] = runID
+		return port, nil
+	}
+
+	// 自动分配：优先在 allowPorts 范围内找，否则在 10000-60000 找
+	ranges := parseAllowPorts(s.store.Get().AllowPorts)
+	if len(ranges) == 0 {
+		ranges = []portRange{{10000, 60000}}
+	}
+	for _, r := range ranges {
+		for p := r.start; p <= r.end; p++ {
+			if _, used := s.portUsed[p]; used {
+				continue
+			}
+			if !util.IsPortAvailable(p) {
+				continue
+			}
+			s.portUsed[p] = runID
+			return p, nil
+		}
+	}
+	return 0, errors.New("无可用远端端口，请检查 allowPorts 配置")
+}
+
+// releasePort 释放某客户端占用的指定端口。
+func (s *Server) releasePort(runID string, port int) {
+	s.portMu.Lock()
+	defer s.portMu.Unlock()
+	if port <= 0 {
+		return
+	}
+	if owner, ok := s.portUsed[port]; ok && owner == runID {
+		delete(s.portUsed, port)
+	}
+}
+
+// releaseClientPorts 释放某客户端占用的所有端口。
+func (s *Server) releaseClientPorts(runID string) {
+	s.portMu.Lock()
+	defer s.portMu.Unlock()
+	for p, owner := range s.portUsed {
+		if owner == runID {
+			delete(s.portUsed, p)
+		}
+	}
+}
+
+// registerVHost 登记域名路由，isHTTPS 区分 HTTP/HTTPS。
+func (s *Server) registerVHost(host string, p *Proxy, isHTTPS bool) error {
+	s.vhostMu.Lock()
+	defer s.vhostMu.Unlock()
+	if host == "" {
+		return errors.New("域名为空")
+	}
+	host = strings.ToLower(strings.TrimSpace(host))
+	routeMap := s.vhostHTTPmap
+	if isHTTPS {
+		routeMap = s.vhostHTTPSmap
+	}
+	if _, ok := routeMap[host]; ok {
+		return fmt.Errorf("域名 %s 已被占用", host)
+	}
+	routeMap[host] = p
+	return nil
+}
+
+// unregisterVHost 注销域名路由，isHTTPS 区分 HTTP/HTTPS。
+func (s *Server) unregisterVHost(host string, isHTTPS bool) {
+	s.vhostMu.Lock()
+	defer s.vhostMu.Unlock()
+	host = strings.ToLower(strings.TrimSpace(host))
+	routeMap := s.vhostHTTPmap
+	if isHTTPS {
+		routeMap = s.vhostHTTPSmap
+	}
+	delete(routeMap, host)
+}
+
+// lookupVHost 按域名查找隧道，isHTTPS 区分 HTTP/HTTPS。
+func (s *Server) lookupVHost(host string, isHTTPS bool) *Proxy {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if idx := strings.LastIndex(host, ":"); idx > 0 {
+		host = host[:idx]
+	}
+	s.vhostMu.RLock()
+	defer s.vhostMu.RUnlock()
+	routeMap := s.vhostHTTPmap
+	if isHTTPS {
+		routeMap = s.vhostHTTPSmap
+	}
+	return routeMap[host]
+}
+
+// isClosed 服务端是否已关闭。
+func (s *Server) isClosed() bool {
+	s.closeMu.Lock()
+	defer s.closeMu.Unlock()
+	return s.closed
+}
+
+// Close 优雅关闭服务端。
+func (s *Server) Close() {
+	s.closeMu.Lock()
+	if s.closed {
+		s.closeMu.Unlock()
+		return
+	}
+	s.closed = true
+	s.closeMu.Unlock()
+
+	close(s.closeCh)
+	if s.bindListener != nil {
+		_ = s.bindListener.Close()
+	}
+	if s.vhostHTTP != nil {
+		_ = s.vhostHTTP.Close()
+	}
+	if s.vhostHTTPS != nil {
+		_ = s.vhostHTTPS.Close()
+	}
+	s.ctlHub.CloseAll()
+	log.Infof("服务端已关闭")
+}

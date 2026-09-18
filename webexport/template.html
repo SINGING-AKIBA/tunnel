@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tunnel 客户端控制台</title>
+<style>
+/* ============================================================
+   Aurora Design System v1.0.2 · 完整令牌与组件样式（已内联）
+   ============================================================ */
+/*__AURORA_CSS__*/
+</style>
+</head>
+<body>
+
+<div class="topbar-progress" id="topProgress"><div class="progress__bar"></div></div>
+
+<!-- ============================================================
+     登录视图
+     ============================================================ -->
+<div class="login-page hidden" id="loginView">
+  <div class="login-card">
+    <div class="login-card__brand">
+      <div class="brand__mark" data-brand-mark>T</div>
+      <div class="login-card__title" data-brand-name>Tunnel 客户端</div>
+      <div class="login-card__sub" data-brand-sub>客户端管理面板</div>
+    </div>
+
+    <form id="loginForm" novalidate>
+      <div class="field" id="field-user">
+        <label class="field__label" for="user">用户名</label>
+        <input class="input" id="user" name="user" autocomplete="username" placeholder="请输入用户名" value="admin">
+        <div class="field__error"><span></span></div>
+      </div>
+
+      <div class="field" id="field-pwd">
+        <label class="field__label" for="pwd">密码</label>
+        <input class="input" id="pwd" name="pwd" type="password" autocomplete="current-password" placeholder="请输入密码">
+        <div class="field__error"><span></span></div>
+      </div>
+
+      <div id="loginDemoHint" class="hidden" style="margin-bottom:var(--space-4)"></div>
+      <div id="loginError" class="hidden" style="margin-bottom:var(--space-4)"></div>
+
+      <button class="btn btn--primary btn--block" id="loginBtn" type="submit">登录</button>
+    </form>
+  </div>
+</div>
+
+<!-- ============================================================
+     主应用视图
+     ============================================================ -->
+<div class="app hidden" id="appView">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand__mark" data-brand-mark>T</div>
+      <div>
+        <div class="brand__name" data-brand-name>Tunnel 客户端</div>
+        <div class="brand__ver" id="versionTag">v1.0.0</div>
+      </div>
+    </div>
+
+    <nav class="nav">
+      <div class="nav__group">运行状态</div>
+      <button class="nav__item is-active" data-view="overview">
+        <span data-icon="gauge"></span>连接概览
+      </button>
+      <button class="nav__item" data-view="proxies">
+        <span data-icon="tunnel"></span>端口映射<span class="nav__count" id="navProxies">0</span>
+      </button>
+
+      <div class="nav__group">管理</div>
+      <button class="nav__item" data-view="config">
+        <span data-icon="settings"></span>客户端配置
+      </button>
+      <button class="nav__item" data-view="logs">
+        <span data-icon="terminal"></span>运行日志
+      </button>
+    </nav>
+
+    <div class="sidebar__footer">
+      <div id="demoBadge" class="hidden" style="margin-bottom:var(--space-2)">
+        <span class="badge badge--warning" style="width:100%;justify-content:center">演示模式 · 内置模拟数据</span>
+      </div>
+      <div class="row" style="justify-content:space-between">
+        <span class="sync-chip" data-sync-chip>
+          <span class="sync-dot sync-dot--pending"></span><span data-sync-label>连接中</span>
+        </span>
+        <button class="theme-toggle" data-theme-toggle aria-label="切换主题"></button>
+      </div>
+      <button class="btn btn--secondary btn--sm btn--block" id="reloadConnBtn">
+        <span data-icon="refresh"></span>立即重连
+      </button>
+      <button class="btn btn--tertiary btn--sm btn--block" id="logoutBtn">
+        <span data-icon="logout"></span>退出登录
+      </button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="offline-banner" data-offline-banner>
+      <span data-icon="wifiOff"></span>
+      <span>无法连接后端服务，面板数据可能不是最新</span>
+      <button class="btn btn--secondary btn--sm" id="offlineRetryBtn">重新加载</button>
+    </div>
+
+    <!-- ---------- 连接概览 ---------- -->
+    <section class="view" data-view-panel="overview">
+      <div class="topbar">
+        <div>
+          <div class="topbar__title">连接概览</div>
+          <div class="topbar__sub">客户端与服务端的连接状态</div>
+        </div>
+        <div class="topbar__spacer"></div>
+        <button class="btn btn--secondary btn--sm" data-refresh="overview"><span data-icon="refresh"></span>刷新</button>
+      </div>
+
+      <div class="grid grid--4" id="statGrid"></div>
+
+      <div class="card" style="margin-top:var(--space-4)" id="statusCard">
+        <div class="card__head">
+          <div>
+            <div class="card__title">连接状态</div>
+            <div class="card__sub">客户端主动建连到服务端，断线后自动重连</div>
+          </div>
+        </div>
+        <div id="statusBody"></div>
+      </div>
+
+      <div class="card" style="margin-top:var(--space-4)">
+        <div class="card__head">
+          <div>
+            <div class="card__title">链路拓扑</div>
+            <div class="card__sub">内网服务 ← 客户端 ← 服务端 ← 公网访客</div>
+          </div>
+        </div>
+        <div class="topo">
+          <div class="topo__node">公网访客<small>访问远端端口/域名</small></div>
+          <span class="topo__arrow">→</span>
+          <div class="topo__node" id="topoServer">服务端<small>加载中</small></div>
+          <span class="topo__arrow">→</span>
+          <div class="topo__node" id="topoClient">本客户端<small>—</small></div>
+          <span class="topo__arrow">→</span>
+          <div class="topo__node" id="topoLocal">内网服务<small>0 条映射</small></div>
+        </div>
+      </div>
+
+      <div class="card hidden" style="margin-top:var(--space-4)" id="statePlayground">
+        <div class="card__head">
+          <div>
+            <div class="card__title">状态预览</div>
+            <div class="card__sub">演示模式专属：预览设计体系要求的各类界面状态</div>
+          </div>
+        </div>
+        <div class="row" style="margin-bottom:var(--space-4)">
+          <button class="btn btn--secondary btn--sm" data-preview="default">正常</button>
+          <button class="btn btn--secondary btn--sm" data-preview="loading">加载中</button>
+          <button class="btn btn--secondary btn--sm" data-preview="empty">空状态</button>
+          <button class="btn btn--secondary btn--sm" data-preview="error">错误</button>
+          <button class="btn btn--secondary btn--sm" data-preview="offline">离线</button>
+        </div>
+        <div id="previewStage" style="border:1px dashed var(--border-strong);border-radius:var(--radius-md);padding:var(--space-4);min-height:180px"></div>
+      </div>
+    </section>
+
+    <!-- ---------- 端口映射 ---------- -->
+    <section class="view hidden" data-view-panel="proxies">
+      <div class="topbar">
+        <div>
+          <div class="topbar__title">端口映射</div>
+          <div class="topbar__sub">把内网服务暴露到服务端，支持多条映射</div>
+        </div>
+        <div class="topbar__spacer"></div>
+        <button class="btn btn--primary btn--sm" id="addProxyBtn"><span data-icon="plus"></span>添加映射</button>
+        <button class="btn btn--secondary btn--sm" data-refresh="proxies"><span data-icon="refresh"></span>刷新</button>
+      </div>
+      <div class="card" style="padding:0;overflow:hidden">
+        <div id="proxiesBody"></div>
+      </div>
+    </section>
+
+    <!-- ---------- 客户端配置 ---------- -->
+    <section class="view hidden" data-view-panel="config">
+      <div class="topbar">
+        <div>
+          <div class="topbar__title">客户端配置</div>
+          <div class="topbar__sub">服务端连接参数与面板设置</div>
+        </div>
+      </div>
+      <div class="card">
+        <form id="configForm" novalidate>
+          <div class="form-grid">
+            <div class="field">
+              <label class="field__label" for="cfgServerAddr">服务端地址<span class="req">*</span></label>
+              <input class="input input--mono" id="cfgServerAddr" placeholder="127.0.0.1">
+              <div class="field__hint">服务端公网 IP 或域名</div>
+              <div class="field__error"><span></span></div>
+            </div>
+            <div class="field">
+              <label class="field__label" for="cfgServerPort">服务端端口<span class="req">*</span></label>
+              <input class="input input--mono" id="cfgServerPort" type="number" min="1" max="65535" placeholder="7000">
+              <div class="field__hint">对应服务端的客户端接入端口</div>
+              <div class="field__error"><span></span></div>
+            </div>
+            <div class="field">
+              <label class="field__label" for="cfgToken">接入令牌</label>
+              <input class="input input--mono" id="cfgToken" placeholder="与服务端保持一致">
+              <div class="field__hint">服务端启用 token 校验时必填；保持 ******** 表示不修改</div>
+            </div>
+            <div class="field">
+              <label class="field__label" for="cfgDashboardPort">面板端口</label>
+              <input class="input input--mono" id="cfgDashboardPort" type="number" min="1" max="65535" placeholder="7400">
+              <div class="field__hint">本地 Web 面板端口，修改后需重启客户端</div>
+              <div class="field__error"><span></span></div>
+            </div>
+            <div class="field">
+              <label class="field__label" for="cfgDashboardUser">面板用户名</label>
+              <input class="input" id="cfgDashboardUser" autocomplete="off">
+            </div>
+            <div class="field">
+              <label class="field__label" for="cfgDashboardPwd">面板密码</label>
+              <input class="input" id="cfgDashboardPwd" type="password" autocomplete="new-password" placeholder="********">
+              <div class="field__hint">保持 ******** 表示不修改</div>
+            </div>
+            <div class="field">
+              <label class="field__label" for="cfgLogLevel">日志级别</label>
+              <select class="select" id="cfgLogLevel">
+                <option value="debug">debug</option>
+                <option value="info">info</option>
+                <option value="warn">warn</option>
+                <option value="error">error</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="configMsg" class="hidden" style="margin-top:var(--space-4)"></div>
+
+          <div class="row" style="margin-top:var(--space-4)">
+            <button class="btn btn--primary" id="saveConfigBtn" type="submit"><span data-icon="check"></span>保存并重连</button>
+            <button class="btn btn--secondary" type="button" id="reloadConfigBtn"><span data-icon="refresh"></span>重新载入</button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <!-- ---------- 日志 ---------- -->
+    <section class="view hidden" data-view-panel="logs">
+      <div class="topbar">
+        <div>
+          <div class="topbar__title">运行日志</div>
+          <div class="topbar__sub">客户端最近 500 条日志</div>
+        </div>
+        <div class="topbar__spacer"></div>
+        <label class="checkbox-row" style="margin:0">
+          <input type="checkbox" id="autoScrollLogs" checked><span>自动滚动到底部</span>
+        </label>
+        <button class="btn btn--secondary btn--sm" data-refresh="logs"><span data-icon="refresh"></span>刷新</button>
+      </div>
+      <div class="card" style="padding:var(--space-3)">
+        <div class="log-viewer" id="logViewer" aria-live="polite"></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- ============================================================
+     隧道编辑弹窗
+     ============================================================ -->
+<div class="modal-mask" id="proxyModal">
+  <div class="modal">
+    <div class="modal__head">
+      <div>
+        <div class="modal__title" id="proxyModalTitle">添加端口映射</div>
+        <div class="modal__sub">把内网地址暴露为服务端的远端端口或域名</div>
+      </div>
+      <button class="modal__close" data-modal-close aria-label="关闭"><span data-icon="close"></span></button>
+    </div>
+
+    <form id="proxyForm" novalidate>
+      <div class="modal__body">
+        <input type="hidden" id="proxyMode" value="add">
+
+        <div class="form-grid">
+          <div class="field">
+            <label class="field__label" for="pName">映射名称<span class="req">*</span></label>
+            <input class="input" id="pName" placeholder="如 ssh / web-dev">
+            <div class="field__hint">同一客户端内唯一，建议用英文与短横线</div>
+            <div class="field__error"><span></span></div>
+          </div>
+          <div class="field">
+            <label class="field__label" for="pType">协议类型<span class="req">*</span></label>
+            <select class="select" id="pType">
+              <option value="tcp">TCP · 端口映射</option>
+              <option value="udp">UDP · 端口映射</option>
+              <option value="http">HTTP · 域名路由</option>
+              <option value="https">HTTPS · 域名路由</option>
+            </select>
+            <div class="field__hint">TCP/UDP 用远端端口访问，HTTP(S) 用域名访问</div>
+          </div>
+          <div class="field">
+            <label class="field__label" for="pLocalIP">内网地址</label>
+            <input class="input input--mono" id="pLocalIP" placeholder="127.0.0.1">
+            <div class="field__hint">留空默认为 127.0.0.1</div>
+          </div>
+          <div class="field">
+            <label class="field__label" for="pLocalPort">内网端口<span class="req">*</span></label>
+            <input class="input input--mono" id="pLocalPort" type="number" min="1" max="65535" placeholder="22">
+            <div class="field__hint">要暴露的本地服务端口</div>
+            <div class="field__error"><span></span></div>
+          </div>
+        </div>
+
+        <hr class="divider">
+
+        <div id="portFields">
+          <div class="field">
+            <label class="field__label" for="pRemotePort">远端端口</label>
+            <div class="input-group">
+              <input class="input input--mono" id="pRemotePort" type="number" min="0" max="65535" placeholder="0">
+              <button class="btn btn--secondary" type="button" id="autoPortBtn">自动分配</button>
+            </div>
+            <div class="field__hint">填 0 或留空表示由服务端自动分配；需在服务端 allowPorts 范围内</div>
+            <div class="field__error"><span></span></div>
+          </div>
+        </div>
+
+        <div id="domainFields" class="hidden">
+          <div class="form-grid">
+            <div class="field">
+              <label class="field__label" for="pCustomDomain">自定义域名</label>
+              <input class="input input--mono" id="pCustomDomain" placeholder="app.example.com">
+              <div class="field__hint">需把该域名解析到服务端 IP</div>
+            </div>
+            <div class="field">
+              <label class="field__label" for="pSubDomain">子域名前缀</label>
+              <input class="input input--mono" id="pSubDomain" placeholder="app">
+              <div class="field__hint">与服务端 subDomainHost 拼接，如 app.example.com</div>
+            </div>
+          </div>
+          <div class="field__hint" style="margin-top:-8px">自定义域名与子域名前缀二选一填写；服务端需配置 subDomainHost 才支持子域名方式。</div>
+        </div>
+
+        <hr class="divider">
+
+        <div class="switch-row">
+          <div>
+            <div class="switch-row__text">启用该映射</div>
+            <div class="switch-row__hint">关闭后配置保留，但不会向服务端建立隧道</div>
+          </div>
+          <input type="checkbox" class="switch" id="pEnabled" checked>
+        </div>
+
+        <div id="proxyFormMsg" class="hidden" style="margin-top:var(--space-4)"></div>
+      </div>
+
+      <div class="modal__foot">
+        <button class="btn btn--secondary" type="button" data-modal-close>取消</button>
+        <button class="btn btn--primary" type="submit" id="proxySubmitBtn"><span data-icon="check"></span>保存并应用</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="toast-host" id="toastHost"></div>
+
+<script>
+/* ============================================================
+   ① 配置区 —— 复用到别的项目时，通常只需要改这里
+   ============================================================ */
+window.TUNNEL_CONFIG = {
+  // 演示模式：true = 使用内置模拟数据，无需任何后端即可打开预览；
+  //           false = 调用真实后端接口
+  demoMode: true,
+
+  // 后端地址。留空表示与页面同源；跨域部署填完整地址，如 "http://127.0.0.1:7400"
+  apiBase: '',
+
+  // 接口路径前缀（真实模式下生效），便于后端路由挂在子路径下
+  apiPrefix: '/api',
+
+  // 品牌信息，替换成你自己项目的名称与标识
+  brand: {
+    mark: 'T',
+    name: 'Tunnel 客户端',
+    sub: '客户端管理面板',
+    version: 'v1.0.0'
+  },
+
+  // 演示模式下的登录凭据（真实模式由后端校验）
+  demoCredentials: { user: 'admin', pwd: 'admin' },
+
+  // 列表自动刷新间隔（毫秒），设为 0 关闭自动刷新
+  refreshInterval: 5000,
+
+  // 请求超时（毫秒）
+  requestTimeout: 15000
+};
+</script>
+
+<script>
+/* ============================================================
+   ② Aurora 设计系统运行时（已内联）
+   ============================================================ */
+/*__AURORA_JS__*/
+</script>
+
+<script>
+/* ============================================================
+   ③ 应用逻辑（已内联）
+   ============================================================ */
+/*__APP_JS__*/
+</script>
+
+</body>
+</html>

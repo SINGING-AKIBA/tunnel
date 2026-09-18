@@ -1,0 +1,541 @@
+package client
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"embed"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"tunnel/internal/config"
+	"tunnel/internal/log"
+	"tunnel/internal/msg"
+	"tunnel/internal/util"
+)
+
+//go:embed all:web
+var webFS embed.FS
+
+// Dashboard 客户端本地 Web 面板。
+type Dashboard struct {
+	client *Client
+	mux    *http.ServeMux
+
+	sessMu   sync.Mutex
+	sessions map[string]time.Time
+}
+
+// NewDashboard 创建客户端面板。
+func NewDashboard(c *Client) *Dashboard {
+	d := &Dashboard{
+		client:   c,
+		mux:      http.NewServeMux(),
+		sessions: make(map[string]time.Time),
+	}
+	d.routes()
+	return d
+}
+
+// Handler 返回面板 HTTP 处理器。
+func (d *Dashboard) Handler() http.Handler { return d.mux }
+
+func (d *Dashboard) routes() {
+	sub, err := fs.Sub(webFS, "web")
+	if err != nil {
+		log.Errorf("加载客户端面板资源失败: %v", err)
+		return
+	}
+	fileServer := http.FileServer(http.FS(sub))
+
+	d.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
+			if !d.authorized(r) {
+				http.ServeFileFS(w, r, sub, "login.html")
+				return
+			}
+			http.ServeFileFS(w, r, sub, "index.html")
+			return
+		}
+		fileServer.ServeHTTP(w, r)
+	})
+
+	d.mux.HandleFunc("/api/login", d.handleLogin)
+	d.mux.HandleFunc("/api/logout", d.handleLogout)
+	d.mux.HandleFunc("/api/status", d.auth(d.handleStatus))
+	d.mux.HandleFunc("/api/proxies", d.auth(d.handleProxies))
+	d.mux.HandleFunc("/api/logs", d.auth(d.handleLogs))
+	d.mux.HandleFunc("/api/config", d.auth(d.handleConfig))
+	d.mux.HandleFunc("/api/reload", d.auth(d.handleReload))
+
+	// 隧道级 CRUD（直接操作配置并热生效）
+	d.mux.HandleFunc("/api/proxy/list", d.auth(d.handleProxyList))
+	d.mux.HandleFunc("/api/proxy/save", d.auth(d.handleProxySave))
+	d.mux.HandleFunc("/api/proxy/delete", d.auth(d.handleProxyDelete))
+	d.mux.HandleFunc("/api/proxy/toggle", d.auth(d.handleProxyToggle))
+}
+
+// proxyView 面板展示用：配置 + 运行时状态合并。
+type proxyView struct {
+	Name         string `json:"name"`
+	Type         string `json:"type"`
+	LocalIP      string `json:"localIp"`
+	LocalPort    int    `json:"localPort"`
+	RemotePort   int    `json:"remotePort"`
+	CustomDomain string `json:"customDomain"`
+	SubDomain    string `json:"subDomain"`
+	Enabled      bool   `json:"enabled"`
+	Online       bool   `json:"online"`
+	RemoteAddr   string `json:"remoteAddr"`
+	Domain       string `json:"domain"`
+	Error        string `json:"error"`
+	Conns        uint64 `json:"conns"`
+	TrafficIn    uint64 `json:"trafficIn"`
+	TrafficOut   uint64 `json:"trafficOut"`
+}
+
+// handleProxyList 返回配置中的隧道，并合并客户端侧运行状态。
+func (d *Dashboard) handleProxyList(w http.ResponseWriter, r *http.Request) {
+	cfg := d.client.Config()
+	status := make(map[string]ProxyStatus)
+	for _, s := range d.client.ProxyStatuses() {
+		status[s.Name] = s
+	}
+
+	out := make([]proxyView, 0, len(cfg.Proxies))
+	for _, p := range cfg.Proxies {
+		if p == nil {
+			continue
+		}
+		v := proxyView{
+			Name:         p.Name,
+			Type:         p.Type,
+			LocalIP:      p.LocalIP,
+			LocalPort:    p.LocalPort,
+			RemotePort:   p.RemotePort,
+			CustomDomain: p.CustomDomain,
+			SubDomain:    p.SubDomain,
+			Enabled:      p.Enabled,
+		}
+		if s, ok := status[p.Name]; ok {
+			v.Online = s.Online
+			v.RemoteAddr = s.RemoteAddr
+			v.Domain = s.Domain
+			v.Error = s.Error
+			v.Conns = s.Conns
+			v.TrafficIn = s.TrafficIn
+			v.TrafficOut = s.TrafficOut
+		}
+		out = append(out, v)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"proxies": out})
+}
+
+// handleProxySave 新增或更新一条隧道（按名称匹配），保存后立即热生效。
+func (d *Dashboard) handleProxySave(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		return
+	}
+	var p msg.ProxyConf
+	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "隧道配置解析失败: " + err.Error()})
+		return
+	}
+	if err := validateProxies([]*msg.ProxyConf{&p}); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	normalizeProxies([]*msg.ProxyConf{&p})
+
+	// mode=add 时若名称已存在则报冲突，避免误覆盖既有隧道
+	if r.URL.Query().Get("mode") == "add" {
+		for _, e := range d.client.Config().Proxies {
+			if e != nil && e.Name == p.Name {
+				writeJSON(w, http.StatusConflict,
+					map[string]any{"error": "隧道名称「" + p.Name + "」已存在，请换一个名称"})
+				return
+			}
+		}
+	}
+
+	err := d.client.store.Update(func(c *config.ClientConfig) {
+		idx := -1
+		for i, e := range c.Proxies {
+			if e != nil && e.Name == p.Name {
+				idx = i
+				break
+			}
+		}
+		if idx >= 0 {
+			c.Proxies[idx] = &p
+		} else {
+			c.Proxies = append(c.Proxies, &p)
+		}
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存失败: " + err.Error()})
+		return
+	}
+
+	log.Infof("隧道 %s 配置已保存，正在应用到服务端", p.Name)
+	d.client.Reload()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleProxyDelete 删除一条隧道。
+func (d *Dashboard) handleProxyDelete(w http.ResponseWriter, r *http.Request) {
+	name := strings.TrimSpace(r.URL.Query().Get("name"))
+	if name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "缺少隧道名称"})
+		return
+	}
+	found := false
+	err := d.client.store.Update(func(c *config.ClientConfig) {
+		kept := make([]*msg.ProxyConf, 0, len(c.Proxies))
+		for _, e := range c.Proxies {
+			if e != nil && e.Name == name {
+				found = true
+				continue
+			}
+			kept = append(kept, e)
+		}
+		c.Proxies = kept
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "删除失败: " + err.Error()})
+		return
+	}
+	if !found {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "隧道不存在"})
+		return
+	}
+	d.client.removeProxyStatus(name)
+	log.Infof("隧道 %s 已删除，正在同步到服务端", name)
+	d.client.Reload()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleProxyToggle 启用/停用一条隧道。
+func (d *Dashboard) handleProxyToggle(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		return
+	}
+	var body struct {
+		Name    string `json:"name"`
+		Enabled bool   `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体解析失败"})
+		return
+	}
+	name := strings.TrimSpace(body.Name)
+	if name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "缺少隧道名称"})
+		return
+	}
+
+	found := false
+	err := d.client.store.Update(func(c *config.ClientConfig) {
+		for _, e := range c.Proxies {
+			if e != nil && e.Name == name {
+				e.Enabled = body.Enabled
+				found = true
+				break
+			}
+		}
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "操作失败: " + err.Error()})
+		return
+	}
+	if !found {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "隧道不存在"})
+		return
+	}
+
+	if !body.Enabled {
+		d.client.removeProxyStatus(name)
+	}
+	log.Infof("隧道 %s 已%s，正在同步到服务端", name, map[bool]string{true: "启用", false: "停用"}[body.Enabled])
+	d.client.Reload()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+/* ---------- 鉴权 ---------- */
+
+func (d *Dashboard) checkAuth(user, pwd string) bool {
+	cfg := d.client.Config()
+	uok := subtle.ConstantTimeCompare([]byte(user), []byte(cfg.DashboardUser)) == 1
+	pok := subtle.ConstantTimeCompare([]byte(pwd), []byte(cfg.DashboardPwd)) == 1
+	return uok && pok
+}
+
+func (d *Dashboard) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		return
+	}
+	var body struct {
+		User string `json:"user"`
+		Pwd  string `json:"pwd"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体解析失败"})
+		return
+	}
+	if !d.checkAuth(body.User, body.Pwd) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "用户名或密码错误"})
+		return
+	}
+	token := util.RandomToken(16)
+	d.sessMu.Lock()
+	d.sessions[token] = time.Now().Add(12 * time.Hour)
+	d.sessMu.Unlock()
+
+	http.SetCookie(w, &http.Cookie{
+		Name:     "tunnel_cli_sess",
+		Value:    token,
+		Path:     "/",
+		HttpOnly: true,
+		Expires:  time.Now().Add(12 * time.Hour),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (d *Dashboard) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie("tunnel_cli_sess"); err == nil {
+		d.sessMu.Lock()
+		delete(d.sessions, c.Value)
+		d.sessMu.Unlock()
+	}
+	http.SetCookie(w, &http.Cookie{Name: "tunnel_cli_sess", Value: "", Path: "/", MaxAge: -1})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (d *Dashboard) authorized(r *http.Request) bool {
+	c, err := r.Cookie("tunnel_cli_sess")
+	if err != nil {
+		return false
+	}
+	d.sessMu.Lock()
+	exp, ok := d.sessions[c.Value]
+	d.sessMu.Unlock()
+	return ok && time.Now().Before(exp)
+}
+
+func (d *Dashboard) auth(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !d.authorized(r) {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "未登录或登录已过期"})
+			return
+		}
+		h(w, r)
+	}
+}
+
+/* ---------- API ---------- */
+
+func (d *Dashboard) handleStatus(w http.ResponseWriter, r *http.Request) {
+	cfg := d.client.Config()
+	st := d.client.Status()
+
+	uptime := ""
+	if st == StatusOnline {
+		uptime = "已连接"
+	}
+
+	proxies := d.client.ProxyStatuses()
+	online := 0
+	var totalIn, totalOut uint64
+	for _, p := range proxies {
+		if p.Online {
+			online++
+		}
+		totalIn += p.TrafficIn
+		totalOut += p.TrafficOut
+	}
+
+	host, _ := os.Hostname()
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"version":    Version,
+		"status":     st,
+		"lastError":  d.client.LastError(),
+		"runId":      d.client.RunID(),
+		"serverAddr": fmt.Sprintf("%s:%d", cfg.ServerAddr, cfg.ServerPort),
+		"hostname":   host,
+		"uptime":     uptime,
+		"proxyTotal": len(proxies),
+		"proxyOnline": online,
+		"trafficIn":  totalIn,
+		"trafficOut": totalOut,
+	})
+}
+
+func (d *Dashboard) handleProxies(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"proxies": d.client.ProxyStatuses()})
+}
+
+func (d *Dashboard) handleLogs(w http.ResponseWriter, r *http.Request) {
+	n := 200
+	if v := r.URL.Query().Get("n"); v != "" {
+		if x, err := strconv.Atoi(v); err == nil && x > 0 {
+			n = x
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"logs": log.Entries(n)})
+}
+
+func (d *Dashboard) handleReload(w http.ResponseWriter, r *http.Request) {
+	d.client.Reload()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		cfg := d.client.Config()
+		view := struct {
+			config.ClientConfig
+			Proxies []*msg.ProxyConf `json:"proxies"`
+		}{ClientConfig: cfg, Proxies: cfg.Proxies}
+		if view.Token != "" {
+			view.Token = "********"
+		}
+		if view.DashboardPwd != "" {
+			view.DashboardPwd = "********"
+		}
+		writeJSON(w, http.StatusOK, view)
+
+	case http.MethodPost:
+		var incoming struct {
+			ServerAddr    string `json:"serverAddr"`
+			ServerPort    int    `json:"serverPort"`
+			Token         string `json:"token"`
+			DashboardPort int    `json:"dashboardPort"`
+			DashboardUser string `json:"dashboardUser"`
+			DashboardPwd  string `json:"dashboardPwd"`
+			LogLevel      string `json:"logLevel"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&incoming); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "配置解析失败: " + err.Error()})
+			return
+		}
+		cur := d.client.Config()
+
+		if incoming.ServerPort <= 0 || incoming.ServerPort > 65535 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "服务端端口非法"})
+			return
+		}
+		if incoming.DashboardPort <= 0 || incoming.DashboardPort > 65535 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "面板端口非法"})
+			return
+		}
+
+		// 占位符表示未修改，保留原值
+		if incoming.Token == "********" || incoming.Token == "" {
+			incoming.Token = cur.Token
+		}
+		if incoming.DashboardPwd == "********" || incoming.DashboardPwd == "" {
+			incoming.DashboardPwd = cur.DashboardPwd
+		}
+
+		needRestart := incoming.DashboardPort != cur.DashboardPort
+		newCfg := &config.ClientConfig{
+			ServerAddr:    strings.TrimSpace(incoming.ServerAddr),
+			ServerPort:    incoming.ServerPort,
+			Token:         incoming.Token,
+			DashboardPort: incoming.DashboardPort,
+			DashboardUser: strings.TrimSpace(incoming.DashboardUser),
+			DashboardPwd:  incoming.DashboardPwd,
+			LogLevel:      incoming.LogLevel,
+			// 隧道列表只由 /api/proxy/* 接口维护，此处一律保留既有配置，
+			// 避免整份配置保存时把映射清空。
+			Proxies: cur.Proxies,
+		}
+		if newCfg.ServerAddr == "" {
+			newCfg.ServerAddr = cur.ServerAddr
+		}
+
+		if err := d.client.store.Set(*newCfg); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存失败: " + err.Error()})
+			return
+		}
+		log.SetLevel(log.ParseLevel(newCfg.LogLevel))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "needRestart": needRestart})
+
+	default:
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+	}
+}
+
+// validateProxies 校验隧道列表：名称唯一、端口合法、类型受支持。
+func validateProxies(list []*msg.ProxyConf) error {
+	names := make(map[string]bool)
+	for i, p := range list {
+		if p == nil {
+			return fmt.Errorf("第 %d 条隧道为空", i+1)
+		}
+		t := strings.ToLower(strings.TrimSpace(p.Type))
+		if t != "tcp" && t != "udp" && t != "http" && t != "https" {
+			return fmt.Errorf("隧道「%s」类型 %q 不支持，仅支持 tcp/udp/http/https", p.Name, p.Type)
+		}
+		if p.LocalPort <= 0 || p.LocalPort > 65535 {
+			return fmt.Errorf("隧道「%s」的内网端口非法（1-65535）", p.Name)
+		}
+		if p.RemotePort != 0 && (p.RemotePort < 0 || p.RemotePort > 65535) {
+			return fmt.Errorf("隧道「%s」的远端端口非法", p.Name)
+		}
+		name := strings.TrimSpace(p.Name)
+		if name == "" {
+			return fmt.Errorf("第 %d 条隧道名称不能为空", i+1)
+		}
+		if names[name] {
+			return fmt.Errorf("隧道名称 %q 重复", name)
+		}
+		names[name] = true
+	}
+	return nil
+}
+
+// normalizeProxies 规整隧道字段默认值。
+func normalizeProxies(list []*msg.ProxyConf) []*msg.ProxyConf {
+	out := make([]*msg.ProxyConf, 0, len(list))
+	for _, p := range list {
+		if p == nil {
+			continue
+		}
+		p.Type = strings.ToLower(strings.TrimSpace(p.Type))
+		p.Name = strings.TrimSpace(p.Name)
+		if p.LocalIP == "" {
+			p.LocalIP = "127.0.0.1"
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// ConfigDir 返回客户端配置文件所在目录（供 cmd 层使用）。
+func ConfigDir() string {
+	if dir := os.Getenv("TUNNEL_HOME"); dir != "" {
+		return dir
+	}
+	if exe, err := os.Executable(); err == nil {
+		return filepath.Dir(exe)
+	}
+	return "."
+}

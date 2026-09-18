@@ -1,0 +1,319 @@
+package server
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"embed"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"tunnel/internal/config"
+	"tunnel/internal/log"
+	"tunnel/internal/util"
+)
+
+//go:embed all:web
+var webFS embed.FS
+
+// Dashboard 服务端 Web 管理面板。
+type Dashboard struct {
+	server *Server
+	mux    *http.ServeMux
+
+	// 登录会话
+	sessMu sync.Mutex
+	sessions map[string]time.Time
+}
+
+// NewDashboard 创建面板并注册路由。
+func NewDashboard(s *Server) *Dashboard {
+	d := &Dashboard{
+		server:   s,
+		mux:      http.NewServeMux(),
+		sessions: make(map[string]time.Time),
+	}
+	d.routes()
+	return d
+}
+
+// Handler 返回面板的 HTTP 处理器。
+func (d *Dashboard) Handler() http.Handler { return d.mux }
+
+func (d *Dashboard) routes() {
+	sub, err := fs.Sub(webFS, "web")
+	if err != nil {
+		log.Errorf("加载面板静态资源失败: %v", err)
+		return
+	}
+	fileServer := http.FileServer(http.FS(sub))
+
+	d.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
+			if !d.authorized(r) {
+				http.ServeFileFS(w, r, sub, "login.html")
+				return
+			}
+			http.ServeFileFS(w, r, sub, "index.html")
+			return
+		}
+		// 静态资源放行
+		fileServer.ServeHTTP(w, r)
+	})
+
+	d.mux.HandleFunc("/api/login", d.handleLogin)
+	d.mux.HandleFunc("/api/logout", d.handleLogout)
+
+	// 以下均需鉴权
+	d.mux.HandleFunc("/api/stats", d.auth(d.handleStats))
+	d.mux.HandleFunc("/api/clients", d.auth(d.handleClients))
+	d.mux.HandleFunc("/api/proxies", d.auth(d.handleProxies))
+	d.mux.HandleFunc("/api/logs", d.auth(d.handleLogs))
+	d.mux.HandleFunc("/api/config", d.auth(d.handleConfig))
+	d.mux.HandleFunc("/api/kick", d.auth(d.handleKick))
+}
+
+// ============================================================
+// 鉴权
+// ============================================================
+
+func (d *Dashboard) checkAuth(user, pwd string) bool {
+	cfg := d.server.Config()
+	uok := subtle.ConstantTimeCompare([]byte(user), []byte(cfg.DashboardUser)) == 1
+	pok := subtle.ConstantTimeCompare([]byte(pwd), []byte(cfg.DashboardPwd)) == 1
+	return uok && pok
+}
+
+func (d *Dashboard) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		return
+	}
+	var body struct {
+		User string `json:"user"`
+		Pwd  string `json:"pwd"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体解析失败"})
+		return
+	}
+	if !d.checkAuth(body.User, body.Pwd) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "用户名或密码错误"})
+		return
+	}
+	token := util.RandomToken(16)
+	d.sessMu.Lock()
+	d.sessions[token] = time.Now().Add(12 * time.Hour)
+	d.sessMu.Unlock()
+
+	http.SetCookie(w, &http.Cookie{
+		Name:     "tunnel_srv_sess",
+		Value:    token,
+		Path:     "/",
+		HttpOnly: true,
+		Expires:  time.Now().Add(12 * time.Hour),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (d *Dashboard) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie("tunnel_srv_sess"); err == nil {
+		d.sessMu.Lock()
+		delete(d.sessions, c.Value)
+		d.sessMu.Unlock()
+	}
+	http.SetCookie(w, &http.Cookie{Name: "tunnel_srv_sess", Value: "", Path: "/", MaxAge: -1})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (d *Dashboard) authorized(r *http.Request) bool {
+	c, err := r.Cookie("tunnel_srv_sess")
+	if err != nil {
+		return false
+	}
+	d.sessMu.Lock()
+	exp, ok := d.sessions[c.Value]
+	d.sessMu.Unlock()
+	return ok && time.Now().Before(exp)
+}
+
+// auth 包装需要登录的处理器。
+func (d *Dashboard) auth(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !d.authorized(r) {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "未登录或登录已过期"})
+			return
+		}
+		h(w, r)
+	}
+}
+
+// ============================================================
+// API 处理器
+// ============================================================
+
+// ProxyView 面板展示用隧道信息。
+type ProxyView struct {
+	ClientRunID string `json:"clientRunId"`
+	ClientHost  string `json:"clientHost"`
+	Name        string `json:"name"`
+	Type        string `json:"type"`
+	LocalAddr   string `json:"localAddr"`
+	RemoteAddr  string `json:"remoteAddr"`
+	RemotePort  int    `json:"remotePort"`
+	Domain      string `json:"domain"`
+	TrafficIn   uint64 `json:"trafficIn"`
+	TrafficOut  uint64 `json:"trafficOut"`
+	Conns       uint64 `json:"conns"`
+	OnlineDur   string `json:"onlineDur"`
+}
+
+func (d *Dashboard) handleStats(w http.ResponseWriter, r *http.Request) {
+	cfg := d.server.Config()
+	clients := d.server.Hub().All()
+
+	var totalIn, totalOut, totalConn uint64
+	proxyCount := 0
+	for _, c := range clients {
+		for _, p := range c.Proxies() {
+			proxyCount++
+			totalIn += p.TrafficIn()
+			totalOut += p.TrafficOut()
+			totalConn += p.ConnCount()
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"version":     Version,
+		"bindAddr":    fmt.Sprintf("%s:%d", cfg.BindAddr, cfg.BindPort),
+		"uptime":      util.FormatDuration(time.Since(d.server.Hub().StartTime())),
+		"uptimeSec":   int64(time.Since(d.server.Hub().StartTime()).Seconds()),
+		"clients":     len(clients),
+		"proxies":     proxyCount,
+		"trafficIn":   totalIn,
+		"trafficOut":  totalOut,
+		"trafficInFmt":  util.FormatBytes(totalIn),
+		"trafficOutFmt": util.FormatBytes(totalOut),
+		"conns":       totalConn,
+	})
+}
+
+func (d *Dashboard) handleClients(w http.ResponseWriter, r *http.Request) {
+	clients := d.server.Hub().All()
+	out := make([]ClientInfo, 0, len(clients))
+	for _, c := range clients {
+		out = append(out, c.Info())
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"clients": out})
+}
+
+func (d *Dashboard) handleProxies(w http.ResponseWriter, r *http.Request) {
+	clients := d.server.Hub().All()
+	out := make([]ProxyView, 0)
+	for _, c := range clients {
+		info := c.Info()
+		for _, p := range c.Proxies() {
+			out = append(out, ProxyView{
+				ClientRunID: c.runID,
+				ClientHost:  info.Hostname,
+				Name:        p.Name(),
+				Type:        p.Conf().Type,
+				LocalAddr:   fmt.Sprintf("%s:%d", p.Conf().LocalIP, p.Conf().LocalPort),
+				RemoteAddr:  p.RemoteAddr(),
+				RemotePort:  p.RemotePort(),
+				Domain:      p.vhostDomain,
+				TrafficIn:   p.TrafficIn(),
+				TrafficOut:  p.TrafficOut(),
+				Conns:       p.ConnCount(),
+				OnlineDur:   util.FormatDuration(time.Since(p.StartTime())),
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"proxies": out})
+}
+
+func (d *Dashboard) handleLogs(w http.ResponseWriter, r *http.Request) {
+	n := 200
+	if v := r.URL.Query().Get("n"); v != "" {
+		if x, err := strconv.Atoi(v); err == nil && x > 0 {
+			n = x
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"logs": log.Entries(n)})
+}
+
+func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		cfg := d.server.Config()
+		// 不回传密码明文，用占位符；前端保留原值则不改
+		view := cfg
+		if view.DashboardPwd != "" {
+			view.DashboardPwd = "********"
+		}
+		if view.Token != "" {
+			view.Token = "********"
+		}
+		writeJSON(w, http.StatusOK, view)
+	case http.MethodPost:
+		var incoming config.ServerConfig
+		if err := json.NewDecoder(r.Body).Decode(&incoming); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "配置解析失败: " + err.Error()})
+			return
+		}
+		cur := d.server.Config()
+		// 占位符表示前端未修改，保留原值
+		if incoming.DashboardPwd == "********" || incoming.DashboardPwd == "" {
+			incoming.DashboardPwd = cur.DashboardPwd
+		}
+		if incoming.Token == "********" || incoming.Token == "" {
+			incoming.Token = cur.Token
+		}
+		if incoming.BindPort <= 0 || incoming.BindPort > 65535 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bindPort 非法"})
+			return
+		}
+		if incoming.DashboardPort <= 0 || incoming.DashboardPort > 65535 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "dashboardPort 非法"})
+			return
+		}
+		if err := d.server.store.Set(incoming); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存失败: " + err.Error()})
+			return
+		}
+		log.SetLevel(log.ParseLevel(incoming.LogLevel))
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"needRestart": incoming.BindPort != cur.BindPort || incoming.DashboardPort != cur.DashboardPort,
+		})
+	default:
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+	}
+}
+
+func (d *Dashboard) handleKick(w http.ResponseWriter, r *http.Request) {
+	runID := strings.TrimSpace(r.URL.Query().Get("runId"))
+	if runID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "缺少 runId"})
+		return
+	}
+	c := d.server.Hub().Get(runID)
+	if c == nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "客户端不存在或已离线"})
+		return
+	}
+	c.Close()
+	log.Infof("管理员踢出客户端 %s", runID)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// writeJSON 统一 JSON 响应。
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}

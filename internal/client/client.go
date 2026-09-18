@@ -1,0 +1,555 @@
+// Package client 实现内网穿透客户端：
+// 连接服务端、登录鉴权、上报端口映射、按需建立工作连接，
+// 并把服务端转发来的流量代理到内网目标服务，同时提供本地 Web 面板。
+package client
+
+import (
+	"errors"
+	"fmt"
+	"math/rand"
+	"net"
+	"os"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"tunnel/internal/config"
+	"tunnel/internal/log"
+	"tunnel/internal/msg"
+	"tunnel/internal/util"
+)
+
+// Version 客户端版本号。
+const Version = "1.0.0"
+
+// 连接状态。
+const (
+	StatusDisconnected = "disconnected"
+	StatusConnecting   = "connecting"
+	StatusOnline       = "online"
+	StatusRetrying     = "retrying"
+)
+
+// Client 客户端实例。
+type Client struct {
+	store *config.Store[config.ClientConfig]
+
+	// instanceID 进程级唯一标识，随登录包上报给服务端。
+	// 服务端据此区分「同一客户端重连」与「同主机上的不同客户端进程」。
+	instanceID string
+
+	conn   net.Conn // 控制连接
+	runID  string
+	server string // 服务端返回的标识
+
+	mu      sync.RWMutex
+	status  string
+	lastErr string
+	retry   int
+
+	// 代理状态汇总：proxyName -> *ProxyStatus
+	proxyMu sync.RWMutex
+	proxies map[string]*ProxyStatus
+
+	// 配置变更通知，触发重新上报隧道
+	reloadCh chan struct{}
+
+	// 工作连接处理
+	workerWg sync.WaitGroup
+
+	closeCh   chan struct{}
+	closeOnce sync.Once
+}
+
+// ProxyStatus 单条隧道在客户端侧的运行状态。
+type ProxyStatus struct {
+	Name       string `json:"name"`
+	Type       string `json:"type"`
+	LocalAddr  string `json:"localAddr"`
+	RemotePort int    `json:"remotePort"`
+	RemoteAddr string `json:"remoteAddr"`
+	Domain     string `json:"domain"`
+	Enabled    bool   `json:"enabled"`
+	Online     bool   `json:"online"`
+	Error      string `json:"error"`
+	Conns      uint64 `json:"conns"`
+	TrafficIn  uint64 `json:"trafficIn"`
+	TrafficOut uint64 `json:"trafficOut"`
+	UpdatedAt  int64  `json:"updatedAt"`
+}
+
+// New 创建客户端实例。
+func New(store *config.Store[config.ClientConfig]) *Client {
+	cfg := store.Get()
+	log.SetLevel(log.ParseLevel(cfg.LogLevel))
+	return &Client{
+		store:      store,
+		instanceID: util.RandomToken(8), // 每个进程唯一，重连期间保持不变
+		status:     StatusDisconnected,
+		proxies:    make(map[string]*ProxyStatus),
+		reloadCh:   make(chan struct{}, 1),
+		closeCh:    make(chan struct{}),
+	}
+}
+
+// InstanceID 返回本进程实例标识（面板与日志可用于定位具体客户端进程）。
+func (c *Client) InstanceID() string { return c.instanceID }
+
+// Config 返回当前客户端配置。
+func (c *Client) Config() config.ClientConfig { return c.store.Get() }
+
+// Status 返回当前连接状态。
+func (c *Client) Status() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.status
+}
+
+// LastError 返回最近一次错误信息。
+func (c *Client) LastError() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.lastErr
+}
+
+// RunID 当前会话 ID。
+func (c *Client) RunID() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.runID
+}
+
+func (c *Client) setStatus(s string, err string) {
+	c.mu.Lock()
+	c.status = s
+	if err != "" {
+		c.lastErr = err
+	}
+	c.mu.Unlock()
+}
+
+// NotifyReload 通知客户端配置已变更，需要重新连接并上报隧道。
+func (c *Client) NotifyReload() {
+	select {
+	case c.reloadCh <- struct{}{}:
+	default:
+	}
+}
+
+// Run 主循环：连接 → 登录 → 上报隧道 → 维持心跳，断线自动重连。
+func (c *Client) Run() {
+	for {
+		select {
+		case <-c.closeCh:
+			return
+		default:
+		}
+
+		err := c.connectAndRun()
+		if err != nil {
+			c.setStatus(StatusRetrying, err.Error())
+			log.Warnf("与服务端连接中断: %v", err)
+		}
+
+		select {
+		case <-c.closeCh:
+			return
+		default:
+		}
+
+		// 指数退避重连：2s,4s,8s,... 上限 30s，并带抖动
+		c.mu.Lock()
+		c.retry++
+		n := c.retry
+		c.mu.Unlock()
+
+		delay := time.Duration(1<<minInt(n, 5)) * time.Second
+		if delay > 30*time.Second {
+			delay = 30 * time.Second
+		}
+		delay += time.Duration(rand.Int63n(int64(time.Second)))
+
+		log.Infof("将在 %s 后重连服务端…", util.FormatDuration(delay))
+		c.setStatus(StatusRetrying, "")
+
+		select {
+		case <-time.After(delay):
+		case <-c.reloadCh:
+			// 配置变更，立即重连
+			log.Infof("检测到配置变更，立即重连")
+		case <-c.closeCh:
+			return
+		}
+	}
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+// connectAndRun 建立一次完整会话，返回时代表连接已断开。
+func (c *Client) connectAndRun() error {
+	cfg := c.store.Get()
+	addr := net.JoinHostPort(cfg.ServerAddr, strconv.Itoa(cfg.ServerPort))
+
+	c.setStatus(StatusConnecting, "")
+	log.Infof("正在连接服务端 %s …", addr)
+
+	dialer := net.Dialer{Timeout: 15 * time.Second}
+	conn, err := dialer.Dial("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("连接 %s 失败: %w", addr, err)
+	}
+
+	if err := c.login(conn); err != nil {
+		_ = conn.Close()
+		return err
+	}
+
+	c.mu.Lock()
+	c.conn = conn
+	c.retry = 0
+	c.mu.Unlock()
+	c.setStatus(StatusOnline, "")
+	log.Infof("已连接服务端，runID=%s", c.runID)
+
+	// 上报当前配置中的全部隧道
+	if err := c.reportProxies(); err != nil {
+		log.Warnf("上报隧道失败: %v", err)
+	}
+
+	return c.readLoop(conn)
+}
+
+// login 发送登录包并校验响应。
+func (c *Client) login(conn net.Conn) error {
+	cfg := c.store.Get()
+	host := hostname()
+
+	_ = conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
+	err := msg.WriteMsg(conn, &msg.Message{
+		Type:       msg.TypeLogin,
+		Token:      cfg.Token,
+		Hostname:   host,
+		OS:         runtime.GOOS,
+		Arch:       runtime.GOARCH,
+		Version:    Version,
+		Timestamp:  time.Now().Unix(),
+		InstanceID: c.instanceID,
+	})
+	_ = conn.SetWriteDeadline(time.Time{})
+	if err != nil {
+		return fmt.Errorf("发送登录包失败: %w", err)
+	}
+
+	_ = conn.SetReadDeadline(time.Now().Add(15 * time.Second))
+	resp, err := msg.ReadMsg(conn)
+	_ = conn.SetReadDeadline(time.Time{})
+	if err != nil {
+		return fmt.Errorf("读取登录响应失败: %w", err)
+	}
+	if resp.Type != msg.TypeLoginResp {
+		return fmt.Errorf("意外的响应类型 %q", resp.Type)
+	}
+	if resp.Error != "" {
+		return errors.New(resp.Error)
+	}
+
+	c.mu.Lock()
+	c.runID = resp.RunID
+	c.server = resp.Server
+	c.mu.Unlock()
+	return nil
+}
+
+// reportProxies 把配置里的隧道列表发送给服务端。
+func (c *Client) reportProxies() error {
+	cfg := c.store.Get()
+
+	enabled := make([]*msg.ProxyConf, 0, len(cfg.Proxies))
+	for _, p := range cfg.Proxies {
+		if p == nil {
+			continue
+		}
+		if p.LocalIP == "" {
+			p.LocalIP = "127.0.0.1"
+		}
+		if p.Name == "" {
+			p.Name = fmt.Sprintf("%s-%s-%d", hostname(), p.Type, p.LocalPort)
+		}
+		// 初始化本地状态
+		c.setProxyStatus(p, false, "")
+		if p.Enabled {
+			enabled = append(enabled, p)
+		}
+	}
+
+	return c.sendMsg(&msg.Message{Type: msg.TypeNewProxy, Proxies: enabled})
+}
+
+// setProxyStatus 更新某条隧道的客户端侧状态。
+func (c *Client) setProxyStatus(p *msg.ProxyConf, online bool, errStr string) {
+	c.proxyMu.Lock()
+	defer c.proxyMu.Unlock()
+
+	st, ok := c.proxies[p.Name]
+	if !ok {
+		st = &ProxyStatus{Name: p.Name}
+		c.proxies[p.Name] = st
+	}
+	st.Type = p.Type
+	st.LocalAddr = fmt.Sprintf("%s:%d", p.LocalIP, p.LocalPort)
+	st.RemotePort = p.RemotePort
+	st.Enabled = p.Enabled
+	st.Online = online
+	st.Error = errStr
+	st.UpdatedAt = time.Now().UnixMilli()
+	if p.CustomDomain != "" {
+		st.Domain = p.CustomDomain
+	} else if p.SubDomain != "" {
+		st.Domain = p.SubDomain + ".*"
+	}
+}
+
+// removeProxyStatus 删除隧道状态。
+func (c *Client) removeProxyStatus(name string) {
+	c.proxyMu.Lock()
+	delete(c.proxies, name)
+	c.proxyMu.Unlock()
+}
+
+// ProxyStatuses 返回所有隧道状态快照。
+func (c *Client) ProxyStatuses() []ProxyStatus {
+	c.proxyMu.RLock()
+	defer c.proxyMu.RUnlock()
+	out := make([]ProxyStatus, 0, len(c.proxies))
+	for _, s := range c.proxies {
+		out = append(out, *s)
+	}
+	return out
+}
+
+// readLoop 读取服务端下行消息，阻塞直到连接断开。
+func (c *Client) readLoop(conn net.Conn) error {
+	for {
+		select {
+		case <-c.closeCh:
+			return errors.New("client closed")
+		default:
+		}
+
+		m, err := msg.ReadMsg(conn)
+		if err != nil {
+			return err
+		}
+		switch m.Type {
+		case msg.TypeReqWorkConn:
+			c.workerWg.Add(1)
+			go func(reqID, proxyName string) {
+				defer c.workerWg.Done()
+				c.handleReqWorkConn(reqID, proxyName)
+			}(m.RunID, m.ProxyName)
+
+		case msg.TypeNewProxyResp:
+			online := m.Error == ""
+			c.proxyMu.Lock()
+			if st, ok := c.proxies[m.ProxyName]; ok {
+				st.Online = online
+				st.Error = m.Error
+				if m.RemoteAddr != "" {
+					st.RemoteAddr = m.RemoteAddr
+				}
+				st.UpdatedAt = time.Now().UnixMilli()
+			}
+			c.proxyMu.Unlock()
+			if online {
+				log.Infof("隧道 %s 建立成功", m.ProxyName)
+			} else {
+				log.Warnf("隧道 %s 建立失败: %s", m.ProxyName, m.Error)
+			}
+
+		case msg.TypePing:
+			if err := c.sendMsg(&msg.Message{Type: msg.TypePong}); err != nil {
+				return err
+			}
+
+		case msg.TypeCloseProxy:
+			c.removeProxyStatus(m.ProxyName)
+
+		case msg.TypeCloseClient:
+			log.Warnf("服务端要求关闭客户端连接: %s", m.Error)
+			return errors.New("server closed client")
+
+		default:
+			log.Debugf("收到未知消息类型 %q", m.Type)
+		}
+	}
+}
+
+// handleReqWorkConn 响应服务端的工作连接请求：回连服务端并对接内网服务。
+func (c *Client) handleReqWorkConn(reqID, proxyName string) {
+	cfg := c.store.Get()
+	addr := net.JoinHostPort(cfg.ServerAddr, strconv.Itoa(cfg.ServerPort))
+
+	dialer := net.Dialer{Timeout: 15 * time.Second}
+	workConn, err := dialer.Dial("tcp", addr)
+	if err != nil {
+		log.Warnf("回连服务端建立工作连接失败: %v", err)
+		return
+	}
+
+	// 首包声明这是工作连接，携带 reqID（复用 RunID 字段）
+	if err := msg.WriteMsg(workConn, &msg.Message{
+		Type:  msg.TypeNewWorkConn,
+		RunID: reqID,
+		Token: cfg.Token,
+	}); err != nil {
+		_ = workConn.Close()
+		log.Warnf("发送工作连接首包失败: %v", err)
+		return
+	}
+
+	// 找到对应隧道的内网目标
+	target, ptype, err := c.resolveTarget(proxyName)
+	if err != nil {
+		_ = workConn.Close()
+		log.Debugf("解析隧道目标失败 %s: %v", proxyName, err)
+		return
+	}
+
+	if strings.EqualFold(ptype, "udp") {
+		c.handleUDPWorkConn(workConn, target, proxyName)
+		return
+	}
+	c.handleTCPWorkConn(workConn, target, proxyName)
+}
+
+// resolveTarget 按隧道名找到内网地址与类型。
+func (c *Client) resolveTarget(proxyName string) (string, string, error) {
+	cfg := c.store.Get()
+	for _, p := range cfg.Proxies {
+		if p == nil {
+			continue
+		}
+		name := p.Name
+		if name == "" {
+			name = fmt.Sprintf("%s-%s-%d", hostname(), p.Type, p.LocalPort)
+		}
+		if name == proxyName {
+			ip := p.LocalIP
+			if ip == "" {
+				ip = "127.0.0.1"
+			}
+			return net.JoinHostPort(ip, strconv.Itoa(p.LocalPort)), p.Type, nil
+		}
+	}
+	return "", "", fmt.Errorf("未找到隧道 %q 的内网目标", proxyName)
+}
+
+// handleTCPWorkConn 把工作连接与内网 TCP 服务对接。
+func (c *Client) handleTCPWorkConn(workConn net.Conn, target, proxyName string) {
+	defer workConn.Close()
+
+	dialer := net.Dialer{Timeout: 10 * time.Second}
+	localConn, err := dialer.Dial("tcp", target)
+	if err != nil {
+		log.Debugf("连接内网服务 %s 失败: %v", target, err)
+		return
+	}
+	defer localConn.Close()
+
+	c.addTraffic(proxyName, 1, 0, 0)
+
+	// workConn(来自服务端) -> localConn 记为入站，反向为出站
+	in, out := util.CopyBidirectional(localConn, workConn)
+	c.addTraffic(proxyName, 0, uint64(in), uint64(out))
+}
+
+// handleUDPWorkConn 把工作连接与内网 UDP 服务对接。
+func (c *Client) handleUDPWorkConn(workConn net.Conn, target, proxyName string) {
+	defer workConn.Close()
+
+	addr, err := net.ResolveUDPAddr("udp", target)
+	if err != nil {
+		log.Debugf("解析 UDP 目标 %s 失败: %v", target, err)
+		return
+	}
+	localConn, err := net.DialUDP("udp", nil, addr)
+	if err != nil {
+		log.Debugf("连接内网 UDP 服务 %s 失败: %v", target, err)
+		return
+	}
+	defer localConn.Close()
+
+	c.addTraffic(proxyName, 1, 0, 0)
+	in, out := util.CopyBidirectional(localConn, workConn)
+	c.addTraffic(proxyName, 0, uint64(in), uint64(out))
+}
+
+// addTraffic 累加隧道统计。
+func (c *Client) addTraffic(proxyName string, conns uint64, in, out uint64) {
+	c.proxyMu.Lock()
+	defer c.proxyMu.Unlock()
+	if st, ok := c.proxies[proxyName]; ok {
+		st.Conns += conns
+		st.TrafficIn += in
+		st.TrafficOut += out
+		st.UpdatedAt = time.Now().UnixMilli()
+	}
+}
+
+// sendMsg 线程安全地写控制连接。
+func (c *Client) sendMsg(m *msg.Message) error {
+	c.mu.RLock()
+	conn := c.conn
+	c.mu.RUnlock()
+	if conn == nil {
+		return errors.New("未连接服务端")
+	}
+	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	err := msg.WriteMsg(conn, m)
+	_ = conn.SetWriteDeadline(time.Time{})
+	return err
+}
+
+// Reload 应用新配置：断开当前连接以触发重连并重新上报隧道。
+func (c *Client) Reload() {
+	log.Infof("应用新配置，重新建立连接")
+	c.mu.Lock()
+	conn := c.conn
+	c.mu.Unlock()
+	if conn != nil {
+		_ = conn.Close()
+	}
+	c.NotifyReload()
+}
+
+// Close 关闭客户端。
+func (c *Client) Close() {
+	c.closeOnce.Do(func() {
+		close(c.closeCh)
+		c.mu.Lock()
+		conn := c.conn
+		c.mu.Unlock()
+		if conn != nil {
+			_ = conn.Close()
+		}
+		c.workerWg.Wait()
+		c.setStatus(StatusDisconnected, "")
+		log.Infof("客户端已关闭")
+	})
+}
+
+// hostname 返回本机主机名，失败时给一个稳定回退值。
+func hostname() string {
+	h, err := os.Hostname()
+	if err != nil || h == "" {
+		return "client"
+	}
+	return h
+}

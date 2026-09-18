@@ -1,0 +1,617 @@
+/* ============================================================
+   Tunnel 客户端控制台 · 交互逻辑
+   遵循 Aurora DS 状态规范：骨架屏首屏、细进度条后台刷新、
+   分级错误（页面级 / 区块级 / 字段级 / Toast）、离线降级、同步状态芯片
+   ============================================================ */
+(function () {
+  'use strict';
+  const A = window.Aurora;
+
+  /* ---------- 图标注入 ---------- */
+  document.querySelectorAll('[data-icon]').forEach((el) => {
+    el.innerHTML = A.svg(el.dataset.icon, el.dataset.size ? +el.dataset.size : 18);
+  });
+  const tt = document.querySelector('[data-theme-toggle]');
+  if (tt) tt.innerHTML = A.svg('settings', 18);
+
+  A.initTheme();
+  A.initModals();
+  A.initOffline();
+
+  /* ---------- 视图切换 ---------- */
+  const navItems = document.querySelectorAll('.nav__item[data-view]');
+  const panels = document.querySelectorAll('[data-view-panel]');
+  let currentView = 'overview';
+
+  function switchView(name) {
+    currentView = name;
+    navItems.forEach((n) => n.classList.toggle('is-active', n.dataset.view === name));
+    panels.forEach((p) => {
+      const on = p.dataset.viewPanel === name;
+      p.classList.toggle('hidden', !on);
+      if (on) { p.classList.remove('fade-in'); void p.offsetWidth; p.classList.add('fade-in'); }
+    });
+    if (name === 'overview') loadOverview();
+    if (name === 'proxies') loadProxies();
+    if (name === 'config') loadConfig();
+    if (name === 'logs') loadLogs();
+  }
+  navItems.forEach((n) => n.addEventListener('click', () => switchView(n.dataset.view)));
+  document.querySelectorAll('[data-refresh]').forEach((b) => {
+    b.addEventListener('click', () => switchView(b.dataset.refresh));
+  });
+
+  function handleAuthError(err) {
+    if (err && err.code === 401) {
+      A.toast('登录已过期，正在跳转登录页', 'warning');
+      setTimeout(() => { window.location.href = '/'; }, 900);
+      return true;
+    }
+    return false;
+  }
+
+  /* ============================================================
+     连接状态芯片
+     ============================================================ */
+  const STATUS_META = {
+    online:       { label: '已连接', cls: '', dot: '' },
+    connecting:   { label: '连接中', cls: '', dot: 'sync-dot--pending' },
+    retrying:     { label: '重连中', cls: '', dot: 'sync-dot--pending' },
+    disconnected: { label: '已断开', cls: '', dot: 'sync-dot--error' },
+  };
+
+  function renderStatusChip(status) {
+    const meta = STATUS_META[status] || { label: status || '未知', cls: '', dot: 'sync-dot--error' };
+    document.querySelectorAll('[data-sync-chip]').forEach((chip) => {
+      const dot = chip.querySelector('.sync-dot');
+      if (dot) {
+        dot.className = 'sync-dot' + (meta.dot ? ' ' + meta.dot : '');
+      }
+      const label = chip.querySelector('[data-sync-label]');
+      if (label) label.textContent = meta.label;
+    });
+  }
+
+  function statusBadge(status) {
+    const map = {
+      online:       '<span class="badge badge--success"><span class="badge__dot"></span>已连接</span>',
+      connecting:   '<span class="badge badge--warning"><span class="badge__dot"></span>连接中</span>',
+      retrying:     '<span class="badge badge--warning"><span class="badge__dot"></span>重连中</span>',
+      disconnected: '<span class="badge badge--error"><span class="badge__dot"></span>已断开</span>',
+    };
+    return map[status] || '<span class="badge badge--neutral">' + A.escapeHtml(status || '未知') + '</span>';
+  }
+
+  /* ============================================================
+     概览
+     ============================================================ */
+  const statGrid = document.getElementById('statGrid');
+  const statusBody = document.getElementById('statusBody');
+  let overviewFirst = true;
+
+  async function loadOverview() {
+    if (overviewFirst) {
+      statGrid.innerHTML = A.skeletonStats(4);
+      statusBody.innerHTML = '<div style="padding:var(--space-4)">' + A.skeletonRows(1) + '</div>';
+    } else {
+      A.progressStart();
+    }
+    try {
+      const s = await A.api('/api/status');
+      overviewFirst = false;
+      renderOverview(s);
+    } catch (err) {
+      overviewFirst = false;
+      if (handleAuthError(err)) return;
+      renderStatusChip('disconnected');
+      statGrid.innerHTML = '';
+      const card = document.createElement('div');
+      card.style.gridColumn = '1/-1';
+      card.innerHTML = A.errorState({
+        title: '无法获取客户端状态',
+        desc: '客户端本地服务未响应，请确认 tunnel-client 进程正在运行',
+        code: 'HTTP ' + (err.code || 'ERR') + ' · ' + err.message,
+      });
+      card.querySelector('[data-retry]').addEventListener('click', loadOverview);
+      statGrid.appendChild(card);
+      statusBody.innerHTML = '';
+    } finally {
+      A.progressEnd();
+    }
+  }
+
+  function renderOverview(s) {
+    document.getElementById('versionTag').textContent = 'v' + s.version;
+    renderStatusChip(s.status);
+
+    const stats = [
+      { icon: 'link', label: '连接状态', html: statusBadge(s.status), hint: s.runId ? '会话 ' + s.runId.slice(0, 12) : '未建立会话' },
+      { icon: 'tunnel', label: '端口映射', value: s.proxyOnline + ' / ' + s.proxyTotal, hint: '已建立 / 已配置' },
+      { icon: 'download', label: '下行流量', value: A.formatBytes(s.trafficOut), hint: '内网 → 访客', mono: true },
+      { icon: 'activity', label: '上行流量', value: A.formatBytes(s.trafficIn), hint: '访客 → 内网', mono: true },
+    ];
+
+    statGrid.innerHTML = stats.map((x) =>
+      '<div class="stat">' +
+      '<div class="stat__row">' +
+      '<div class="stat__icon">' + A.svg(x.icon, 19) + '</div>' +
+      '<div style="flex:1;min-width:0">' +
+      '<div class="stat__label">' + x.label + '</div>' +
+      (x.html
+        ? '<div style="margin-top:4px">' + x.html + '</div>'
+        : '<div class="stat__value' + (x.mono ? ' stat__value--mono' : '') + '">' + A.escapeHtml(x.value) + '</div>') +
+      '</div></div>' +
+      '<div class="stat__hint">' + A.escapeHtml(x.hint) + '</div>' +
+      '</div>'
+    ).join('');
+
+    // 连接详情
+    let html = '<table class="ui-table"><tbody>' +
+      '<tr><td style="width:140px">服务端地址</td><td><span class="mono">' + A.escapeHtml(s.serverAddr) + '</span></td></tr>' +
+      '<tr><td>本机名称</td><td>' + A.escapeHtml(s.hostname) + '</td></tr>' +
+      '<tr><td>会话 ID</td><td><span class="mono">' + A.escapeHtml(s.runId || '—') + '</span></td></tr>' +
+      '<tr><td>客户端版本</td><td>' + A.escapeHtml(s.version) + '</td></tr>' +
+      '</tbody></table>';
+
+    if (s.status !== 'online' && s.lastError) {
+      html += '<div style="margin-top:var(--space-4)">' +
+        A.inlineError('连接未建立', s.lastError) + '</div>';
+    }
+    statusBody.innerHTML = html;
+
+    // 拓扑
+    const srv = document.getElementById('topoServer');
+    srv.className = 'topo__node ' + (s.status === 'online' ? 'topo__node--ok' : 'topo__node--err');
+    srv.innerHTML = '服务端<small>' + A.escapeHtml(s.serverAddr) + '</small>';
+
+    const cli = document.getElementById('topoClient');
+    cli.className = 'topo__node ' + (s.status === 'online' ? 'topo__node--active' : 'topo__node--err');
+    cli.innerHTML = '本客户端<small>' + (s.status === 'online' ? '已连接' : '未连接') + '</small>';
+
+    document.getElementById('topoLocal').innerHTML = '内网服务<small>' + s.proxyOnline + ' 条生效</small>';
+    document.getElementById('navProxies').textContent = String(s.proxyTotal);
+  }
+
+  /* ============================================================
+     端口映射
+     ============================================================ */
+  const proxiesBody = document.getElementById('proxiesBody');
+  let proxiesFirst = true;
+
+  async function loadProxies() {
+    if (proxiesFirst) {
+      proxiesBody.innerHTML = '<div class="table-wrap">' + A.skeletonRows(3) + '</div>';
+    } else {
+      A.progressStart();
+    }
+    try {
+      const d = await A.api('/api/proxy/list');
+      proxiesFirst = false;
+      renderProxies(d.proxies || []);
+    } catch (err) {
+      proxiesFirst = false;
+      if (handleAuthError(err)) return;
+      proxiesBody.innerHTML = A.errorState({
+        title: '端口映射加载失败',
+        desc: '无法读取映射配置，请确认客户端服务正在运行',
+        code: 'HTTP ' + (err.code || 'ERR') + ' · ' + err.message,
+      });
+      const r = proxiesBody.querySelector('[data-retry]');
+      if (r) r.addEventListener('click', loadProxies);
+    } finally {
+      A.progressEnd();
+    }
+  }
+
+  function typeBadge(t) {
+    const map = { tcp: 'badge--info', udp: 'badge--purple', http: 'badge--brand', https: 'badge--success' };
+    return '<span class="badge ' + (map[t] || 'badge--neutral') + '">' + A.escapeHtml(t || '-') + '</span>';
+  }
+
+  function renderProxies(list) {
+    if (!list.length) {
+      proxiesBody.innerHTML = A.emptyState({
+        icon: 'tunnel',
+        title: '还没有配置端口映射',
+        desc: '添加第一条映射，把内网服务（SSH、Web、数据库等）暴露到服务端，之后就能从公网访问。',
+        action: '<button class="btn btn--primary btn--sm" id="emptyAddBtn">' + A.svg('plus', 15) + '添加映射</button>',
+      });
+      const b = document.getElementById('emptyAddBtn');
+      if (b) b.addEventListener('click', () => openProxyModal('add'));
+      return;
+    }
+
+    const rows = list.map((p) => {
+      const isDomain = p.type === 'http' || p.type === 'https';
+      let access;
+      if (isDomain) {
+        access = p.domain || p.customDomain
+          ? '<span class="mono">' + A.escapeHtml(p.domain || p.customDomain) + '</span>'
+          : '<span class="muted">未配置域名</span>';
+      } else {
+        access = p.remoteAddr
+          ? '<span class="mono">' + A.escapeHtml(p.remoteAddr) + '</span>' +
+            '<button class="btn btn--tertiary btn--sm" style="height:24px;padding:0 6px;margin-left:4px" data-copy="' + A.escapeHtml(p.remoteAddr) + '">' + A.svg('copy', 13) + '</button>'
+          : (p.remotePort
+            ? '<span class="mono">:' + p.remotePort + '</span> <span class="muted">待建立</span>'
+            : '<span class="muted">自动分配</span>');
+      }
+
+      let state;
+      if (!p.enabled) {
+        state = '<span class="badge badge--neutral"><span class="badge__dot"></span>已停用</span>';
+      } else if (p.online) {
+        state = '<span class="badge badge--success"><span class="badge__dot"></span>已建立</span>';
+      } else if (p.error) {
+        state = '<span class="badge badge--error" title="' + A.escapeHtml(p.error) + '"><span class="badge__dot"></span>失败</span>';
+      } else {
+        state = '<span class="badge badge--warning"><span class="badge__dot"></span>待建立</span>';
+      }
+
+      const errRow = p.error
+        ? '<div class="muted" style="color:var(--color-error);font-size:11px;margin-top:3px;max-width:260px">' + A.escapeHtml(p.error) + '</div>'
+        : '';
+
+      return '<tr>' +
+        '<td><div class="strong">' + A.escapeHtml(p.name) + '</div>' + errRow + '</td>' +
+        '<td>' + typeBadge(p.type) + '</td>' +
+        '<td><span class="mono">' + A.escapeHtml((p.localIp || '127.0.0.1') + ':' + p.localPort) + '</span></td>' +
+        '<td>' + access + '</td>' +
+        '<td>' + state + '</td>' +
+        '<td class="num">' + A.formatBytes(p.trafficIn) + '</td>' +
+        '<td class="num">' + A.formatBytes(p.trafficOut) + '</td>' +
+        '<td class="num">' + p.conns + '</td>' +
+        '<td><label class="checkbox-row" style="margin:0;justify-content:center">' +
+        '<input type="checkbox" class="switch" data-toggle="' + A.escapeHtml(p.name) + '"' + (p.enabled ? ' checked' : '') + ' aria-label="启用 ' + A.escapeHtml(p.name) + '">' +
+        '</label></td>' +
+        '<td style="white-space:nowrap">' +
+        '<button class="btn btn--secondary btn--sm btn--icon" data-edit="' + A.escapeHtml(p.name) + '" aria-label="编辑">' + A.svg('edit', 14) + '</button> ' +
+        '<button class="btn btn--ghost-danger btn--sm btn--icon" data-del="' + A.escapeHtml(p.name) + '" aria-label="删除">' + A.svg('trash', 14) + '</button>' +
+        '</td></tr>';
+    }).join('');
+
+    proxiesBody.innerHTML =
+      '<div class="table-wrap"><table class="ui-table"><thead><tr>' +
+      '<th>映射名称</th><th>类型</th><th>内网地址</th><th>公网访问</th><th>状态</th>' +
+      '<th class="num">上行</th><th class="num">下行</th><th class="num">连接</th><th>启用</th><th>操作</th>' +
+      '</tr></thead><tbody>' + rows + '</tbody></table></div>';
+
+    bindProxyActions(list);
+  }
+
+  function bindProxyActions(list) {
+    const byName = {};
+    list.forEach((p) => { byName[p.name] = p; });
+
+    proxiesBody.querySelectorAll('[data-copy]').forEach((b) => {
+      b.addEventListener('click', () => A.copyText(b.dataset.copy));
+    });
+    proxiesBody.querySelectorAll('[data-edit]').forEach((b) => {
+      b.addEventListener('click', () => openProxyModal('edit', byName[b.dataset.edit]));
+    });
+    proxiesBody.querySelectorAll('[data-del]').forEach((b) => {
+      b.addEventListener('click', () => deleteProxy(b.dataset.del, b));
+    });
+    proxiesBody.querySelectorAll('[data-toggle]').forEach((sw) => {
+      sw.addEventListener('change', () => toggleProxy(sw.dataset.toggle, sw.checked, sw));
+    });
+  }
+
+  async function deleteProxy(name, btn) {
+    if (!confirm('确定要删除映射「' + name + '」吗？\n删除后该隧道会立即关闭，配置不可恢复。')) return;
+    A.btnLoading(btn, true);
+    try {
+      await A.api('/api/proxy/delete?name=' + encodeURIComponent(name), { method: 'POST' });
+      A.toast('已删除映射 ' + name, 'success');
+      loadProxies();
+    } catch (err) {
+      A.btnLoading(btn, false);
+      if (handleAuthError(err)) return;
+      A.toast('删除失败：' + err.message, 'error');
+    }
+  }
+
+  async function toggleProxy(name, enabled, sw) {
+    sw.disabled = true;
+    try {
+      await A.api('/api/proxy/toggle', { method: 'POST', body: { name, enabled } });
+      A.toast('映射 ' + name + ' 已' + (enabled ? '启用' : '停用'), 'success');
+      setTimeout(loadProxies, 300);
+    } catch (err) {
+      sw.checked = !enabled; // 回滚
+      sw.disabled = false;
+      if (handleAuthError(err)) return;
+      A.toast('操作失败：' + err.message, 'error');
+      return;
+    }
+    sw.disabled = false;
+  }
+
+  /* ---------- 隧道编辑弹窗 ---------- */
+  const proxyModal = document.getElementById('proxyModal');
+  const proxyForm = document.getElementById('proxyForm');
+  const pType = document.getElementById('pType');
+  const portFields = document.getElementById('portFields');
+  const domainFields = document.getElementById('domainFields');
+
+  // 类型切换：TCP/UDP 显示端口字段，HTTP(S) 显示域名字段
+  pType.addEventListener('change', () => {
+    const isDomain = pType.value === 'http' || pType.value === 'https';
+    portFields.classList.toggle('hidden', isDomain);
+    domainFields.classList.toggle('hidden', !isDomain);
+  });
+
+  function setProxyFieldError(id, msg) {
+    const el = document.getElementById(id);
+    const f = el.closest('.field');
+    if (msg) { f.classList.add('is-invalid'); const s = f.querySelector('.field__error span'); if (s) s.textContent = msg; }
+    else f.classList.remove('is-invalid');
+  }
+
+  function openProxyModal(mode, p) {
+    document.getElementById('proxyMode').value = mode;
+    document.getElementById('proxyModalTitle').textContent = mode === 'add' ? '添加端口映射' : '编辑端口映射';
+    document.getElementById('proxyFormMsg').classList.add('hidden');
+    ['pName', 'pLocalPort', 'pRemotePort'].forEach((id) => setProxyFieldError(id, ''));
+
+    p = p || {};
+    document.getElementById('pName').value = p.name || '';
+    document.getElementById('pName').readOnly = mode === 'edit';
+    document.getElementById('pName').style.opacity = mode === 'edit' ? '.7' : '';
+    pType.value = p.type || 'tcp';
+    pType.dispatchEvent(new Event('change'));
+    document.getElementById('pLocalIP').value = p.localIp || '';
+    document.getElementById('pLocalPort').value = p.localPort || '';
+    document.getElementById('pRemotePort').value = p.remotePort || '';
+    document.getElementById('pCustomDomain').value = p.customDomain || '';
+    document.getElementById('pSubDomain').value = p.subDomain || '';
+    document.getElementById('pEnabled').checked = p.enabled !== false;
+
+    A.openModal('proxyModal');
+    setTimeout(() => document.getElementById('pName').focus(), 60);
+  }
+
+  document.getElementById('addProxyBtn').addEventListener('click', () => openProxyModal('add'));
+
+  document.getElementById('autoPortBtn').addEventListener('click', () => {
+    document.getElementById('pRemotePort').value = '0';
+    setProxyFieldError('pRemotePort', '');
+    A.toast('已设为自动分配，由服务端选择可用端口', 'info');
+  });
+
+  proxyForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const msgBox = document.getElementById('proxyFormMsg');
+    msgBox.classList.add('hidden');
+    ['pName', 'pLocalPort', 'pRemotePort'].forEach((id) => setProxyFieldError(id, ''));
+
+    const mode = document.getElementById('proxyMode').value;
+    const type = pType.value;
+    const isDomain = type === 'http' || type === 'https';
+
+    const name = document.getElementById('pName').value.trim();
+    const localPort = +document.getElementById('pLocalPort').value;
+    const remotePortRaw = document.getElementById('pRemotePort').value.trim();
+    const customDomain = document.getElementById('pCustomDomain').value.trim();
+    const subDomain = document.getElementById('pSubDomain').value.trim();
+
+    // 字段级校验
+    let bad = false;
+    if (!name) { setProxyFieldError('pName', '请填写映射名称'); bad = true; }
+    else if (!/^[A-Za-z0-9._-]{1,64}$/.test(name)) { setProxyFieldError('pName', '仅支持字母、数字、点、下划线与短横线，最长 64 字符'); bad = true; }
+    if (!(localPort >= 1 && localPort <= 65535)) { setProxyFieldError('pLocalPort', '请输入 1-65535 之间的内网端口'); bad = true; }
+    if (!isDomain && remotePortRaw !== '') {
+      const rp = +remotePortRaw;
+      if (!(rp >= 0 && rp <= 65535)) { setProxyFieldError('pRemotePort', '远端端口需在 0-65535 之间，0 表示自动分配'); bad = true; }
+    }
+    if (isDomain && !customDomain && !subDomain) {
+      msgBox.innerHTML = A.inlineError('缺少访问域名', 'HTTP(S) 映射需要填写自定义域名，或填写子域名前缀（服务端需配置 subDomainHost）。');
+      msgBox.classList.remove('hidden');
+      bad = true;
+    }
+    if (bad) return;
+
+    const payload = {
+      name,
+      type,
+      localIp: document.getElementById('pLocalIP').value.trim() || '127.0.0.1',
+      localPort,
+      remotePort: isDomain ? 0 : (remotePortRaw === '' ? 0 : +remotePortRaw),
+      customDomain: isDomain ? customDomain : '',
+      subDomain: isDomain ? subDomain : '',
+      enabled: document.getElementById('pEnabled').checked,
+    };
+
+    const btn = document.getElementById('proxySubmitBtn');
+    A.btnLoading(btn, true);
+    try {
+      await A.api('/api/proxy/save?mode=' + mode, { method: 'POST', body: payload });
+      A.btnLoading(btn, false);
+      A.closeModal('proxyModal');
+      A.toast(mode === 'add' ? '映射已添加并应用' : '映射已更新并应用', 'success');
+      loadProxies();
+    } catch (err) {
+      A.btnLoading(btn, false);
+      if (handleAuthError(err)) return;
+      if (err.code === 409) {
+        setProxyFieldError('pName', err.message);
+      } else {
+        msgBox.innerHTML = A.inlineError('保存失败', err.message);
+        msgBox.classList.remove('hidden');
+      }
+    }
+  });
+
+  /* ============================================================
+     配置
+     ============================================================ */
+  const configForm = document.getElementById('configForm');
+  const configMsg = document.getElementById('configMsg');
+  let configLoaded = false;
+
+  async function loadConfig() {
+    if (!configLoaded) A.progressStart();
+    try {
+      const c = await A.api('/api/config');
+      configLoaded = true;
+      document.getElementById('cfgServerAddr').value = c.serverAddr || '';
+      document.getElementById('cfgServerPort').value = c.serverPort || '';
+      document.getElementById('cfgToken').value = c.token || '';
+      document.getElementById('cfgDashboardPort').value = c.dashboardPort || '';
+      document.getElementById('cfgDashboardUser').value = c.dashboardUser || '';
+      document.getElementById('cfgDashboardPwd').value = c.dashboardPwd || '';
+      document.getElementById('cfgLogLevel').value = c.logLevel || 'info';
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      configMsg.innerHTML = A.inlineError('配置加载失败', err.message);
+      configMsg.classList.remove('hidden');
+    } finally {
+      A.progressEnd();
+    }
+  }
+
+  document.getElementById('reloadConfigBtn').addEventListener('click', () => {
+    configMsg.classList.add('hidden');
+    configLoaded = false;
+    loadConfig();
+  });
+
+  function setCfgError(id, msg) {
+    const f = document.getElementById(id).closest('.field');
+    if (msg) { f.classList.add('is-invalid'); f.querySelector('.field__error span').textContent = msg; }
+    else f.classList.remove('is-invalid');
+  }
+
+  configForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    configMsg.classList.add('hidden');
+    ['cfgServerAddr', 'cfgServerPort', 'cfgDashboardPort'].forEach((id) => setCfgError(id, ''));
+
+    const serverAddr = document.getElementById('cfgServerAddr').value.trim();
+    const serverPort = +document.getElementById('cfgServerPort').value;
+    const dashPort = +document.getElementById('cfgDashboardPort').value;
+
+    let bad = false;
+    if (!serverAddr) { setCfgError('cfgServerAddr', '请填写服务端地址'); bad = true; }
+    if (!(serverPort >= 1 && serverPort <= 65535)) { setCfgError('cfgServerPort', '请输入 1-65535 之间的端口'); bad = true; }
+    if (!(dashPort >= 1 && dashPort <= 65535)) { setCfgError('cfgDashboardPort', '请输入 1-65535 之间的端口'); bad = true; }
+    if (bad) return;
+
+    const curDashPort = +document.getElementById('cfgDashboardPort').dataset.orig || dashPort;
+
+    const payload = {
+      serverAddr,
+      serverPort,
+      token: document.getElementById('cfgToken').value,
+      dashboardPort: dashPort,
+      dashboardUser: document.getElementById('cfgDashboardUser').value.trim(),
+      dashboardPwd: document.getElementById('cfgDashboardPwd').value,
+      logLevel: document.getElementById('cfgLogLevel').value,
+      proxies: [], // 隧道由专用接口维护，此处不覆盖
+    };
+
+    const btn = document.getElementById('saveConfigBtn');
+    A.btnLoading(btn, true);
+    try {
+      const res = await A.api('/api/config', { method: 'POST', body: payload });
+      A.btnLoading(btn, false);
+      if (res.needRestart) {
+        configMsg.innerHTML = '<div class="inline-error" style="background:var(--color-warning-bg);border-color:color-mix(in srgb,var(--color-warning) 30%,transparent)">' +
+          '<span class="inline-error__icon" style="color:#B45309">' + A.svg('warn', 16) + '</span>' +
+          '<div class="inline-error__body"><div class="inline-error__title" style="color:#B45309">配置已保存，需重启客户端</div>' +
+          '<div class="inline-error__desc">面板端口已变更，需重启 tunnel-client 进程后生效。其余配置已即时应用并重连。</div></div></div>';
+      } else {
+        configMsg.innerHTML = '<div class="inline-error" style="background:var(--color-success-bg);border-color:color-mix(in srgb,var(--color-success) 25%,transparent)">' +
+          '<span class="inline-error__icon" style="color:var(--color-success)">' + A.svg('check', 16) + '</span>' +
+          '<div class="inline-error__body"><div class="inline-error__title" style="color:#15803D">配置已保存</div>' +
+          '<div class="inline-error__desc">已按新配置重新连接服务端并重新上报端口映射。</div></div></div>';
+      }
+      configMsg.classList.remove('hidden');
+      A.toast('配置已保存', 'success');
+      setTimeout(loadOverview, 600);
+    } catch (err) {
+      A.btnLoading(btn, false);
+      if (handleAuthError(err)) return;
+      configMsg.innerHTML = A.inlineError('保存失败', err.message);
+      configMsg.classList.remove('hidden');
+      A.toast('保存失败：' + err.message, 'error');
+    }
+    void curDashPort;
+  });
+
+  /* ============================================================
+     日志
+     ============================================================ */
+  const logViewer = document.getElementById('logViewer');
+  let logsFirst = true;
+
+  async function loadLogs() {
+    if (logsFirst) {
+      logViewer.innerHTML = '<div class="skeleton sk-line" style="height:12px"></div>'.repeat(12);
+    } else {
+      A.progressStart();
+    }
+    try {
+      const d = await A.api('/api/logs?n=500');
+      logsFirst = false;
+      renderLogs(d.logs || []);
+    } catch (err) {
+      logsFirst = false;
+      if (handleAuthError(err)) return;
+      logViewer.innerHTML = '<div style="color:#FCA5A5;padding:12px">日志加载失败：' + A.escapeHtml(err.message) + '</div>';
+    } finally {
+      A.progressEnd();
+    }
+  }
+
+  function renderLogs(list) {
+    if (!list.length) {
+      logViewer.innerHTML = '<div style="color:#64748B;padding:12px">暂无日志输出</div>';
+      return;
+    }
+    logViewer.innerHTML = list.map((l) => {
+      const t = new Date(l.time);
+      const ts = String(t.getHours()).padStart(2, '0') + ':' +
+        String(t.getMinutes()).padStart(2, '0') + ':' +
+        String(t.getSeconds()).padStart(2, '0');
+      return '<div class="log-line log-line--' + A.escapeHtml(l.level) + '">' +
+        '<span class="log-line__time">' + ts + '</span>' +
+        '<span class="log-line__level">' + A.escapeHtml(l.level) + '</span>' +
+        '<span class="log-line__msg">' + A.escapeHtml(l.msg) + '</span></div>';
+    }).join('');
+    if (document.getElementById('autoScrollLogs').checked) logViewer.scrollTop = logViewer.scrollHeight;
+  }
+
+  /* ============================================================
+     重连 / 自动刷新 / 退出
+     ============================================================ */
+  document.getElementById('reloadConnBtn').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    A.btnLoading(btn, true);
+    try {
+      await A.api('/api/reload', { method: 'POST' });
+      A.toast('已触发重连，正在重新上报映射', 'success');
+      setTimeout(() => { A.btnLoading(btn, false); loadOverview(); }, 1200);
+    } catch (err) {
+      A.btnLoading(btn, false);
+      if (handleAuthError(err)) return;
+      A.toast('重连失败：' + err.message, 'error');
+    }
+  });
+
+  document.getElementById('logoutBtn').addEventListener('click', async () => {
+    try { await A.api('/api/logout', { method: 'POST' }); } catch (e) { /* 忽略 */ }
+    window.location.href = '/';
+  });
+
+  setInterval(() => {
+    if (document.hidden || !navigator.onLine) return;
+    if (currentView === 'overview') loadOverview();
+    else if (currentView === 'proxies') loadProxies();
+    else if (currentView === 'logs') loadLogs();
+  }, 5000);
+
+  window.addEventListener('online', () => setTimeout(() => switchView(currentView), 400));
+
+  switchView('overview');
+})();

@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>登录 · Tunnel 客户端控制台</title>
+<link rel="stylesheet" href="aurora.css">
+</head>
+<body>
+
+<div class="login-page">
+  <div class="login-card">
+    <div class="login-card__brand">
+      <div class="brand__mark">T</div>
+      <div class="login-card__title">Tunnel 控制台</div>
+      <div class="login-card__sub" id="roleHint">客户端管理面板</div>
+    </div>
+
+    <form id="loginForm" novalidate>
+      <div class="field" id="field-user">
+        <label class="field__label" for="user">用户名</label>
+        <input class="input" id="user" name="user" autocomplete="username" placeholder="请输入用户名" value="admin">
+        <div class="field__error"><span></span></div>
+      </div>
+
+      <div class="field" id="field-pwd">
+        <label class="field__label" for="pwd">密码</label>
+        <input class="input" id="pwd" name="pwd" type="password" autocomplete="current-password" placeholder="请输入密码">
+        <div class="field__error"><span></span></div>
+      </div>
+
+      <div id="loginError" class="hidden" style="margin-bottom:var(--space-4)"></div>
+
+      <button class="btn btn--primary btn--block" id="loginBtn" type="submit">登录</button>
+    </form>
+  </div>
+</div>
+
+<script src="aurora.js"></script>
+<script>
+  Aurora.initTheme();
+
+  const IS_CLIENT = document.body.dataset.role === 'client';
+  const form = document.getElementById('loginForm');
+  const btn = document.getElementById('loginBtn');
+  const errBox = document.getElementById('loginError');
+
+  function setFieldError(id, msg) {
+    const f = document.getElementById(id);
+    if (!f) return;
+    if (msg) { f.classList.add('is-invalid'); f.querySelector('.field__error span').textContent = msg; }
+    else f.classList.remove('is-invalid');
+  }
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    errBox.classList.add('hidden');
+    setFieldError('field-user', '');
+    setFieldError('field-pwd', '');
+
+    const user = document.getElementById('user').value.trim();
+    const pwd = document.getElementById('pwd').value;
+    let invalid = false;
+    if (!user) { setFieldError('field-user', '请输入用户名'); invalid = true; }
+    if (!pwd) { setFieldError('field-pwd', '请输入密码'); invalid = true; }
+    if (invalid) return;
+
+    Aurora.btnLoading(btn, true);
+    try {
+      await Aurora.api('/api/login', { method: 'POST', body: { user, pwd } });
+      window.location.href = '/';
+    } catch (err) {
+      Aurora.btnLoading(btn, false);
+      if (err.code === 401) {
+        errBox.innerHTML = Aurora.inlineError('用户名或密码错误', '请检查后重试');
+        errBox.classList.remove('hidden');
+      } else {
+        errBox.innerHTML = Aurora.inlineError('无法连接服务器', err.message);
+        errBox.classList.remove('hidden');
+      }
+    }
+  });
+</script>
+</body>
+</html>
