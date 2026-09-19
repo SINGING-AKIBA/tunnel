@@ -25,6 +25,14 @@ import (
 	"tunnel/internal/log"
 )
 
+// defaultDesktop 是 -desktop 的出厂默认值，由打包工具用
+// -ldflags "-X main.defaultDesktop=true" 注入。
+//
+// 桌面产物是用 -H=windowsgui 构建的：没有控制台窗口，双击若走非桌面分支
+// 就只是静默跑在后台，既无窗口也无提示，看起来像「点了没反应」。
+// 因此打包版必须默认就是桌面模式（想关掉仍可传 -desktop=false）。
+var defaultDesktop = "false"
+
 func main() {
 	var (
 		configPath = flag.String("c", "client.json", "配置文件路径")
@@ -36,7 +44,7 @@ func main() {
 		dashUser   = flag.String("dashboard-user", "", "面板用户名（覆盖配置文件）")
 		dashPwd    = flag.String("dashboard-pwd", "", "面板密码（覆盖配置文件）")
 		logLevel   = flag.String("log-level", "", "日志级别 debug/info/warn/error")
-		desktop    = flag.Bool("desktop", false, "桌面模式：启动后自动打开面板，已有实例时只打开面板")
+		desktop    = flag.Bool("desktop", defaultDesktop == "true", "桌面模式：启动后自动打开面板，已有实例时只打开面板")
 		autostart  = flag.String("autostart", "", "开机自启：install 或 uninstall")
 	)
 	flag.Parse()

@@ -78,6 +78,7 @@ go run ./tools/pack -arch arm64 -version 1.1.0
 桌面客户端 = 后台常驻 + 内嵌 Web 面板 + 系统默认浏览器，**不用 cgo、不用第三方依赖**。原因是 macOS 的原生窗口与托盘都要 cgo（必须在 Mac 上构建），纯 Go 的 WebView2 绑定又只支持 Windows，所以走「浏览器当 UI」才能一条命令交叉编译出两端产物。详见 `cmd/tunnel-client/desktop.go` 顶部注释。
 
 - `-autostart install|uninstall` 注册开机自启（Windows 写 HKCU Run 键，macOS 写 LaunchAgent）。
+- **打包产物必须默认进桌面模式**：`main.defaultDesktop` 由 [tools/pack](tools/pack/main.go) 用 `-ldflags "-X main.defaultDesktop=true"` 注入，决定了 `-desktop` 的出厂默认值。桌面产物是 `-H=windowsgui` 构建的，没有控制台窗口，双击若走非桌面分支就是静默跑在后台——既无窗口也无提示，表现为「点了没反应」。自己手工 `go build` 出的 exe 不带这个注入值，属于正常行为；需要关掉时传 `-desktop=false`。
 - 单实例：面板实际端口记在数据目录的 `.panel` 文件里，配合无需登录的 `/api/ping` 判断「已有实例」还是「端口被别的软件占用」。桌面模式下端口被占会自动往后找 20 个，非桌面模式保持原行为（只报错）。
 - 数据目录：Windows 是 exe 旁边（绿色版），macOS 是 `~/Library/Application Support/TunnelClient`（`.app` 包内不可写）；`TUNNEL_HOME` 可覆盖。
 - 面板侧栏的「退出客户端」=`POST /api/quit`，桌面模式没有控制台窗口也没有托盘，这是唯一退出入口。

@@ -47,10 +47,14 @@ func main() {
 		fail("创建输出目录失败: %v", err)
 	}
 
+	// 桌面产物必须默认进桌面模式：-H=windowsgui 没有控制台窗口，
+	// 双击若走非桌面分支就只是静默跑在后台，用户看起来像「点了没反应」。
+	const desktopDefault = "-X main.defaultDesktop=true"
+
 	// ---------- Windows ----------
 	exePath := filepath.Join(outDir, appName+"-windows-amd64.exe")
 	// -H=windowsgui 隐藏控制台窗口，像个桌面程序；日志同时写文件，见 setupDesktopLog
-	if err := build(projectRoot, "windows", "amd64", "-s -w -H=windowsgui", exePath); err != nil {
+	if err := build(projectRoot, "windows", "amd64", "-s -w -H=windowsgui "+desktopDefault, exePath); err != nil {
 		fail("构建 Windows 版失败: %v", err)
 	}
 	report(exePath)
@@ -66,7 +70,7 @@ func main() {
 	}
 	for _, a := range arches {
 		appDir := filepath.Join(outDir, fmt.Sprintf("%s-macos-%s.app", appName, a))
-		if err := buildAppBundle(projectRoot, appDir, a, *version); err != nil {
+		if err := buildAppBundle(projectRoot, appDir, a, *version, desktopDefault); err != nil {
 			fail("构建 macOS %s 版失败: %v", a, err)
 		}
 		report(filepath.Join(appDir, "Contents", "MacOS", executable))
@@ -79,12 +83,12 @@ func main() {
 }
 
 // buildAppBundle 组装 macOS .app 目录结构。
-func buildAppBundle(projectRoot, appDir, arch, version string) error {
+func buildAppBundle(projectRoot, appDir, arch, version, ldflags string) error {
 	macOSDir := filepath.Join(appDir, "Contents", "MacOS")
 	if err := os.MkdirAll(macOSDir, 0o755); err != nil {
 		return err
 	}
-	if err := build(projectRoot, "darwin", arch, "-s -w", filepath.Join(macOSDir, executable)); err != nil {
+	if err := build(projectRoot, "darwin", arch, "-s -w "+ldflags, filepath.Join(macOSDir, executable)); err != nil {
 		return err
 	}
 	plist := `<?xml version="1.0" encoding="UTF-8"?>
