@@ -4,10 +4,12 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
 
+	"tunnel/internal/log"
 	"tunnel/internal/msg"
 )
 
@@ -28,28 +30,39 @@ type ServerConfig struct {
 	MaxPortsPerClient int `json:"maxPortsPerClient"` // 单客户端最大隧道数，0 不限
 	LogLevel    string `json:"logLevel"`
 
-	// VhostHTTPPort HTTP 域名路由监听端口，默认 80；0 表示不启用
+	// DashboardAddr 面板监听地址，默认 127.0.0.1（只监听本机）。
+	// 刻意与 BindAddr 解耦：面板是管理入口，跟客户端接入端口一起暴露到
+	// 公网等于把管理后台挂到公网上。
+	DashboardAddr string `json:"dashboardAddr"`
+
+	// VhostHTTPPort HTTP 域名路由监听端口；0 表示不启用。
+	// 默认 0 而非 80：非 root 绑不上，且会与同机 nginx 抢端口，
+	// 失败时只有一条 WARN，排查时看不出根因。
 	VhostHTTPPort int `json:"vhostHttpPort"`
-	// VhostHTTPSPort HTTPS 域名路由监听端口，默认 443；0 表示不启用。
+	// VhostHTTPSPort HTTPS 域名路由监听端口；0 表示不启用。
 	// 按 TLS ClientHello 的 SNI 路由，密文原样透传给内网服务（服务端不终止 TLS）。
 	VhostHTTPSPort int `json:"vhostHttpsPort"`
 }
 
 // DefaultServerConfig 返回带默认值的服务端配置。
+//
+// Token 与 DashboardPwd 刻意留空：空值由 main 在启动时随机生成并落盘，
+// 写死 admin/admin 会让公网部署开箱即被接管。
 func DefaultServerConfig() ServerConfig {
 	return ServerConfig{
 		BindAddr:          "0.0.0.0",
 		BindPort:          7000,
+		DashboardAddr:     "127.0.0.1",
 		DashboardPort:     7500,
 		DashboardUser:     "admin",
-		DashboardPwd:      "admin",
+		DashboardPwd:      "",
 		Token:             "",
 		SubDomainHost:     "",
-		AllowPorts:        "",
+		AllowPorts:        "10000-60000",
 		MaxPortsPerClient: 0,
 		LogLevel:          "info",
-		VhostHTTPPort:     80,
-		VhostHTTPSPort:    443,
+		VhostHTTPPort:     0,
+		VhostHTTPSPort:    0,
 	}
 }
 
@@ -108,6 +121,9 @@ func NewStore[T any](path string, def func() T) (*Store[T], error) {
 func (s *Store[T]) Path() string { return s.path }
 
 // Load 从磁盘读取配置；文件不存在时保留默认值。
+//
+// 解析失败时把坏文件改名留档并回落到默认值：直接报错退出的话，
+// 在 Restart=always 下会变成每 3 秒一次的崩溃循环，只能人工登机修。
 func (s *Store[T]) Load() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -121,7 +137,13 @@ func (s *Store[T]) Load() error {
 	}
 	var cfg T
 	if err := json.Unmarshal(data, &cfg); err != nil {
-		return err
+		bad := s.path + ".bad"
+		if renameErr := os.Rename(s.path, bad); renameErr != nil {
+			return fmt.Errorf("配置解析失败且无法留档: %w", err)
+		}
+		log.Warnf("配置 %s 解析失败（%v），已留档为 %s 并回落默认配置", s.path, err, bad)
+		s.cfg = s.def()
+		return nil
 	}
 	s.cfg = cfg
 	return nil
@@ -136,14 +158,14 @@ func (s *Store[T]) Get() T {
 }
 
 // Set 更新配置并立即落盘（热更新）。
+//
+// 先改内存再落盘：反过来一旦写文件失败（配置目录不可写），内存里还是旧值，
+// 命令行 -port/-token 之类的覆盖会静默失效，运维以为改了其实没改。
 func (s *Store[T]) Set(cfg T) error {
-	if err := saveToFile(s.path, cfg); err != nil {
-		return err
-	}
 	s.mu.Lock()
 	s.cfg = cfg
 	s.mu.Unlock()
-	return nil
+	return saveToFile(s.path, cfg)
 }
 
 // Update 在锁内对配置执行修改函数，然后落盘。
@@ -156,22 +178,53 @@ func (s *Store[T]) Update(fn func(*T)) error {
 }
 
 // saveToFile 原子写入：先写临时文件再 rename，避免中途崩溃损坏配置。
+//
+// 临时名带随机后缀：面板保存与命令行落盘可能并发，共用固定的 path+".tmp"
+// 会互相截断，rename 出去的可能是半截 JSON，下次启动直接解析失败。
 func saveToFile(path string, v any) error {
 	dir := filepath.Dir(path)
-	if dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return err
-		}
+	if dir == "" {
+		dir = "."
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
 	}
 	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+	// 0600：配置里有明文 token 与面板口令，0644 对同机其他用户可读
+	f, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmp := f.Name()
+	defer func() {
+		if tmp != "" {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	// fsync 后再 rename：否则断电可能留下空文件，重启即崩溃循环
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	tmp = "" // 已改名，不要再删
+	return nil
 }
 
 // SaveConfig 对外暴露的保存入口，用于面板保存配置。

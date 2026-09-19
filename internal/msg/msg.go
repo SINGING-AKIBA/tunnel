@@ -87,8 +87,22 @@ type ProxyConf struct {
 	Enabled    bool   `json:"enabled"`
 }
 
+// ReadMsgLimit 读取一条消息，但把声明长度上限压到 limit。
+// 用于鉴权前的首包：连接此时还未认证，按 maxMsgLen（4 MiB）预分配，
+// 几十条只发长度头不发数据的连接就能把内存吃光。
+func ReadMsgLimit(conn net.Conn, m *Message, limit uint32) error {
+	if limit == 0 || limit > maxMsgLen {
+		limit = maxMsgLen
+	}
+	return readMsgInto(conn, m, limit)
+}
+
 // ReadMsgInto 从连接读取一条完整消息并解析到 m。
 func ReadMsgInto(conn net.Conn, m *Message) error {
+	return readMsgInto(conn, m, maxMsgLen)
+}
+
+func readMsgInto(conn net.Conn, m *Message, maxLen uint32) error {
 	buf := make([]byte, 4)
 	if _, err := io.ReadFull(conn, buf); err != nil {
 		if errors.Is(err, io.EOF) {
@@ -100,7 +114,7 @@ func ReadMsgInto(conn net.Conn, m *Message) error {
 	if length == 0 {
 		return errors.New("empty message length")
 	}
-	if length > maxMsgLen {
+	if length > maxLen {
 		return ErrMsgTooLarge
 	}
 	payload := make([]byte, length)

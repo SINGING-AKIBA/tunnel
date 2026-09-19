@@ -13,15 +13,16 @@ go build ./...                      # 仅编译检查，不产出文件（本模
 go build -o bin/tunnel-server.exe ./cmd/tunnel-server   # 要产出二进制必须带 -o；bin/ 已被 git 忽略
 go build -o bin/tunnel-client.exe ./cmd/tunnel-client
 
-go test ./...                       # 全部测试（test/integration 端到端 + cmd/tunnel-client 桌面模式单测）
+go test ./...                       # 全部测试（test/integration 端到端 + 桌面模式与 TLS 解析单测）
 go test ./test/integration -run TestTCPTunnelEndToEnd -v    # 单个测试
 go test ./cmd/tunnel-client -v      # 只跑桌面模式单测
+go test ./internal/server -v        # 只跑服务端单测（畸形 ClientHello 不 panic 等）
 go vet ./...
 
 # 运行（配置文件不存在时会自动生成一份默认配置并落盘）
 go run ./cmd/tunnel-server -c server.json
 go run ./cmd/tunnel-client -c client.json
-go run ./cmd/tunnel-server -gen-config server.json   # 生成默认配置后退出（随机密码/令牌）
+go run ./cmd/tunnel-server -gen-config -c server.json   # 生成默认配置后退出（随机密码/令牌）
 ```
 
 命令行参数一律「覆盖配置文件并回写」，因此 `-port`/`-token` 等改动会持久化到 JSON。
@@ -89,9 +90,20 @@ go run ./tools/pack -arch arm64 -version 1.1.0
 
 `server.reservePort`/`releasePort`（`internal/server/server.go`）：`allowPorts`（如 `"2000-3000,4000"`）限制可用远端端口，`remotePort=0` 时在允许范围内自动分配，分配前用 `util.IsPortAvailable` 实测占用。域名路由表 `vhostHTTPmap`/`vhostHTTPSmap` 同样做冲突检测。
 
+### 服务端的安全默认值（改动前必读）
+
+服务端是直接暴露在公网上的，默认值刻意收紧过，别把它们改回去：
+
+- **`Token` 与 `DashboardPwd` 默认留空**，由 [cmd/tunnel-server](cmd/tunnel-server/main.go) 在启动时随机生成并落盘。原因：`handleLogin` 的令牌校验有 `cfg.Token != ""` 前置条件，空 token 会把校验**整个短路**，服务端沦为任何人可用的开放端口转发器；而写死 `admin/admin` 的面板等于公网管理后台。已有配置里的非空值不会被覆盖。
+- **`DashboardAddr` 默认 `127.0.0.1`**，与 `BindAddr` 解耦。面板曾经复用 `BindAddr`（`0.0.0.0`）却把日志写成 `127.0.0.1`，把最危险的暴露面伪装成安全的。
+- **`vhostHttpPort`/`vhostHttpsPort` 默认 0（不启用）**，`AllowPorts` 默认 `10000-60000`。
+- 面板 `http.Server` 必须带 `ReadHeaderTimeout` 等超时，`/api/login`、`/api/config` 必须套 `http.MaxBytesReader`，登录失败按来源 IP 退避封禁，`/api/kick` 只收 POST。
+- 公网入口的解析与转发都要有兜底：`handleNewConn` 与各连接 goroutine 用 `guardConn` 兜 panic（`extractSNI` 曾能被一条 44 字节畸形 ClientHello 越界打死整个进程），首包用 `msg.ReadMsgLimit` 限长（鉴权前不能按 4 MiB 预分配），TCP 转发有空闲超时与并发上限，UDP 会话有上限且 `GetWorkConn` 不在锁内调用。
+
 ## 约定
 
 - 端到端测试都在 `test/integration`：真实起服务端 + 客户端 + 内网回显服务，走真实 TCP 端口。辅助函数 `newSrvStore`/`newCliStore` 用 `t.TempDir()` 隔离配置，`freePort`/`waitListen`/`waitStatus`/`waitProxyOnline` 处理端口与异步就绪。
 - `cmd/tunnel-client/desktop_test.go` 是桌面模式的单元测试（单实例识别、端口冲突选路、plist 转义），不依赖真实网络与浏览器。
+- `internal/server/proxy_test.go` 覆盖公网可达的畸形输入（ClientHello 越界、panic 兜底）。
 - 日志用 `internal/log` 的 `Infof/Warnf/...`，会自动写入环形缓冲供面板 `/api/logs` 展示。`log.SetLevel` 是**全局**的，服务端与客户端共用同一包。
 - `logLevel: "error"`（测试里）用于静音测试输出。

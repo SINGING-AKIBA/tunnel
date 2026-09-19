@@ -31,13 +31,51 @@ type Proxy struct {
 	listener net.Listener   // TCP
 	udpConn  net.PacketConn // UDP
 
+	// UDP 会话表：访客地址 -> 会话。放在 Proxy 上而不是 acceptUDP 的局部变量，
+	// 是为了 Close 时能一并关掉，否则客户端每次重连都会泄漏一批 workConn。
+	udpMu       sync.Mutex
+	udpSessions map[string]*udpSession
+
 	trafficIn  atomic.Uint64
 	trafficOut atomic.Uint64
 	conns      atomic.Uint64
+	liveConns  atomic.Int64 // 当前在线连接数（用于并发上限）
 
 	startTime time.Time
 	closeCh   chan struct{}
 	closeOnce sync.Once
+}
+
+// udpSession 一条 UDP 访客会话，对应一条工作连接。
+type udpSession struct {
+	workConn net.Conn
+	lastUse  time.Time
+}
+
+// maxUDPSessions 单条 UDP 隧道的最大会话数。
+// 会话表按访客源地址增长，公网端口上伪造源地址零成本，
+// 不设上限的话几百万个源地址就能把内存撑爆。
+const maxUDPSessions = 4096
+
+// maxTCPConnsPerProxy 单条 TCP 隧道的同时在线连接数上限。
+// 转发连接没有任何超时，脚本化连开几千条就能把服务端/客户端/内网服务
+// 一起拖到 fd 耗尽。
+const maxTCPConnsPerProxy = 2048
+
+// forwardIdleTimeout 转发连接的空闲超时：两个方向都静默这么久就断开。
+// 长连接（SSH、数据库）正常有心跳，5 分钟足够宽松。
+const forwardIdleTimeout = 5 * time.Minute
+
+// idleConn 给连接加上读空闲超时：每次 Read 前重置 deadline，
+// 静默超过 timeout 即让 Read 返回错误，从而结束 io.Copy。
+type idleConn struct {
+	net.Conn
+	timeout time.Duration
+}
+
+func (c *idleConn) Read(p []byte) (int, error) {
+	_ = c.Conn.SetReadDeadline(time.Now().Add(c.timeout))
+	return c.Conn.Read(p)
 }
 
 // Name 隧道名。
@@ -74,12 +112,10 @@ func (p *Proxy) acceptTCP(ln net.Listener) {
 				return
 			default:
 			}
-			var ne net.Error
-			if isTemporary(ne, err) {
-				continue
-			}
-			log.Debugf("隧道 %s accept 结束: %v", p.name, err)
-			return
+			// fd 耗尽（EMFILE）等持续错误下立即重试会 100% CPU 空转
+			log.Warnf("隧道 %s accept 失败，1 秒后重试: %v", p.name, err)
+			time.Sleep(time.Second)
+			continue
 		}
 		p.conns.Add(1)
 		go p.handleTCPConn(conn)
@@ -89,6 +125,16 @@ func (p *Proxy) acceptTCP(ln net.Listener) {
 // handleTCPConn 为单条访客连接建立到客户端内网的工作连接并双向转发。
 func (p *Proxy) handleTCPConn(userConn net.Conn) {
 	defer userConn.Close()
+	defer guardConn("TCP 隧道 " + p.name)
+
+	// 同时在线连接数上限：一条连接要占用服务端 2 个 fd、客户端 1 个 fd
+	// 和内网目标一个连接，不设上限就是现成的 fd 耗尽手段。
+	if p.liveConns.Add(1) > maxTCPConnsPerProxy {
+		p.liveConns.Add(-1)
+		log.Warnf("隧道 %s 并发连接数超过上限 %d，拒绝新连接", p.name, maxTCPConnsPerProxy)
+		return
+	}
+	defer p.liveConns.Add(-1)
 
 	workConn, err := p.ctl.server.GetWorkConn(p.ctl, p.name, 15*time.Second)
 	if err != nil {
@@ -101,16 +147,20 @@ func (p *Proxy) handleTCPConn(userConn net.Conn) {
 	in := util.CountingWriter{Counter: &p.trafficIn}
 	out := util.CountingWriter{Counter: &p.trafficOut}
 
+	// 空闲超时包一层，避免一条不发数据的连接永久占用两侧 fd
+	uc := &idleConn{Conn: userConn, timeout: forwardIdleTimeout}
+	wc := &idleConn{Conn: workConn, timeout: forwardIdleTimeout}
+
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(io.MultiWriter(workConn, in), userConn)
+		_, _ = io.Copy(io.MultiWriter(workConn, in), uc)
 		closeWrite(workConn)
 	}()
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(io.MultiWriter(userConn, out), workConn)
+		_, _ = io.Copy(io.MultiWriter(userConn, out), wc)
 		closeWrite(userConn)
 	}()
 	wg.Wait()
@@ -119,12 +169,6 @@ func (p *Proxy) handleTCPConn(userConn net.Conn) {
 // acceptUDP 处理远端 UDP，按客户端地址维护会话并转发。
 func (p *Proxy) acceptUDP(pc net.PacketConn) {
 	buf := make([]byte, 64*1024)
-	type session struct {
-		workConn net.Conn
-		lastUse  time.Time
-	}
-	var mu sync.Mutex
-	sessions := make(map[string]*session)
 
 	// 会话回收
 	go func() {
@@ -135,15 +179,15 @@ func (p *Proxy) acceptUDP(pc net.PacketConn) {
 			case <-p.closeCh:
 				return
 			case <-t.C:
-				mu.Lock()
+				p.udpMu.Lock()
 				now := time.Now()
-				for k, s := range sessions {
+				for k, s := range p.udpSessions {
 					if now.Sub(s.lastUse) > 3*time.Minute {
 						_ = s.workConn.Close()
-						delete(sessions, k)
+						delete(p.udpSessions, k)
 					}
 				}
-				mu.Unlock()
+				p.udpMu.Unlock()
 			}
 		}
 	}()
@@ -164,38 +208,57 @@ func (p *Proxy) acceptUDP(pc net.PacketConn) {
 		key := remote.String()
 		p.trafficIn.Add(uint64(n))
 
-		mu.Lock()
-		s, ok := sessions[key]
-		if !ok {
+		p.udpMu.Lock()
+		s, ok := p.udpSessions[key]
+		if ok {
+			s.lastUse = time.Now()
+			p.udpMu.Unlock()
+		} else {
+			full := len(p.udpSessions) >= maxUDPSessions
+			p.udpMu.Unlock()
+			if full {
+				// 超限直接丢包：伪造源地址可以无限造新会话
+				continue
+			}
+
+			// GetWorkConn 必须在锁外调用：它最长等 15 秒，
+			// 持锁等待会把这条隧道上所有访客（含回收协程）一起冻住。
 			workConn, err := p.ctl.server.GetWorkConn(p.ctl, p.name, 15*time.Second)
 			if err != nil {
-				mu.Unlock()
 				log.Debugf("UDP 隧道 %s 获取工作连接失败: %v", p.name, err)
 				continue
 			}
 			p.conns.Add(1)
-			s = &session{workConn: workConn, lastUse: time.Now()}
-			sessions[key] = s
-			// 工作连接 -> 访客
-			go func(s *session, remote net.Addr) {
-				b := make([]byte, 64*1024)
-				for {
-					m, err := s.workConn.Read(b)
-					if m > 0 {
-						p.trafficOut.Add(uint64(m))
-						_, _ = pc.WriteTo(b[:m], remote)
+			ns := &udpSession{workConn: workConn, lastUse: time.Now()}
+			p.udpMu.Lock()
+			// 并发下可能已被别的报文抢先建好，复用已有的
+			if cur, exists := p.udpSessions[key]; exists {
+				ns = cur
+				ns.lastUse = time.Now()
+				p.udpMu.Unlock()
+				_ = workConn.Close()
+			} else {
+				p.udpSessions[key] = ns
+				p.udpMu.Unlock()
+				// 工作连接 -> 访客
+				go func(s *udpSession, remote net.Addr) {
+					b := make([]byte, 64*1024)
+					for {
+						m, err := s.workConn.Read(b)
+						if m > 0 {
+							p.trafficOut.Add(uint64(m))
+							_, _ = pc.WriteTo(b[:m], remote)
+						}
+						if err != nil {
+							return
+						}
 					}
-					if err != nil {
-						return
-					}
-				}
-			}(s, remote)
+				}(ns, remote)
+			}
+			s = ns
 		}
-		s.lastUse = time.Now()
-		workConn := s.workConn
-		mu.Unlock()
 
-		_, _ = workConn.Write(buf[:n])
+		_, _ = s.workConn.Write(buf[:n])
 	}
 }
 
@@ -203,6 +266,7 @@ func (p *Proxy) acceptUDP(pc net.PacketConn) {
 // 它会读取访客请求头（已在 vhost 层读过），建立工作连接并整体转发。
 func (p *Proxy) HandleHTTP(userConn net.Conn, firstBytes []byte) {
 	defer userConn.Close()
+	defer guardConn("HTTP 隧道 " + p.name)
 	p.conns.Add(1)
 
 	workConn, err := p.ctl.server.GetWorkConn(p.ctl, p.name, 15*time.Second)
@@ -249,6 +313,14 @@ func (p *Proxy) Close() {
 		if p.udpConn != nil {
 			_ = p.udpConn.Close()
 		}
+		// 关掉全部 UDP 会话的工作连接。回收协程随 closeCh 立刻退出，
+		// 不在这里关的话这些 workConn 再没人管，客户端每次重连都泄漏一批。
+		p.udpMu.Lock()
+		for k, s := range p.udpSessions {
+			_ = s.workConn.Close()
+			delete(p.udpSessions, k)
+		}
+		p.udpMu.Unlock()
 		if p.vhostDomain != "" {
 			p.ctl.server.unregisterVHost(p.vhostDomain, p.isHTTPS)
 		}
@@ -270,6 +342,9 @@ func (s *Server) acceptVHostHTTP(ln net.Listener) {
 			if s.isClosed() {
 				return
 			}
+			// 持续错误（典型是 fd 耗尽 EMFILE）下立即重试会 100% CPU 空转
+			log.Warnf("HTTP 域名路由 accept 失败，1 秒后重试: %v", err)
+			time.Sleep(time.Second)
 			continue
 		}
 		go s.handleVHostHTTP(conn)
@@ -284,6 +359,8 @@ func (s *Server) acceptVHostHTTPS(ln net.Listener) {
 			if s.isClosed() {
 				return
 			}
+			log.Warnf("HTTPS 域名路由 accept 失败，1 秒后重试: %v", err)
+			time.Sleep(time.Second)
 			continue
 		}
 		go s.handleVHostHTTPS(conn)
@@ -292,12 +369,16 @@ func (s *Server) acceptVHostHTTPS(ln net.Listener) {
 
 // handleVHostHTTP 读取请求行与头部以确定 Host，再交给对应隧道。
 func (s *Server) handleVHostHTTP(conn net.Conn) {
+	defer func() {
+		guardConn("HTTP 域名路由")
+		_ = conn.Close()
+	}()
+
 	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 	br := bufio.NewReader(conn)
 	peeked, err := readHTTPHeader(br)
 	_ = conn.SetReadDeadline(time.Time{})
 	if err != nil || len(peeked) == 0 {
-		_ = conn.Close()
 		return
 	}
 
@@ -305,7 +386,6 @@ func (s *Server) handleVHostHTTP(conn net.Conn) {
 	proxy := s.lookupVHost(host, false)
 	if proxy == nil {
 		_ = writeHTTPError(conn, http.StatusNotFound, "未找到匹配的域名路由: "+host)
-		_ = conn.Close()
 		return
 	}
 
@@ -316,24 +396,26 @@ func (s *Server) handleVHostHTTP(conn net.Conn) {
 
 // handleVHostHTTPS 读取 TLS ClientHello 中的 SNI 字段，再交给对应隧道透传。
 func (s *Server) handleVHostHTTPS(conn net.Conn) {
+	defer func() {
+		guardConn("HTTPS 域名路由")
+		_ = conn.Close()
+	}()
+
 	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 	br := bufio.NewReader(conn)
 	peeked, err := readTLSClientHello(br)
 	_ = conn.SetReadDeadline(time.Time{})
 	if err != nil || len(peeked) == 0 {
-		_ = conn.Close()
 		return
 	}
 
 	sni := extractSNI(peeked)
 	if sni == "" {
-		_ = conn.Close()
 		return
 	}
 
 	proxy := s.lookupVHost(sni, true)
 	if proxy == nil {
-		_ = conn.Close()
 		return
 	}
 
@@ -405,14 +487,6 @@ func closeWrite(c io.Closer) {
 	if w, ok := c.(cw); ok {
 		_ = w.CloseWrite()
 	}
-}
-
-// isTemporary 判断网络错误是否可重试。
-func isTemporary(ne net.Error, err error) bool {
-	if ne != nil && ne.Temporary() {
-		return true
-	}
-	return false
 }
 
 // readTLSClientHello 读取 TLS ClientHello 记录，返回完整的 TLS 记录字节。
@@ -501,6 +575,12 @@ func extractSNI(raw []byte) string {
 	}
 	extensionsLen := int(data[offset])<<8 | int(data[offset+1])
 	offset += 2
+
+	// 声明长度必须落在记录内：否则下面的 data[offset] 会越界 panic，
+	// 而这是无认证的公网入口，一条畸形 TLS 记录就能打死整个进程。
+	if extensionsLen > len(data)-offset {
+		return ""
+	}
 
 	// 遍历扩展
 	end := offset + extensionsLen

@@ -172,11 +172,12 @@ func (c *Control) addProxy(pc *msg.ProxyConf) error {
 	c.proxyMu.Unlock()
 
 	p := &Proxy{
-		ctl:       c,
-		conf:      pc,
-		name:      name,
-		startTime: time.Now(),
-		closeCh:   make(chan struct{}),
+		ctl:         c,
+		conf:        pc,
+		name:        name,
+		startTime:   time.Now(),
+		closeCh:     make(chan struct{}),
+		udpSessions: make(map[string]*udpSession),
 	}
 
 	switch strings.ToLower(pc.Type) {
@@ -214,8 +215,18 @@ func (c *Control) addProxy(pc *msg.ProxyConf) error {
 
 	case "http", "https":
 		host := pc.CustomDomain
-		if host == "" && pc.SubDomain != "" {
-			root := c.server.Config().SubDomainHost
+		root := c.server.Config().SubDomainHost
+		if host != "" {
+			// customDomain 必须落在服务端自己的域名之下。
+			// 否则任意客户端都能抢注别人的域名：注册表只查重，
+			// 先到先得，抢到之后该域名的访客流量全部透到攻击者内网。
+			if root == "" {
+				return fmt.Errorf("服务端未配置 subDomainHost，不接受 customDomain")
+			}
+			if host != root && !strings.HasSuffix(host, "."+root) {
+				return fmt.Errorf("customDomain %s 必须属于 %s", host, root)
+			}
+		} else if pc.SubDomain != "" {
 			if root == "" {
 				return fmt.Errorf("服务端未配置 subDomainHost，无法使用子域名")
 			}

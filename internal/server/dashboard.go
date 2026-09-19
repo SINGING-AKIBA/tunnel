@@ -6,6 +6,7 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -26,9 +27,26 @@ type Dashboard struct {
 	mux    *http.ServeMux
 
 	// 登录会话
-	sessMu sync.Mutex
+	sessMu   sync.Mutex
 	sessions map[string]time.Time
+
+	// 登录失败计数：来源 IP -> 失败次数与封禁到期时间。
+	// 面板可能暴露在公网，没有退避的话口令可被无限速爆破。
+	failMu sync.Mutex
+	fails  map[string]*failState
 }
+
+// failState 单个来源 IP 的登录失败状态。
+type failState struct {
+	count     int
+	blockedTo time.Time
+}
+
+// 登录失败退避参数：连续失败 maxLoginFails 次后封禁 loginBlockFor。
+const (
+	maxLoginFails = 5
+	loginBlockFor = 5 * time.Minute
+)
 
 // NewDashboard 创建面板并注册路由。
 func NewDashboard(s *Server) *Dashboard {
@@ -36,6 +54,7 @@ func NewDashboard(s *Server) *Dashboard {
 		server:   s,
 		mux:      http.NewServeMux(),
 		sessions: make(map[string]time.Time),
+		fails:    make(map[string]*failState),
 	}
 	d.routes()
 	return d
@@ -93,6 +112,17 @@ func (d *Dashboard) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
 		return
 	}
+	// 请求体限长：/api/login 未鉴权可达，不限长的话一条超大请求体就能吃满内存
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+
+	ip := clientIP(r)
+	if ok, wait := d.loginAllowed(ip); !ok {
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{
+			"error": fmt.Sprintf("登录失败次数过多，请 %d 秒后再试", int(wait.Seconds())+1),
+		})
+		return
+	}
+
 	var body struct {
 		User string `json:"user"`
 		Pwd  string `json:"pwd"`
@@ -102,9 +132,13 @@ func (d *Dashboard) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !d.checkAuth(body.User, body.Pwd) {
+		d.recordLoginFail(ip)
+		log.Warnf("面板登录失败 from %s", ip)
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "用户名或密码错误"})
 		return
 	}
+	d.clearLoginFail(ip)
+
 	token := util.RandomToken(16)
 	d.sessMu.Lock()
 	d.sessions[token] = time.Now().Add(12 * time.Hour)
@@ -115,9 +149,57 @@ func (d *Dashboard) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
+		// SameSite=Lax：挡掉第三方页面发起的 CSRF（顶层导航仍会带 Cookie）
+		SameSite: http.SameSiteLaxMode,
 		Expires:  time.Now().Add(12 * time.Hour),
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// clientIP 取来源 IP（去掉端口）。
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+// loginAllowed 判断来源 IP 当前是否允许尝试登录。
+func (d *Dashboard) loginAllowed(ip string) (bool, time.Duration) {
+	d.failMu.Lock()
+	defer d.failMu.Unlock()
+	st := d.fails[ip]
+	if st == nil {
+		return true, 0
+	}
+	if time.Now().Before(st.blockedTo) {
+		return false, time.Until(st.blockedTo)
+	}
+	return true, 0
+}
+
+// recordLoginFail 记一次失败，累计到阈值即封禁一段时间。
+func (d *Dashboard) recordLoginFail(ip string) {
+	d.failMu.Lock()
+	defer d.failMu.Unlock()
+	st := d.fails[ip]
+	if st == nil {
+		st = &failState{}
+		d.fails[ip] = st
+	}
+	st.count++
+	if st.count >= maxLoginFails {
+		st.blockedTo = time.Now().Add(loginBlockFor)
+		st.count = 0
+	}
+}
+
+// clearLoginFail 登录成功后清除该 IP 的失败记录。
+func (d *Dashboard) clearLoginFail(ip string) {
+	d.failMu.Lock()
+	delete(d.fails, ip)
+	d.failMu.Unlock()
 }
 
 func (d *Dashboard) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -260,6 +342,9 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, view)
 	case http.MethodPost:
+		// 请求体限长，避免超大 JSON 吃满内存
+		r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
+
 		var incoming config.ServerConfig
 		if err := json.NewDecoder(r.Body).Decode(&incoming); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "配置解析失败: " + err.Error()})
@@ -296,7 +381,17 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Dashboard) handleKick(w http.ResponseWriter, r *http.Request) {
+	// 必须是 POST：GET 改状态时，管理员只要访问一个带
+	// /api/kick?runId=xxx 的第三方链接（顶层导航会带上 Lax Cookie）就会被踢客户端
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		return
+	}
 	runID := strings.TrimSpace(r.URL.Query().Get("runId"))
+	if runID == "" {
+		_ = r.ParseForm()
+		runID = strings.TrimSpace(r.FormValue("runId"))
+	}
 	if runID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "缺少 runId"})
 		return

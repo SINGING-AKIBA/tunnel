@@ -22,6 +22,19 @@ import (
 // Version 程序版本号。
 const Version = "1.0.0"
 
+// maxFirstMsgLen 是 bindPort 上首包的长度上限。登录包只有几十字节，
+// 鉴权前没必要按协议的 4 MiB 上限预分配。
+const maxFirstMsgLen = 64 << 10
+
+// guardConn 兜住连接处理 goroutine 里的 panic。
+// 服务端解析的都是公网来的原始字节，一个越界就把整个进程带走，
+// 在 systemd 下会变成崩溃-重启循环。
+func guardConn(where string) {
+	if r := recover(); r != nil {
+		log.Errorf("%s 处理协程 panic，已隔离该连接: %v", where, r)
+	}
+}
+
 // Server 服务端实例。
 type Server struct {
 	store *config.Store[config.ServerConfig]
@@ -112,11 +125,6 @@ func (s *Server) Run() error {
 	return nil
 }
 
-// vhostEnabled 是否启用域名路由（存在 http/https 类型隧道或配置了 subDomainHost）。
-func (s *Server) vhostEnabled() bool {
-	return s.store.Get().SubDomainHost != ""
-}
-
 // acceptLoop 接受客户端连接，读取首包类型后分发。
 func (s *Server) acceptLoop(ln net.Listener) {
 	for {
@@ -125,11 +133,10 @@ func (s *Server) acceptLoop(ln net.Listener) {
 			if s.isClosed() {
 				return
 			}
-			var ne net.Error
-			if errors.As(err, &ne) && ne.Temporary() {
-				continue
-			}
-			log.Errorf("接受连接失败: %v", err)
+			// 不再按 Temporary() 分流：Go 把 EMFILE/ENFILE 也算临时错误，
+			// 于是 fd 耗尽时这里会 100% CPU 空转且一条日志都不打。
+			log.Errorf("接受连接失败，1 秒后重试: %v", err)
+			time.Sleep(time.Second)
 			continue
 		}
 		go s.handleNewConn(conn)
@@ -138,8 +145,12 @@ func (s *Server) acceptLoop(ln net.Listener) {
 
 // handleNewConn 读取首包，区分控制连接（login）与工作连接（newWorkConn）。
 func (s *Server) handleNewConn(conn net.Conn) {
+	defer guardConn("首包")
+
 	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
-	first, err := msg.ReadMsg(conn)
+	// 首包此时尚未鉴权，用小上限读取，避免未认证连接按 4 MiB 预分配内存
+	first := &msg.Message{}
+	err := msg.ReadMsgLimit(conn, first, maxFirstMsgLen)
 	_ = conn.SetReadDeadline(time.Time{})
 	if err != nil {
 		log.Debugf("读取首包失败 %s: %v", conn.RemoteAddr(), err)

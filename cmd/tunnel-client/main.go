@@ -5,7 +5,9 @@
 //	tunnel-client                                   # 使用默认配置启动
 //	tunnel-client -c client.json                    # 指定配置文件
 //	tunnel-client -server 1.2.3.4 -server-port 7000 -token xxx
-//	tunnel-client -gen-config client.json           # 生成默认配置文件后退出
+//	tunnel-client -gen-config -c client.json         # 生成默认配置后退出，已存在则不覆盖
+//
+// 注意：-gen-config 是布尔开关，配置文件路径要用 -c 指定。
 //
 // 启动后在浏览器打开 http://127.0.0.1:7400 即可通过面板配置端口映射。
 package main
@@ -79,6 +81,12 @@ func main() {
 	if *genConfig {
 		def := config.DefaultClientConfig()
 		def.DashboardPwd = randomPwd()
+		// 绝不覆盖已存在的配置：里面可能已经配好了端口映射
+		if _, err := os.Stat(absPath); err == nil {
+			fmt.Fprintf(os.Stderr, "配置已存在，未覆盖: %s\n"+
+				"要重新生成请先删除该文件，或用 -c 指定另一个路径\n", absPath)
+			os.Exit(1)
+		}
 		if err := config.SaveConfig(absPath, def); err != nil {
 			fmt.Fprintf(os.Stderr, "生成配置文件失败: %v\n", err)
 			os.Exit(1)

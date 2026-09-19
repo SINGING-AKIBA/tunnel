@@ -1,12 +1,14 @@
-// Command pack 打包客户端桌面产物：Windows 免安装 exe + macOS .app。
+// Command pack 打包发布产物：
+// Windows 免安装客户端 exe + macOS .app + Linux 服务端二进制。
 //
-// 全部由纯 Go 交叉编译产出，不需要 Mac 也不需要 cgo
+// 全部由纯 Go 交叉编译产出，不需要 Mac、不需要 cgo、不需要 Docker
 // （桌面外壳不使用 cgo，原因见 cmd/tunnel-client/desktop.go 顶部注释）。
 //
 // 用法：
 //
-//	go run ./tools/pack                      # 输出到 dist/，两个平台都出
-//	go run ./tools/pack -arch arm64          # 只出 macOS Apple Silicon
+//	go run ./tools/pack                      # 输出到 dist/，客户端与服务端都出
+//	go run ./tools/pack -target server       # 只出 Linux 服务端
+//	go run ./tools/pack -arch arm64          # 只出 macOS Apple Silicon 客户端
 //	go run ./tools/pack -out build -version 1.1.0
 package main
 
@@ -22,14 +24,18 @@ import (
 )
 
 const (
-	appName    = "TunnelClient"
-	bundleID   = "com.tunnel.client"
-	executable = "tunnel-client"
-	target     = "./cmd/tunnel-client"
+	clientApp = "TunnelClient"
+	bundleID  = "com.tunnel.client"
+	clientBin = "tunnel-client"
+	clientCmd = "./cmd/tunnel-client"
+
+	serverBin = "tunnel-server"
+	serverCmd = "./cmd/tunnel-server"
 )
 
 func main() {
 	out := flag.String("out", "dist", "产物输出目录")
+	target := flag.String("target", "all", "打包目标：all / client / server")
 	arch := flag.String("arch", "both", "macOS 架构：arm64 / amd64 / both")
 	version := flag.String("version", "1.0.0", "写入 Info.plist 的版本号")
 	root := flag.String("root", "", "项目根目录，默认自动探测")
@@ -47,39 +53,76 @@ func main() {
 		fail("创建输出目录失败: %v", err)
 	}
 
+	switch *target {
+	case "all", "client", "server":
+	default:
+		fail("-target 只支持 all / client / server")
+	}
+
+	if *target == "all" || *target == "client" {
+		packClient(projectRoot, outDir, *arch, *version)
+	}
+	if *target == "all" || *target == "server" {
+		packServer(projectRoot, outDir)
+	}
+
+	fmt.Printf("\n产物目录: %s\n", outDir)
+}
+
+// packClient 打包客户端桌面产物。
+func packClient(projectRoot, outDir, arch, version string) {
 	// 桌面产物必须默认进桌面模式：-H=windowsgui 没有控制台窗口，
 	// 双击若走非桌面分支就只是静默跑在后台，用户看起来像「点了没反应」。
 	const desktopDefault = "-X main.defaultDesktop=true"
 
-	// ---------- Windows ----------
-	exePath := filepath.Join(outDir, appName+"-windows-amd64.exe")
+	fmt.Println("客户端：")
 	// -H=windowsgui 隐藏控制台窗口，像个桌面程序；日志同时写文件，见 setupDesktopLog
-	if err := build(projectRoot, "windows", "amd64", "-s -w -H=windowsgui "+desktopDefault, exePath); err != nil {
-		fail("构建 Windows 版失败: %v", err)
+	exePath := filepath.Join(outDir, clientApp+"-windows-amd64.exe")
+	if err := build(projectRoot, clientCmd, "windows", "amd64", "-s -w -H=windowsgui "+desktopDefault, exePath); err != nil {
+		fail("构建 Windows 客户端失败: %v", err)
 	}
 	report(exePath)
 
-	// ---------- macOS ----------
 	arches := []string{"arm64", "amd64"}
-	switch *arch {
+	switch arch {
 	case "arm64", "amd64":
-		arches = []string{*arch}
+		arches = []string{arch}
 	case "both":
 	default:
 		fail("-arch 只支持 arm64 / amd64 / both")
 	}
 	for _, a := range arches {
-		appDir := filepath.Join(outDir, fmt.Sprintf("%s-macos-%s.app", appName, a))
-		if err := buildAppBundle(projectRoot, appDir, a, *version, desktopDefault); err != nil {
-			fail("构建 macOS %s 版失败: %v", a, err)
+		appDir := filepath.Join(outDir, fmt.Sprintf("%s-macos-%s.app", clientApp, a))
+		if err := buildAppBundle(projectRoot, appDir, a, version, desktopDefault); err != nil {
+			fail("构建 macOS %s 客户端失败: %v", a, err)
 		}
-		report(filepath.Join(appDir, "Contents", "MacOS", executable))
+		report(filepath.Join(appDir, "Contents", "MacOS", clientBin))
 	}
 
-	fmt.Printf("\n产物目录: %s\n", outDir)
-	fmt.Println("Windows: 双击 exe 即可，首次运行会在同目录生成 client.json")
-	fmt.Println("macOS:   把 .app 拷到 Mac 后双击（首次可能需右键→打开，未签名会被 Gatekeeper 拦截）")
-	fmt.Println("         从 Windows 打包请用 zip/tar 传输，Compress-Archive 会丢掉可执行权限")
+	fmt.Println("  Windows  双击 exe 即可，首次运行会在同目录生成 client.json")
+	fmt.Println("  macOS    拷到 Mac 后双击（首次可能需右键→打开，未签名会被 Gatekeeper 拦截）")
+	fmt.Println("           从 Windows 传输请用 zip/tar，Compress-Archive 会丢掉可执行权限")
+}
+
+// packServer 打包服务端产物。
+//
+// 只出 Linux：服务端是部署在服务器上的，CGO_ENABLED=0 产出静态链接单文件，
+// 不依赖 glibc 版本，Alpine 等 musl 发行版也能直接跑。
+func packServer(projectRoot, outDir string) {
+	fmt.Println("服务端：")
+	for _, a := range []string{"amd64", "arm64"} {
+		out := filepath.Join(outDir, fmt.Sprintf("%s-linux-%s", serverBin, a))
+		if err := build(projectRoot, serverCmd, "linux", a, "-s -w", out); err != nil {
+			fail("构建 linux/%s 服务端失败: %v", a, err)
+		}
+		report(out)
+	}
+
+	fmt.Println("  部署  scp 到服务器 → chmod +x → 直接跑即可（首次启动会随机生成令牌与面板口令）")
+	fmt.Println("        首次启动务必记下横幅里的「接入令牌」：客户端要用它才能接入")
+	fmt.Println("        面板默认只监听 127.0.0.1，要远程访问就改配置里的 dashboardAddr")
+	fmt.Println("        需要监听 80/443 时给二进制授权：setcap cap_net_bind_service=+ep <二进制>")
+	fmt.Println("        systemd 单元见 deploy/tunnel-server.service")
 }
 
 // buildAppBundle 组装 macOS .app 目录结构。
@@ -88,17 +131,17 @@ func buildAppBundle(projectRoot, appDir, arch, version, ldflags string) error {
 	if err := os.MkdirAll(macOSDir, 0o755); err != nil {
 		return err
 	}
-	if err := build(projectRoot, "darwin", arch, "-s -w "+ldflags, filepath.Join(macOSDir, executable)); err != nil {
+	if err := build(projectRoot, clientCmd, "darwin", arch, "-s -w "+ldflags, filepath.Join(macOSDir, clientBin)); err != nil {
 		return err
 	}
 	plist := `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>` + appName + `</string>
+  <key>CFBundleName</key><string>` + clientApp + `</string>
   <key>CFBundleDisplayName</key><string>Tunnel 客户端</string>
   <key>CFBundleIdentifier</key><string>` + bundleID + `</string>
-  <key>CFBundleExecutable</key><string>` + executable + `</string>
+  <key>CFBundleExecutable</key><string>` + clientBin + `</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleVersion</key><string>` + version + `</string>
   <key>CFBundleShortVersionString</key><string>` + version + `</string>
@@ -111,9 +154,9 @@ func buildAppBundle(projectRoot, appDir, arch, version, ldflags string) error {
 	return os.WriteFile(filepath.Join(appDir, "Contents", "Info.plist"), []byte(plist), 0o644)
 }
 
-// build 交叉编译单个平台产物。
-func build(projectRoot, goos, goarch, ldflags, out string) error {
-	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", ldflags, "-o", out, target)
+// build 交叉编译单个平台的产物。
+func build(projectRoot, pkg, goos, goarch, ldflags, out string) error {
+	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", ldflags, "-o", out, pkg)
 	cmd.Dir = projectRoot
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
@@ -124,10 +167,10 @@ func build(projectRoot, goos, goarch, ldflags, out string) error {
 func report(path string) {
 	fi, err := os.Stat(path)
 	if err != nil {
-		fmt.Printf("  %-52s 生成失败\n", filepath.Base(path))
+		fmt.Printf("  %-44s 生成失败\n", filepath.Base(path))
 		return
 	}
-	fmt.Printf("  %-52s %10s\n", filepath.Base(path), util.FormatBytes(uint64(fi.Size())))
+	fmt.Printf("  %-44s %10s\n", filepath.Base(path), util.FormatBytes(uint64(fi.Size())))
 }
 
 // findRoot 定位包含 go.mod 的项目根目录。

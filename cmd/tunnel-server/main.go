@@ -2,20 +2,27 @@
 //
 // 用法示例：
 //
-//	tunnel-server                             # 使用默认配置启动
+//	tunnel-server                             # 使用默认配置启动（首次会随机生成令牌与面板口令）
 //	tunnel-server -c server.json              # 指定配置文件
 //	tunnel-server -port 7000 -dashboard 7500  # 命令行覆盖
-//	tunnel-server -gen-config server.json     # 生成默认配置文件后退出
+//	tunnel-server -gen-config -c server.json  # 生成默认配置（随机口令）后退出，已存在则不覆盖
+//
+// 注意：-gen-config 是布尔开关，配置文件路径要用 -c 指定。
+// 写成「-gen-config server.json」时 server.json 只会被当成多余的位置参数忽略掉，
+// 结果是在当前目录生成/覆盖 server.json。
 package main
 
 import (
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
+	"time"
 
 	"tunnel/internal/config"
 	"tunnel/internal/log"
@@ -48,6 +55,12 @@ func main() {
 		def := config.DefaultServerConfig()
 		def.DashboardPwd = util.RandomToken(8)
 		def.Token = util.RandomToken(12)
+		// 绝不覆盖已存在的配置：token 一旦被换掉，所有已接入的客户端都会连不上
+		if _, err := os.Stat(absPath); err == nil {
+			fmt.Fprintf(os.Stderr, "配置已存在，未覆盖: %s\n"+
+				"要重新生成请先删除该文件，或用 -c 指定另一个路径\n", absPath)
+			os.Exit(1)
+		}
 		if err := config.SaveConfig(absPath, def); err != nil {
 			fmt.Fprintf(os.Stderr, "生成配置文件失败: %v\n", err)
 			os.Exit(1)
@@ -100,6 +113,29 @@ func main() {
 	cfg = store.Get()
 	log.SetLevel(log.ParseLevel(cfg.LogLevel))
 
+	// 空口令一律补成随机值。空 Token 会让服务端的令牌校验整个短路
+	// （见 server.handleLogin 的 cfg.Token != "" 前置条件），
+	// 等于把公网服务器变成任何人可用的开放端口转发器。
+	generated := false
+	if cfg.Token == "" {
+		cfg.Token = util.RandomToken(12)
+		generated = true
+	}
+	if cfg.DashboardPwd == "" {
+		cfg.DashboardPwd = util.RandomToken(8)
+		generated = true
+	}
+	if cfg.DashboardAddr == "" {
+		// 老配置里没有这个字段；空字符串会绑成 :7500（全网卡）
+		cfg.DashboardAddr = "127.0.0.1"
+		generated = true
+	}
+	if generated {
+		if err := store.Set(cfg); err != nil {
+			log.Warnf("保存随机口令失败: %v", err)
+		}
+	}
+
 	// 配置文件不存在时落盘一份，方便用户后续编辑
 	if _, err := os.Stat(absPath); os.IsNotExist(err) {
 		if err := config.SaveConfig(absPath, cfg); err != nil {
@@ -111,16 +147,31 @@ func main() {
 
 	srv := server.New(store)
 
-	// 启动 Web 面板
+	// 启动 Web 面板。先自己 Listen：端口冲突要明确报出来，
+	// 且面板地址与客户端接入地址解耦，默认只监听本机。
 	dash := server.NewDashboard(srv)
-	dashAddr := fmt.Sprintf("%s:%d", cfg.BindAddr, cfg.DashboardPort)
-	httpSrv := &http.Server{Addr: dashAddr, Handler: dash.Handler()}
-	go func() {
-		log.Infof("管理面板已启动: http://127.0.0.1:%d", cfg.DashboardPort)
-		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Errorf("管理面板启动失败: %v", err)
-		}
-	}()
+	dashAddr := net.JoinHostPort(cfg.DashboardAddr, strconv.Itoa(cfg.DashboardPort))
+	httpSrv := &http.Server{
+		Handler: dash.Handler(),
+		// 面板是公网可达的 HTTP 入口，没有超时的话一条 Slowloris 连接
+		// 就能永久占住一个 fd，攒够 fd 上限整个服务端连客户端都接不进来。
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	panelURL := ""
+	if ln, err := net.Listen("tcp", dashAddr); err != nil {
+		log.Errorf("管理面板监听 %s 失败: %v（隧道功能不受影响）", dashAddr, err)
+	} else {
+		panelURL = "http://" + ln.Addr().String()
+		go func() {
+			log.Infof("管理面板已启动: %s", panelURL)
+			if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
+				log.Errorf("管理面板启动失败: %v", err)
+			}
+		}()
+	}
 
 	// 优雅退出
 	sigCh := make(chan os.Signal, 1)
@@ -129,7 +180,7 @@ func main() {
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.Run() }()
 
-	banner(cfg)
+	banner(cfg, panelURL)
 
 	select {
 	case err := <-errCh:
@@ -144,20 +195,24 @@ func main() {
 	_ = httpSrv.Close()
 }
 
-// banner 启动横幅，提示关键监听信息。
-func banner(cfg config.ServerConfig) {
+// banner 启动横幅，提示关键监听信息。panelURL 为空表示面板没起来。
+func banner(cfg config.ServerConfig, panelURL string) {
+	if panelURL == "" {
+		panelURL = "(未启动)"
+	}
 	line := "=============================================================="
 	fmt.Println(line)
 	fmt.Printf(" Tunnel Server v%s\n", server.Version)
 	fmt.Printf(" 客户端接入  %s:%d   （所有隧道流量复用此端口）\n", cfg.BindAddr, cfg.BindPort)
-	fmt.Printf(" 管理面板    http://127.0.0.1:%d\n", cfg.DashboardPort)
-	if cfg.Token != "" {
-		fmt.Printf(" 接入令牌    %s\n", cfg.Token)
-	} else {
-		fmt.Println(" 接入令牌    (未设置，任意客户端均可接入，生产环境建议配置)")
-	}
+	fmt.Printf(" 管理面板    %s\n", panelURL)
+	fmt.Printf(" 接入令牌    %s\n", cfg.Token)
 	if cfg.AllowPorts != "" {
 		fmt.Printf(" 允许端口    %s\n", cfg.AllowPorts)
+	} else {
+		fmt.Println(" 允许端口    (未限制，客户端可申请 1-65535 任意端口)")
+	}
+	if cfg.VhostHTTPPort == 0 && cfg.VhostHTTPSPort == 0 {
+		fmt.Println(" 域名路由    (未启用，需要时在配置里设 vhostHttpPort/vhostHttpsPort)")
 	}
 	fmt.Println(line)
 }
