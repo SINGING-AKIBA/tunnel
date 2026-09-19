@@ -604,6 +604,23 @@
     window.location.href = '/';
   });
 
+  /* 桌面模式没有控制台窗口，这里是唯一的退出入口 */
+  document.getElementById('quitBtn').addEventListener('click', async (e) => {
+    if (!window.confirm('退出客户端后所有端口映射都会断开，确定退出吗？')) return;
+    const btn = e.currentTarget;
+    A.btnLoading(btn, true);
+    try {
+      await A.api('/api/quit', { method: 'POST' });
+      document.body.innerHTML =
+        '<div style="padding:48px;text-align:center;font:15px/1.8 system-ui">' +
+        '客户端已退出，可以关闭此页面。</div>';
+    } catch (err) {
+      A.btnLoading(btn, false);
+      if (handleAuthError(err)) return;
+      A.toast('退出失败：' + err.message, 'error');
+    }
+  });
+
   setInterval(() => {
     if (document.hidden || !navigator.onLine) return;
     if (currentView === 'overview') loadOverview();

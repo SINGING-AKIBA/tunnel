@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -66,8 +67,12 @@ func (d *Dashboard) routes() {
 		fileServer.ServeHTTP(w, r)
 	})
 
+	// 无需登录：桌面外壳用它判断端口上跑的是不是本程序（单实例检测）
+	d.mux.HandleFunc("/api/ping", d.handlePing)
+
 	d.mux.HandleFunc("/api/login", d.handleLogin)
 	d.mux.HandleFunc("/api/logout", d.handleLogout)
+	d.mux.HandleFunc("/api/quit", d.auth(d.handleQuit))
 	d.mux.HandleFunc("/api/status", d.auth(d.handleStatus))
 	d.mux.HandleFunc("/api/proxies", d.auth(d.handleProxies))
 	d.mux.HandleFunc("/api/logs", d.auth(d.handleLogs))
@@ -270,6 +275,28 @@ func (d *Dashboard) handleProxyToggle(w http.ResponseWriter, r *http.Request) {
 }
 
 /* ---------- 鉴权 ---------- */
+
+// handlePing 无需登录的存活探测，返回固定标识。
+// 桌面外壳据此区分「本机已有一个客户端实例」与「面板端口被其它软件占用」。
+func (d *Dashboard) handlePing(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"app": "tunnel-client", "version": Version})
+}
+
+// handleQuit 退出整个客户端进程。
+// 桌面模式下没有控制台窗口也没有托盘图标，这是用户唯一的退出入口。
+func (d *Dashboard) handleQuit(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	log.Infof("面板请求退出客户端")
+	go func() {
+		time.Sleep(300 * time.Millisecond) // 等 HTTP 响应写回
+		d.client.Close()
+		os.Exit(0)
+	}()
+}
 
 func (d *Dashboard) checkAuth(user, pwd string) bool {
 	cfg := d.client.Config()
@@ -529,10 +556,18 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// ConfigDir 返回客户端配置文件所在目录（供 cmd 层使用）。
+// ConfigDir 返回客户端配置与日志的存放目录（供 cmd 层使用）。
+//
+// macOS 上可执行文件位于 .app 包内，包内不应写文件（且会破坏签名），
+// 因此改用 ~/Library/Application Support；Windows 沿用「绿色版」习惯放在 exe 旁边。
 func ConfigDir() string {
 	if dir := os.Getenv("TUNNEL_HOME"); dir != "" {
 		return dir
+	}
+	if runtime.GOOS == "darwin" {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, "Library", "Application Support", "TunnelClient")
+		}
 	}
 	if exe, err := os.Executable(); err == nil {
 		return filepath.Dir(exe)

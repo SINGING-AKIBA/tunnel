@@ -1,0 +1,155 @@
+// Command pack 打包客户端桌面产物：Windows 免安装 exe + macOS .app。
+//
+// 全部由纯 Go 交叉编译产出，不需要 Mac 也不需要 cgo
+// （桌面外壳不使用 cgo，原因见 cmd/tunnel-client/desktop.go 顶部注释）。
+//
+// 用法：
+//
+//	go run ./tools/pack                      # 输出到 dist/，两个平台都出
+//	go run ./tools/pack -arch arm64          # 只出 macOS Apple Silicon
+//	go run ./tools/pack -out build -version 1.1.0
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"tunnel/internal/util"
+)
+
+const (
+	appName    = "TunnelClient"
+	bundleID   = "com.tunnel.client"
+	executable = "tunnel-client"
+	target     = "./cmd/tunnel-client"
+)
+
+func main() {
+	out := flag.String("out", "dist", "产物输出目录")
+	arch := flag.String("arch", "both", "macOS 架构：arm64 / amd64 / both")
+	version := flag.String("version", "1.0.0", "写入 Info.plist 的版本号")
+	root := flag.String("root", "", "项目根目录，默认自动探测")
+	flag.Parse()
+
+	projectRoot, err := findRoot(*root)
+	if err != nil {
+		fail("定位项目根目录失败: %v", err)
+	}
+	outDir := *out
+	if !filepath.IsAbs(outDir) {
+		outDir = filepath.Join(projectRoot, outDir)
+	}
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		fail("创建输出目录失败: %v", err)
+	}
+
+	// ---------- Windows ----------
+	exePath := filepath.Join(outDir, appName+"-windows-amd64.exe")
+	// -H=windowsgui 隐藏控制台窗口，像个桌面程序；日志同时写文件，见 setupDesktopLog
+	if err := build(projectRoot, "windows", "amd64", "-s -w -H=windowsgui", exePath); err != nil {
+		fail("构建 Windows 版失败: %v", err)
+	}
+	report(exePath)
+
+	// ---------- macOS ----------
+	arches := []string{"arm64", "amd64"}
+	switch *arch {
+	case "arm64", "amd64":
+		arches = []string{*arch}
+	case "both":
+	default:
+		fail("-arch 只支持 arm64 / amd64 / both")
+	}
+	for _, a := range arches {
+		appDir := filepath.Join(outDir, fmt.Sprintf("%s-macos-%s.app", appName, a))
+		if err := buildAppBundle(projectRoot, appDir, a, *version); err != nil {
+			fail("构建 macOS %s 版失败: %v", a, err)
+		}
+		report(filepath.Join(appDir, "Contents", "MacOS", executable))
+	}
+
+	fmt.Printf("\n产物目录: %s\n", outDir)
+	fmt.Println("Windows: 双击 exe 即可，首次运行会在同目录生成 client.json")
+	fmt.Println("macOS:   把 .app 拷到 Mac 后双击（首次可能需右键→打开，未签名会被 Gatekeeper 拦截）")
+	fmt.Println("         从 Windows 打包请用 zip/tar 传输，Compress-Archive 会丢掉可执行权限")
+}
+
+// buildAppBundle 组装 macOS .app 目录结构。
+func buildAppBundle(projectRoot, appDir, arch, version string) error {
+	macOSDir := filepath.Join(appDir, "Contents", "MacOS")
+	if err := os.MkdirAll(macOSDir, 0o755); err != nil {
+		return err
+	}
+	if err := build(projectRoot, "darwin", arch, "-s -w", filepath.Join(macOSDir, executable)); err != nil {
+		return err
+	}
+	plist := `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>` + appName + `</string>
+  <key>CFBundleDisplayName</key><string>Tunnel 客户端</string>
+  <key>CFBundleIdentifier</key><string>` + bundleID + `</string>
+  <key>CFBundleExecutable</key><string>` + executable + `</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleVersion</key><string>` + version + `</string>
+  <key>CFBundleShortVersionString</key><string>` + version + `</string>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+`
+	return os.WriteFile(filepath.Join(appDir, "Contents", "Info.plist"), []byte(plist), 0o644)
+}
+
+// build 交叉编译单个平台产物。
+func build(projectRoot, goos, goarch, ldflags, out string) error {
+	cmd := exec.Command("go", "build", "-trimpath", "-ldflags", ldflags, "-o", out, target)
+	cmd.Dir = projectRoot
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	return cmd.Run()
+}
+
+// report 打印产物路径与大小。
+func report(path string) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		fmt.Printf("  %-52s 生成失败\n", filepath.Base(path))
+		return
+	}
+	fmt.Printf("  %-52s %10s\n", filepath.Base(path), util.FormatBytes(uint64(fi.Size())))
+}
+
+// findRoot 定位包含 go.mod 的项目根目录。
+func findRoot(hint string) (string, error) {
+	if hint != "" {
+		return filepath.Abs(hint)
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	dir := wd
+	for i := 0; i < 8; i++ {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return "", fmt.Errorf("未找到 go.mod，请用 -root 指定（当前 %s）", wd)
+}
+
+func fail(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "错误: "+strings.TrimSpace(fmt.Sprintf(format, args...))+"\n")
+	os.Exit(1)
+}

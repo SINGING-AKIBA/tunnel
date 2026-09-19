@@ -36,14 +36,36 @@ func main() {
 		dashUser   = flag.String("dashboard-user", "", "面板用户名（覆盖配置文件）")
 		dashPwd    = flag.String("dashboard-pwd", "", "面板密码（覆盖配置文件）")
 		logLevel   = flag.String("log-level", "", "日志级别 debug/info/warn/error")
+		desktop    = flag.Bool("desktop", false, "桌面模式：启动后自动打开面板，已有实例时只打开面板")
+		autostart  = flag.String("autostart", "", "开机自启：install 或 uninstall")
 	)
 	flag.Parse()
 
 	log.SetTag("client")
 
+	// 桌面模式且未显式指定 -c 时，配置放到用户数据目录。
+	// macOS 的可执行文件在 .app 包内，包内不可写；Windows 沿用 exe 旁边的绿色版习惯。
+	explicitConfig := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "c" {
+			explicitConfig = true
+		}
+	})
+	if *desktop && !explicitConfig {
+		*configPath = filepath.Join(client.ConfigDir(), "client.json")
+	}
+
 	absPath, err := filepath.Abs(*configPath)
 	if err != nil {
 		absPath = *configPath
+	}
+
+	if *autostart != "" {
+		if err := setAutostart(*autostart, absPath); err != nil {
+			fmt.Fprintf(os.Stderr, "设置开机自启失败: %v\n", err)
+			os.Exit(1)
+		}
+		return
 	}
 
 	if *genConfig {
@@ -105,6 +127,14 @@ func main() {
 	cfg = store.Get()
 	log.SetLevel(log.ParseLevel(cfg.LogLevel))
 
+	if *desktop {
+		if closer, err := setupDesktopLog(client.ConfigDir()); err != nil {
+			log.Warnf("日志文件初始化失败: %v", err)
+		} else {
+			defer closer()
+		}
+	}
+
 	// 配置文件不存在时落盘一份，方便用户后续编辑
 	if _, err := os.Stat(absPath); os.IsNotExist(err) {
 		if err := config.SaveConfig(absPath, cfg); err != nil {
@@ -116,38 +146,84 @@ func main() {
 
 	cli := client.New(store)
 
-	// 启动本地 Web 面板
+	// 启动本地 Web 面板。由本进程先占住端口：既能在端口冲突时给出明确提示，
+	// 也顺带成为桌面模式的「单实例锁」——第二次双击只会打开已有面板。
 	dash := client.NewDashboard(cli)
-	dashAddr := fmt.Sprintf("127.0.0.1:%d", cfg.DashboardPort)
-	httpSrv := &http.Server{Addr: dashAddr, Handler: dash.Handler()}
-	go func() {
-		log.Infof("本地管理面板已启动: http://%s", dashAddr)
-		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Errorf("本地管理面板启动失败: %v", err)
+	var httpSrv *http.Server
+	panelURL := ""
+
+	// 桌面模式：上次启动登记的面板端口若还活着，说明本机已有实例
+	if *desktop {
+		if url, ok := runningPanelURL(client.ConfigDir()); ok {
+			log.Infof("本机已有客户端实例在运行，打开它的面板 %s", url)
+			if err := openBrowser(url); err != nil {
+				log.Errorf("打开浏览器失败: %v", err)
+			}
+			return
 		}
-	}()
+	}
+
+	panelLn, existing, panelErr := listenPanel(cfg.DashboardPort, *desktop)
+	switch {
+	case panelLn != nil:
+		panelURL = "http://" + panelLn.Addr().String()
+		if *desktop {
+			rememberPanelURL(client.ConfigDir(), panelLn.Addr().String())
+		}
+		httpSrv = &http.Server{Handler: dash.Handler()}
+		go func() {
+			log.Infof("本地管理面板已启动: %s", panelURL)
+			if err := httpSrv.Serve(panelLn); err != nil && err != http.ErrServerClosed {
+				log.Errorf("本地管理面板启动失败: %v", err)
+			}
+		}()
+
+	case existing:
+		log.Infof("本机已有客户端实例在运行，打开它的面板")
+		if err := openBrowser(fmt.Sprintf("http://127.0.0.1:%d", cfg.DashboardPort)); err != nil {
+			log.Errorf("打开浏览器失败: %v", err)
+		}
+		return
+
+	default:
+		log.Errorf("本地管理面板未启动: %v（隧道功能不受影响）", panelErr)
+		if *desktop {
+			return
+		}
+	}
 
 	// 客户端主循环（自带断线重连）
 	go cli.Run()
 
+	if *desktop {
+		if err := openBrowser(panelURL); err != nil {
+			log.Errorf("打开浏览器失败: %v，请手动访问 %s", err, panelURL)
+		}
+	}
+
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 
-	banner(cfg)
+	banner(cfg, panelURL)
 
 	sig := <-sigCh
 	log.Infof("收到信号 %v，正在关闭…", sig)
 	cli.Close()
-	_ = httpSrv.Close()
+	if httpSrv != nil {
+		_ = httpSrv.Close()
+	}
 }
 
-// banner 启动横幅。
-func banner(cfg config.ClientConfig) {
+// banner 启动横幅。panelURL 为空表示面板没起来（端口冲突且非桌面模式）。
+func banner(cfg config.ClientConfig, panelURL string) {
+	if panelURL == "" {
+		panelURL = "(未启动)"
+	}
 	line := "=============================================================="
 	fmt.Println(line)
 	fmt.Printf(" Tunnel Client v%s\n", client.Version)
 	fmt.Printf(" 服务端      %s:%d\n", cfg.ServerAddr, cfg.ServerPort)
-	fmt.Printf(" 本地面板    http://127.0.0.1:%d\n", cfg.DashboardPort)
+	fmt.Printf(" 本地面板    %s\n", panelURL)
 	if len(cfg.Proxies) == 0 {
 		fmt.Println(" 端口映射    (未配置，请在面板中添加)")
 	} else {

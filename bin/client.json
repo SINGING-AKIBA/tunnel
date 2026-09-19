@@ -1,0 +1,20 @@
+{
+  "serverAddr": "127.0.0.1",
+  "serverPort": 7000,
+  "token": "",
+  "dashboardPort": 7400,
+  "dashboardUser": "admin",
+  "dashboardPwd": "admin",
+  "logLevel": "info",
+  "proxies": [
+    {
+      "name": "dev",
+      "type": "http",
+      "localIp": "127.0.0.1",
+      "localPort": 7002,
+      "remotePort": 0,
+      "customDomain": "app.hx.cn",
+      "enabled": true
+    }
+  ]
+}

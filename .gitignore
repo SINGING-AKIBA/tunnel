@@ -1,0 +1,3 @@
+# 桌面打包产物（go run ./tools/pack 生成）
+dist/
+bin/
