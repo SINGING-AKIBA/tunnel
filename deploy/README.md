@@ -1,0 +1,394 @@
+# 部署文档
+
+Tunnel 是自研内网穿透（反向代理）工具，纯 Go 标准库实现，**无第三方依赖**。
+一个二进制就是全部，没有运行时、没有配置文件模板引擎、没有数据库。
+
+- 服务端 `tunnel-server`：部署在有公网 IP 的机器上，只开**一个**监听端口（默认 7000）承接所有客户端。
+- 客户端 `tunnel-client`：部署在内网机器上，把内网服务映射到服务端的公网端口。
+
+```
+访客 ──> 服务端公网端口 ──> 工作连接 ──> 客户端 ──> 内网服务 (127.0.0.1:8080)
+```
+
+---
+
+## 一、编译产物
+
+在开发机上交叉编译，产物全在 `dist/`（已被 git 忽略）：
+
+```bash
+go run ./tools/pack                      # Windows 客户端 exe + macOS .app + Linux 服务端
+go run ./tools/pack -target server       # 只出 Linux 服务端
+go run ./tools/pack -arch arm64          # 只出 macOS Apple Silicon 客户端
+go run ./tools/pack -out build -version 1.1.0
+```
+
+产出：
+
+| 文件 | 说明 |
+| --- | --- |
+| `tunnel-server-linux-amd64` | 服务端，静态链接单文件，Alpine 等 musl 发行版可直接跑 |
+| `tunnel-server-linux-arm64` | 服务端 ARM64 |
+| `TunnelClient-windows-amd64.exe` | Windows 客户端，免安装，默认桌面模式 |
+| `TunnelClient-macos-arm64.app` | macOS 客户端（Apple Silicon） |
+| `TunnelClient-macos-amd64.app` | macOS 客户端（Intel） |
+
+服务端产物已带 `-s -w` 去符号，客户端额外用 `-H=windowsgui` 隐藏控制台窗口。
+macOS 的 `.app` 从 Windows 传输请用 zip/tar，`Compress-Archive` 会丢掉可执行权限。
+
+---
+
+## 二、部署服务端（Linux）
+
+### 1. 上传与授权
+
+```bash
+sudo useradd -r -s /usr/sbin/nologin tunnel
+sudo mkdir -p /opt/tunnel && sudo chown tunnel:tunnel /opt/tunnel
+sudo cp tunnel-server-linux-amd64 /opt/tunnel/tunnel-server
+sudo chmod +x /opt/tunnel/tunnel-server
+```
+
+### 2. 生成配置
+
+```bash
+cd /opt/tunnel
+sudo -u tunnel ./tunnel-server -gen-config -c /opt/tunnel/server.json
+```
+
+注意 `-gen-config` 是布尔开关，配置路径必须用 `-c` 指定。写成
+`-gen-config server.json` 时 `server.json` 会被当成多余的位置参数忽略，
+结果是在当前目录生成配置。
+
+命令会打印随机生成的**面板密码**与**接入令牌**，请立刻记下：
+
+```
+已生成默认服务端配置: /opt/tunnel/server.json
+  面板地址 http://127.0.0.1:7500  用户 admin  密码 xxxxxxxxx
+  客户端接入令牌 xxxxxxxxxxxxxxxxxxxxxx
+```
+
+> 配置已存在时该命令拒绝覆盖。令牌一旦被换掉，所有已接入的客户端都会连不上。
+
+### 3. 配置文件
+
+`server.json`：
+
+```json
+{
+  "bindAddr": "0.0.0.0",
+  "bindPort": 7000,
+  "dashboardAddr": "127.0.0.1",
+  "dashboardPort": 7500,
+  "dashboardUser": "admin",
+  "dashboardPwd": "<随机生成>",
+  "token": "<随机生成>",
+  "subDomainHost": "",
+  "allowPorts": "10000-60000",
+  "maxPortsPerClient": 0,
+  "logLevel": "info",
+  "vhostHttpPort": 0,
+  "vhostHttpsPort": 0
+}
+```
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `bindAddr` / `bindPort` | `0.0.0.0` / `7000` | 客户端接入端口。**所有隧道流量都复用这一个端口**，客户端回连也走它 |
+| `dashboardAddr` | `127.0.0.1` | 面板监听地址。与 `bindAddr` 刻意解耦，别改成 `0.0.0.0` |
+| `dashboardPort` | `7500` | 面板端口 |
+| `dashboardUser` / `dashboardPwd` | `admin` / 随机 | 面板登录凭据 |
+| `token` | 随机 | 客户端接入令牌。**空值会让令牌校验整个短路**，服务端沦为任何人都能用的开放端口转发器 |
+| `allowPorts` | `10000-60000` | 允许申请的远端端口，如 `"2000-3000,4000"`。留空表示不限制 |
+| `maxPortsPerClient` | `0` | 单客户端最大隧道数，0 不限 |
+| `subDomainHost` | 空 | 域名路由的根域，如 `example.com`。不用域名路由就留空 |
+| `vhostHttpPort` / `vhostHttpsPort` | `0`（关闭） | HTTP/HTTPS 域名路由监听端口，见第五节 |
+
+### 4. systemd 托管
+
+仓库里已有 `deploy/tunnel-server.service`：
+
+```bash
+sudo cp deploy/tunnel-server.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now tunnel-server
+journalctl -u tunnel-server -n 20
+```
+
+单元里 `Restart=always` + `RestartSec=3`，崩溃会自动拉起。配置文件解析失败时
+程序会把坏文件留档为 `.bad` 并回落默认配置，不会陷入每 3 秒一次的崩溃循环。
+
+### 5. 防火墙
+
+需要放行的端口：
+
+```bash
+# 客户端接入（必须）
+sudo ufw allow 7000/tcp
+
+# 你要对外提供的隧道端口（按需）
+sudo ufw allow 10000:10010/tcp
+sudo ufw allow 10000:10010/udp    # 有 UDP 隧道时
+
+# 面板端口不要对公网开放
+```
+
+用 firewalld 或云厂商安全组时同理。**忘了放行远端端口是最常见的「隧道显示在线但连不上」原因。**
+
+### 6. 面板访问
+
+面板默认只监听 `127.0.0.1:7500`，不对外。远程访问用 SSH 隧道最省事：
+
+```bash
+ssh -L 7500:127.0.0.1:7500 user@your-server
+# 然后本地浏览器打开 http://127.0.0.1:7500
+```
+
+必须让面板直接对外时，改 `dashboardAddr` 为 `0.0.0.0`，**并且**在面板前面套一层
+带 TLS 和认证的反向代理。面板自身是明文 HTTP，直接暴露等于把管理后台挂在公网上。
+
+### 7. 监听 80/443（可选）
+
+非 root 绑不上 1024 以下的端口。给二进制单独授权，比整个服务以 root 运行安全得多：
+
+```bash
+sudo setcap cap_net_bind_service=+ep /opt/tunnel/tunnel-server
+```
+
+`tunnel-server.service` 里也留了对应的 `AmbientCapabilities` 两行，取消注释即可
+（二选一，不要同时用）。
+
+---
+
+## 三、部署客户端
+
+### Windows（免安装）
+
+把 `TunnelClient-windows-amd64.exe` 拷到目标机器，**双击即可**。
+
+首次运行会在 exe 同目录生成 `client.json`，并自动打开浏览器面板
+（`http://127.0.0.1:7400`）。在面板里填服务端地址、端口、令牌，添加端口映射。
+
+日志写在 exe 同目录的 `client.log`——桌面产物没有控制台窗口，出问题只能看这个文件。
+
+再次双击不会启动第二个实例，只会打开已有实例的面板。
+
+### macOS
+
+解压后把 `.app` 拖进「应用程序」。首次打开需右键 →「打开」，因为产物没有
+Apple 签名，Gatekeeper 会拦截。
+
+配置和日志在 `~/Library/Application Support/TunnelClient/`（`.app` 包内不可写）。
+
+正式分发需要 Apple 开发者签名 + notarization，否则每台机器都要手动绕过 Gatekeeper。
+
+### Linux（手工编译）
+
+`tools/pack` 只出 Linux 服务端。Linux 客户端自己编译：
+
+```bash
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o tunnel-client ./cmd/tunnel-client
+```
+
+用 systemd 托管：
+
+```ini
+# /etc/systemd/system/tunnel-client.service
+[Unit]
+Description=Tunnel 内网穿透客户端
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=tunnel
+WorkingDirectory=/opt/tunnel
+ExecStart=/opt/tunnel/tunnel-client -c /opt/tunnel/client.json
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+客户端自带断线重连（指数退避 2s→30s + 抖动），不需要额外的守护脚本。
+
+### 客户端配置
+
+`client.json`：
+
+```json
+{
+  "serverAddr": "your-server.com",
+  "serverPort": 7000,
+  "token": "<与服务端一致>",
+  "dashboardPort": 7400,
+  "dashboardUser": "admin",
+  "dashboardPwd": "<随机>",
+  "logLevel": "info",
+  "proxies": [
+    {
+      "name": "web",
+      "type": "tcp",
+      "localIp": "127.0.0.1",
+      "localPort": 8080,
+      "remotePort": 10080,
+      "enabled": true
+    }
+  ]
+}
+```
+
+`remotePort` 填 `0` 表示让服务端在 `allowPorts` 范围内自动分配。
+
+**推荐用面板配置**，改完即热生效（面板保存后客户端自动重连并重新上报全部隧道），
+不用重启进程。手改 JSON 需要重启客户端。
+
+### 开机自启
+
+Windows 与 macOS 用内置开关：
+
+```bash
+tunnel-client -autostart install     # Windows 写 HKCU\...\Run，macOS 写 LaunchAgent
+tunnel-client -autostart uninstall
+```
+
+Linux 用上面的 systemd 单元 + `systemctl enable`。
+
+### 退出
+
+桌面模式没有控制台窗口也没有托盘，**面板侧栏的「退出客户端」是唯一退出入口**。
+
+---
+
+## 四、端口映射类型
+
+| 类型 | 说明 | 必要字段 |
+| --- | --- | --- |
+| `tcp` | 服务端监听远端端口，透传到内网 | `localIp`、`localPort`、`remotePort` |
+| `udp` | 同上，按访客地址维护会话，3 分钟空闲回收 | 同上 |
+| `http` | 按 HTTP `Host` 头路由，**需要服务端开 `vhostHttpPort`** | `localPort`、`customDomain` 或 `subDomain` |
+| `https` | 按 TLS ClientHello 的 SNI 路由，**TLS 透传，服务端不解密** | 同上，**需要服务端开 `vhostHttpsPort`** |
+
+隧道名在同一客户端内不能重复。`localIp` 留空默认 `127.0.0.1`。
+
+---
+
+## 五、域名路由（可选）
+
+HTTP/HTTPS 类型不走远端端口，而是共用服务端的 80/443，按域名分流。默认关闭。
+
+服务端 `server.json`：
+
+```json
+{
+  "subDomainHost": "example.com",
+  "vhostHttpPort": 80,
+  "vhostHttpsPort": 443
+}
+```
+
+客户端隧道里二选一：
+
+- `subDomain: "app"` → 自动拼成 `app.example.com`
+- `customDomain: "app.example.com"` → 必须落在 `subDomainHost` 之下
+
+> 强制校验域名的原因：路由表只查重、先到先得。不校验的话任意客户端都能抢注别人的域名，
+> 抢到之后该域名的访客流量全部透到攻击者的内网。
+
+HTTPS 是 TLS 透传——服务端只读取 ClientHello 里的 SNI 来选路，密文原样转发给内网服务，
+**证书配置在内网服务上，不在服务端**。因此服务端不需要任何证书。
+
+DNS 上把 `*.example.com` 解析到服务端公网 IP 即可。
+
+---
+
+## 六、命令行参数
+
+所有参数**覆盖配置文件并回写**，改动会持久化到 JSON。
+
+服务端：
+
+```
+-c <path>              配置文件路径（默认 server.json）
+-gen-config            生成默认配置后退出（随机口令），已存在则不覆盖
+-port <n>              客户端接入端口
+-dashboard <n>         面板端口
+-dashboard-user <s>    面板用户名
+-dashboard-pwd <s>     面板密码
+-token <s>             接入令牌
+-log-level <s>         debug / info / warn / error
+```
+
+客户端：
+
+```
+-c <path>              配置文件路径（默认 client.json，桌面模式默认在数据目录）
+-gen-config            生成默认配置后退出
+-server <host>         服务端地址
+-server-port <n>       服务端接入端口
+-token <s>             接入令牌
+-dashboard <n>         本地面板端口
+-dashboard-user <s>    面板用户名
+-dashboard-pwd <s>     面板密码
+-log-level <s>         日志级别
+-desktop               桌面模式：启动后自动打开面板，已有实例时只打开面板
+-autostart install|uninstall   开机自启
+```
+
+客户端环境变量：
+
+- `TUNNEL_HOME`：覆盖数据目录（配置、日志、面板端口登记文件）
+- `TUNNEL_NO_BROWSER=1`：无头调试，只打印面板地址不拉浏览器
+
+---
+
+## 七、运维
+
+### 升级
+
+```bash
+sudo systemctl stop tunnel-server
+sudo cp tunnel-server-linux-amd64 /opt/tunnel/tunnel-server
+sudo systemctl start tunnel-server
+```
+
+配置文件不会被覆盖，令牌保持不变，客户端重连后自动恢复全部隧道。
+
+客户端升级直接替换二进制/`.app`，配置在数据目录里，不受影响。
+
+### 面板改配置
+
+面板里改的 `bindPort` / `dashboardPort` **需要重启进程才生效**（保存时会返回
+`needRestart: true` 提示）。其余字段（令牌、日志级别、allowPorts 等）保存即热生效。
+
+### 查看状态
+
+- 面板「客户端」页：在线客户端列表、来源 IP、运行时长、隧道数，可踢下线
+- 面板「隧道」页：每条隧道的连接数、上下行流量、远端地址
+- 面板「日志」页：最近日志（内存环形缓冲）
+- `journalctl -u tunnel-server -f`：服务端完整日志
+
+### 密钥轮换
+
+改 `token` 后，所有客户端要同步更新才能接入。改 `dashboardPwd` 会让已登录的
+面板会话在 12 小时后失效。两个值都可以在面板里改，或改 JSON 后重启。
+
+---
+
+## 八、排障
+
+| 现象 | 排查方向 |
+| --- | --- |
+| 客户端一直「重连中」 | 服务端 7000 是否放行；令牌是否一致（服务端日志有「令牌校验失败 from ...」） |
+| 隧道在线但访客连不上 | 远端端口是否在防火墙放行；`remotePort` 是否在 `allowPorts` 范围内 |
+| 建隧道报「端口不在允许范围」 | 调整 `allowPorts`，或把 `remotePort` 设 0 让服务端自动分配 |
+| 建隧道报「已被其他客户端占用」 | 远端端口被别的客户端占着，换端口或让对方先断 |
+| 域名路由 404 | `vhostHttpPort`/`vhostHttpsPort` 是否为 0；DNS 是否解析到服务端；`customDomain` 是否在 `subDomainHost` 之下 |
+| 服务端日志「HTTP 域名路由 :80 监听失败」 | 端口被占用（同机 nginx？）或没做 `setcap`。隧道功能不受影响 |
+| 双击 exe 没反应 | 桌面产物应为桌面模式。手工 `go build` 的 exe 不带注入值，属正常；传 `-desktop` 即可 |
+| 面板打不开 | 桌面模式看数据目录的 `.panel` 文件里登记的实际端口（端口被占会自动往后找 20 个） |
+| 客户端连不上内网服务 | `localIp`/`localPort` 是否正确；内网服务是否只监听了 `127.0.0.1` 而客户端在别的机器上 |
+
+日志级别调成 `debug` 能看到更多细节，但服务端与客户端共用同一份 `log.SetLevel`（全局），
+生产环境别长期开着。
