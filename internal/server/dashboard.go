@@ -366,14 +366,27 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "dashboardPort 非法"})
 			return
 		}
+		// 0 表示不启用，非 0 时必须是合法端口
+		if incoming.VhostHTTPPort < 0 || incoming.VhostHTTPPort > 65535 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "vhostHttpPort 非法"})
+			return
+		}
+		if incoming.VhostHTTPSPort < 0 || incoming.VhostHTTPSPort > 65535 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "vhostHttpsPort 非法"})
+			return
+		}
 		if err := d.server.store.Set(incoming); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存失败: " + err.Error()})
 			return
 		}
 		log.SetLevel(log.ParseLevel(incoming.LogLevel))
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":         true,
-			"needRestart": incoming.BindPort != cur.BindPort || incoming.DashboardPort != cur.DashboardPort,
+			"ok": true,
+			"needRestart": incoming.BindPort != cur.BindPort ||
+				incoming.DashboardPort != cur.DashboardPort ||
+				// vhost 监听只在 Server.Run() 里起一次，改端口必须重启
+				incoming.VhostHTTPPort != cur.VhostHTTPPort ||
+				incoming.VhostHTTPSPort != cur.VhostHTTPSPort,
 		})
 	default:
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})

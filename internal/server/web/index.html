@@ -187,6 +187,18 @@
               <div class="field__hint">启用 HTTP 域名路由时填写，如 example.com</div>
             </div>
             <div class="field">
+              <label class="field__label" for="cfgVhostHttpPort">HTTP 域名路由端口</label>
+              <input class="input input--mono" id="cfgVhostHttpPort" type="number" min="0" max="65535" placeholder="0">
+              <div class="field__hint">0 表示不启用；反向代理请指向这个端口</div>
+              <div class="field__error"><span></span></div>
+            </div>
+            <div class="field">
+              <label class="field__label" for="cfgVhostHttpsPort">HTTPS 域名路由端口</label>
+              <input class="input input--mono" id="cfgVhostHttpsPort" type="number" min="0" max="65535" placeholder="0">
+              <div class="field__hint">0 表示不启用；TLS 透传，服务端不终止证书</div>
+              <div class="field__error"><span></span></div>
+            </div>
+            <div class="field">
               <label class="field__label" for="cfgAllowPorts">允许端口范围</label>
               <input class="input input--mono" id="cfgAllowPorts" placeholder="2000-3000,4000">
               <div class="field__hint">限制客户端可申请的远端端口，留空不限制</div>

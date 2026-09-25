@@ -1,0 +1,130 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"tunnel/internal/config"
+)
+
+// newDashTest 构造一个只用于面板 API 测试的 Dashboard（不启动监听）。
+func newDashTest(t *testing.T, cfg config.ServerConfig) (*Dashboard, *config.Store[config.ServerConfig]) {
+	t.Helper()
+	store, err := config.NewStore(filepath.Join(t.TempDir(), "server.json"), config.DefaultServerConfig)
+	if err != nil {
+		t.Fatalf("创建配置存储失败: %v", err)
+	}
+	if err := store.Set(cfg); err != nil {
+		t.Fatalf("写入初始配置失败: %v", err)
+	}
+	return NewDashboard(New(store)), store
+}
+
+// postConfig 以已登录会话提交配置，返回响应。
+func postConfig(t *testing.T, d *Dashboard, payload map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	d.sessMu.Lock()
+	d.sessions["test-sess"] = time.Now().Add(time.Hour)
+	d.sessMu.Unlock()
+
+	body, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("序列化请求体失败: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewReader(body))
+	req.AddCookie(&http.Cookie{Name: "tunnel_srv_sess", Value: "test-sess"})
+	w := httptest.NewRecorder()
+	d.handleConfig(w, req)
+	return w
+}
+
+func timeNowAddHour() (t time.Time) { return time.Now().Add(time.Hour) }
+
+// TestConfigVhostPorts 面板必须能保存 vhost 监听端口：
+// 这两个端口只在 Server.Run() 启动时读一次，改了要提示重启。
+func TestConfigVhostPorts(t *testing.T) {
+	base := config.DefaultServerConfig()
+	base.DashboardPwd = "pwd"
+	base.DashboardUser = "admin"
+	base.BindPort = 7000
+	base.DashboardPort = 7500
+
+	payload := func(vhostHTTP, vhostHTTPS int) map[string]any {
+		return map[string]any{
+			"bindAddr":       "0.0.0.0",
+			"bindPort":       7000,
+			"dashboardAddr":  "127.0.0.1",
+			"dashboardPort":  7500,
+			"dashboardUser":  "admin",
+			"dashboardPwd":   "********",
+			"token":          "********",
+			"subDomainHost":  "3cgroup.cn",
+			"allowPorts":     "10000-60000",
+			"logLevel":       "info",
+			"vhostHttpPort":  vhostHTTP,
+			"vhostHttpsPort": vhostHTTPS,
+		}
+	}
+
+	t.Run("保存并提示重启", func(t *testing.T) {
+		d, store := newDashTest(t, base)
+		w := postConfig(t, d, payload(8080, 0))
+		if w.Code != http.StatusOK {
+			t.Fatalf("期望 200，得到 %d: %s", w.Code, w.Body.String())
+		}
+		var res struct {
+			OK          bool `json:"ok"`
+			NeedRestart bool `json:"needRestart"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+			t.Fatalf("解析响应失败: %v", err)
+		}
+		if !res.OK || !res.NeedRestart {
+			t.Fatalf("期望 ok+needRestart，得到 %+v", res)
+		}
+		got := store.Get()
+		if got.VhostHTTPPort != 8080 || got.VhostHTTPSPort != 0 {
+			t.Fatalf("vhost 端口未落盘: %+v", got)
+		}
+		// 占位符不能把口令覆盖掉
+		if got.DashboardPwd != "pwd" || got.Token != base.Token {
+			t.Fatalf("口令/令牌被占位符覆盖: pwd=%q token=%q", got.DashboardPwd, got.Token)
+		}
+	})
+
+	t.Run("端口不变不提示重启", func(t *testing.T) {
+		d, _ := newDashTest(t, base)
+		w := postConfig(t, d, payload(0, 0))
+		if w.Code != http.StatusOK {
+			t.Fatalf("期望 200，得到 %d", w.Code)
+		}
+		if bytes.Contains(w.Body.Bytes(), []byte(`"needRestart":true`)) {
+			t.Fatalf("端口没变却提示重启: %s", w.Body.String())
+		}
+	})
+
+	t.Run("非法端口被拒", func(t *testing.T) {
+		d, store := newDashTest(t, base)
+		for _, tc := range []struct {
+			name        string
+			http, https int
+		}{
+			{"HTTP 越界", 70000, 0},
+			{"HTTPS 越界", 0, 70000},
+			{"HTTP 负数", -1, 0},
+		} {
+			w := postConfig(t, d, payload(tc.http, tc.https))
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("%s: 期望 400，得到 %d", tc.name, w.Code)
+			}
+		}
+		if store.Get().VhostHTTPPort != 0 {
+			t.Fatal("非法请求不应写入配置")
+		}
+	})
+}

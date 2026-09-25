@@ -317,6 +317,8 @@
       document.getElementById('cfgDashboardPwd').value = c.dashboardPwd || '';
       document.getElementById('cfgToken').value = c.token || '';
       document.getElementById('cfgSubDomainHost').value = c.subDomainHost || '';
+      document.getElementById('cfgVhostHttpPort').value = c.vhostHttpPort || 0;
+      document.getElementById('cfgVhostHttpsPort').value = c.vhostHttpsPort || 0;
       document.getElementById('cfgAllowPorts').value = c.allowPorts || '';
       document.getElementById('cfgMaxPorts').value = c.maxPortsPerClient || 0;
       document.getElementById('cfgLogLevel').value = c.logLevel || 'info';
@@ -362,6 +364,8 @@
       dashboardPwd: document.getElementById('cfgDashboardPwd').value,
       token: document.getElementById('cfgToken').value,
       subDomainHost: document.getElementById('cfgSubDomainHost').value.trim(),
+      vhostHttpPort: +document.getElementById('cfgVhostHttpPort').value || 0,
+      vhostHttpsPort: +document.getElementById('cfgVhostHttpsPort').value || 0,
       allowPorts: document.getElementById('cfgAllowPorts').value.trim(),
       maxPortsPerClient: +document.getElementById('cfgMaxPorts').value || 0,
       logLevel: document.getElementById('cfgLogLevel').value,
@@ -376,7 +380,7 @@
         '<span class="inline-error__icon" style="color:var(--color-success)">' + A.svg('check', 16) + '</span>' +
         '<div class="inline-error__body"><div class="inline-error__title" style="color:#15803D">配置已保存</div>' +
         '<div class="inline-error__desc">' + (res.needRestart
-          ? '接入端口或面板端口已变更，需重启服务端进程后生效。其余配置已即时生效。'
+          ? '接入端口、面板端口或域名路由端口已变更，需重启服务端进程后生效。其余配置已即时生效。'
           : '配置已即时生效，无需重启。') + '</div></div></div>';
       configMsg.classList.remove('hidden');
       A.toast('配置已保存', 'success');
