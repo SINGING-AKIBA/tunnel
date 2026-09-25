@@ -433,6 +433,19 @@ type bufferedConn struct {
 
 func (b *bufferedConn) Read(p []byte) (int, error) { return b.r.Read(p) }
 
+// CloseWrite 把半关闭透传给底层连接。
+//
+// 必须显式转发：bufferedConn 嵌的是 net.Conn 接口而非 *net.TCPConn，
+// 底层 TCPConn 的 CloseWrite 不会被提升到本类型上，于是 closeWrite() 里的
+// 类型断言全部落空、静默退化成空操作。后果是 HTTP/HTTPS 域名路由上
+// 内网服务关闭连接后，访客永远收不到响应结束信号 —— 表现为访问一直挂起。
+func (b *bufferedConn) CloseWrite() error {
+	if cw, ok := b.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return nil
+}
+
 // readHTTPHeader 从 br 读取直到空行（HTTP 头结束），返回读取到的原始字节。
 func readHTTPHeader(br *bufio.Reader) ([]byte, error) {
 	var buf []byte
