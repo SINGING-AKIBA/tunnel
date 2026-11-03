@@ -541,6 +541,8 @@ const maxHTTPHeaderBytes = 64 * 1024
 
 func readHTTPHeader(br *bufio.Reader) ([]byte, error) {
 	var buf []byte
+	lineBytes := 0
+	lastByte := byte(0)
 	for {
 		// ReadSlice 使用 bufio.Reader 固定大小的内部缓冲，逐段检查总长度，
 		// 避免 ReadBytes 在遇到换行前无限扩容。
@@ -549,15 +551,25 @@ func readHTTPHeader(br *bufio.Reader) ([]byte, error) {
 			return nil, fmt.Errorf("HTTP 请求头超过 %d 字节", maxHTTPHeaderBytes)
 		}
 		buf = append(buf, fragment...)
+		for _, b := range fragment {
+			if b == '\n' {
+				// ReadSlice 可能把一行的正文和 CRLF 拆成两个片段。
+				// 只有整行确实为空时才结束请求头，不能只检查当前片段。
+				if lineBytes == 0 || (lineBytes == 1 && lastByte == '\r') {
+					return buf, nil
+				}
+				lineBytes = 0
+				lastByte = 0
+				continue
+			}
+			lineBytes++
+			lastByte = b
+		}
 		if err != nil && err != bufio.ErrBufferFull {
 			return nil, err
 		}
 		if err == bufio.ErrBufferFull {
 			continue
-		}
-		trimmed := strings.TrimRight(string(fragment), "\r\n")
-		if trimmed == "" {
-			return buf, nil
 		}
 	}
 }
