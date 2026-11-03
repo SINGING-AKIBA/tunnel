@@ -182,3 +182,57 @@ func TestGetWorkConnClosesConnectionArrivingAfterCancellation(t *testing.T) {
 		t.Fatal("请求取消后迟到的工作连接必须关闭")
 	}
 }
+
+func TestUDPProxyCloseCancelsPendingWorkConn(t *testing.T) {
+	s := newWorkConnTestServer(t)
+	ctl, peer := newWorkConnTestControl(s)
+	defer ctl.conn.Close()
+	defer peer.Close()
+
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := &Proxy{
+		ctl:         ctl,
+		name:        "udp-cancel",
+		udpConn:     pc,
+		closeCh:     make(chan struct{}),
+		udpSessions: make(map[string]*udpSession),
+		activeConns: make(map[net.Conn]struct{}),
+	}
+	done := make(chan struct{})
+	go func() {
+		proxy.acceptUDP(pc)
+		close(done)
+	}()
+
+	visitor, err := net.Dial("udp", pc.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer visitor.Close()
+	if _, err := visitor.Write([]byte("trigger")); err != nil {
+		t.Fatal(err)
+	}
+	request, err := msg.ReadMsg(peer)
+	if err != nil {
+		t.Fatalf("读取 UDP 工作连接请求失败: %v", err)
+	}
+	if request.Type != msg.TypeReqWorkConn {
+		t.Fatalf("期望工作连接请求，得到 %q", request.Type)
+	}
+
+	proxy.Close()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("关闭 UDP 隧道后，等待工作连接的 acceptUDP 未及时退出")
+	}
+	s.pendingMu.Lock()
+	pending := len(s.pendingWork)
+	s.pendingMu.Unlock()
+	if pending != 0 {
+		t.Fatalf("关闭 UDP 隧道后仍有 %d 个待处理工作连接请求", pending)
+	}
+}
