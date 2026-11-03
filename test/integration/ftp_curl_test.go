@@ -169,7 +169,7 @@ func (s *curlFTPServer) serve(rawConn net.Conn) {
 			}
 		case "EPSV", "PASV":
 			if command == "EPSV" && strings.EqualFold(argument, "ALL") {
-				if !reply("200 EPSV ALL accepted\\r\\n") { return }
+				if !reply("200 EPSV ALL accepted\r\n") { return }
 				continue
 			}
 			if reservedPort != 0 {
@@ -587,8 +587,8 @@ func TestFTPRealClientPASVEPSVFileOperationsAndConcurrentSessions(t *testing.T) 
 	_ = first.Close()
 	recovered := false
 	for attempt := 0; attempt < 10; attempt++ {
-		if _, err := third.Write([]byte("EPSV\\r\\n")); err != nil { t.Fatal(err) }
-		line, err := thirdReader.ReadString('\\n')
+		if _, err := third.Write([]byte("EPSV\r\n")); err != nil { t.Fatal(err) }
+		line, err := thirdReader.ReadString('\n')
 		if err != nil { t.Fatalf("重试 EPSV 读取失败: %v", err) }
 		if strings.HasPrefix(line, "229") {
 			recovered = true
