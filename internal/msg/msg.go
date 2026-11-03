@@ -122,6 +122,7 @@ type Message struct {
 
 // ProxyConf 描述一条端口映射（隧道）。
 type ProxyConf struct {
+	AppProtocol string `json:"appProtocol,omitempty"` // 应用协议模板标识；仅用于展示，不参与传输协商
 	Name       string `json:"name"`
 	Type       string `json:"type"`       // tcp / udp / http / https
 	LocalIP    string `json:"localIp"`    // 内网目标地址，默认 127.0.0.1
