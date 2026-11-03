@@ -303,6 +303,17 @@ Linux 用上面的 systemd 单元 + `systemctl enable`。
 
 隧道名在同一客户端内不能重复。`localIp` 留空默认 `127.0.0.1`。
 
+UDP 隧道使用 TCP 工作连接上的长度前缀封帧，最大单个 UDP payload 为 **65507 字节**；
+零长度数据报也会保留边界。该上限覆盖普通 IPv4 UDP 数据报，不支持 IPv6 jumbogram。
+实际可用负载还受网络 MTU、路径分片策略和内网服务限制影响，生产环境建议避免依赖大报文分片。
+UDP 会话按访客源地址隔离，单隧道最多 4096 个活动会话，空闲 3 分钟回收。
+
+应用协议模板（SSH、数据库、DNS、NTP、WireGuard 等）只预设传输类型和默认端口，
+Tunnel 不解析这些应用协议。DNS 的 UDP 53 与 TCP 53 是两条独立隧道；
+Syslog UDP 514 与 TCP Syslog 同理。WireGuard 使用 UDP 模板，不代表 Tunnel 实现 VPN 协议栈。
+
+
+
 ---
 
 ## 五、域名路由（可选）
