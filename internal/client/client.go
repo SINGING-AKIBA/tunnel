@@ -6,6 +6,7 @@ package client
 import (
 	"errors"
 	"fmt"
+	"io"
 	"math/rand"
 	"net"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"tunnel/internal/log"
 	"tunnel/internal/msg"
 	"tunnel/internal/util"
+	"tunnel/internal/udptunnel"
 )
 
 // Version 客户端版本号。
@@ -487,8 +489,59 @@ func (c *Client) handleUDPWorkConn(workConn net.Conn, target, proxyName string) 
 	defer localConn.Close()
 
 	c.addTraffic(proxyName, 1, 0, 0)
-	in, out := util.CopyBidirectional(localConn, workConn)
-	c.addTraffic(proxyName, 0, uint64(in), uint64(out))
+	type result struct {
+		in  uint64
+		out uint64
+		err error
+	}
+	results := make(chan result, 2)
+
+	// UDP datagrams are framed over the TCP work connection. Never use
+	// io.Copy here: TCP reads do not preserve UDP packet boundaries.
+	go func() {
+		buf := make([]byte, udptunnel.MaxPayload)
+		var total uint64
+		for {
+			n, err := localConn.Read(buf)
+			if err != nil {
+				results <- result{in: total, err: err}
+				return
+			}
+			if err := udptunnel.WritePacket(workConn, buf[:n]); err != nil {
+				results <- result{in: total, err: err}
+				return
+			}
+			total += uint64(n)
+		}
+	}()
+	go func() {
+		var total uint64
+		for {
+			packet, err := udptunnel.ReadPacket(workConn)
+			if err != nil {
+				results <- result{out: total, err: err}
+				return
+			}
+			n, err := localConn.Write(packet)
+			total += uint64(n)
+			if err != nil {
+				results <- result{out: total, err: err}
+				return
+			}
+		}
+	}()
+
+	first := <-results
+	_ = workConn.Close()
+	_ = localConn.Close()
+	second := <-results
+	c.addTraffic(proxyName, 0, first.in+second.in, first.out+second.out)
+	if first.err != nil && !errors.Is(first.err, net.ErrClosed) {
+		log.Debugf("UDP 隧道 %s 上行转发结束: %v", proxyName, first.err)
+	}
+	if second.err != nil && !errors.Is(second.err, net.ErrClosed) && !errors.Is(second.err, io.EOF) {
+		log.Debugf("UDP 隧道 %s 下行转发结束: %v", proxyName, second.err)
+	}
 }
 
 // addTraffic 累加隧道统计。
