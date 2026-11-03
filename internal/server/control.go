@@ -133,26 +133,144 @@ func (c *Control) handleMsg(m *msg.Message) error {
 	}
 }
 
-// handleNewProxy 处理客户端上报的隧道列表，逐条建立。
+// handleNewProxy 处理客户端上报的隧道列表；FTP 控制连接与被动端口作为一个原子组建立。
 func (c *Control) handleNewProxy(m *msg.Message) error {
 	cfg := c.server.Config()
 	if cfg.MaxPortsPerClient > 0 && len(m.Proxies) > cfg.MaxPortsPerClient {
-		return c.SendMsg(&msg.Message{
-			Type:  msg.TypeNewProxyResp,
-			Error: fmt.Sprintf("超过单客户端最大隧道数限制 %d", cfg.MaxPortsPerClient),
-		})
+		err := fmt.Errorf("超过单客户端最大隧道数限制 %d", cfg.MaxPortsPerClient)
+		for _, pc := range m.Proxies {
+			if pc != nil && pc.Enabled {
+				_ = c.SendMsg(&msg.Message{Type: msg.TypeNewProxyResp, ProxyName: pc.Name, Error: err.Error()})
+			}
+		}
+		return nil
 	}
 
+	processedFTPGroups := make(map[string]bool)
 	for _, pc := range m.Proxies {
 		if pc == nil || !pc.Enabled {
 			continue
 		}
+		if pc.AppProtocol == "ftp-control" || pc.AppProtocol == "ftp-passive" {
+			group := pc.Group
+			if processedFTPGroups[group] {
+				continue
+			}
+			processedFTPGroups[group] = true
+			members := collectFTPGroup(m.Proxies, group)
+			err := validateFTPGroup(group, members)
+			if err == nil {
+				err = c.addProxyGroup(members)
+			}
+			for _, member := range members {
+				resp := &msg.Message{Type: msg.TypeNewProxyResp, ProxyName: member.Name}
+				if err != nil {
+					resp.Error = err.Error()
+				}
+				_ = c.SendMsg(resp)
+			}
+			if err != nil {
+				log.Warnf("客户端 %s 建立 FTP 隧道组 %s 失败，已回滚: %v", c.runID, group, err)
+			}
+			continue
+		}
+
 		if err := c.addProxy(pc); err != nil {
 			log.Warnf("客户端 %s 建立隧道 %s 失败: %v", c.runID, pc.Name, err)
 			_ = c.SendMsg(&msg.Message{Type: msg.TypeNewProxyResp, ProxyName: pc.Name, Error: err.Error()})
 			continue
 		}
 		_ = c.SendMsg(&msg.Message{Type: msg.TypeNewProxyResp, ProxyName: pc.Name})
+	}
+	return nil
+}
+
+// collectFTPGroup 收集同一 FTP 隧道组的控制连接和被动数据端口。
+func collectFTPGroup(list []*msg.ProxyConf, group string) []*msg.ProxyConf {
+	members := make([]*msg.ProxyConf, 0)
+	for _, pc := range list {
+		if pc != nil && pc.Enabled && pc.Group == group &&
+			(pc.AppProtocol == "ftp-control" || pc.AppProtocol == "ftp-passive") {
+			members = append(members, pc)
+		}
+	}
+	return members
+}
+
+// validateFTPGroup 校验 FTP 端口组完整性，避免控制连接在线但被动端口只映射了一部分。
+func validateFTPGroup(group string, members []*msg.ProxyConf) error {
+	if group == "" {
+		return fmt.Errorf("FTP 隧道组标识不能为空")
+	}
+	var control *msg.ProxyConf
+	children := make(map[int]*msg.ProxyConf)
+	for _, pc := range members {
+		if pc.Group != group {
+			return fmt.Errorf("FTP 隧道组 %s 包含其他组的配置", group)
+		}
+		switch pc.AppProtocol {
+		case "ftp-control":
+			if control != nil {
+				return fmt.Errorf("FTP 隧道组 %s 存在多条控制连接", group)
+			}
+			control = pc
+		case "ftp-passive":
+			if strings.ToLower(pc.Type) != "tcp" {
+				return fmt.Errorf("FTP 被动端口 %s 必须使用 TCP", pc.Name)
+			}
+			if _, exists := children[pc.LocalPort]; exists {
+				return fmt.Errorf("FTP 被动端口 %d 重复", pc.LocalPort)
+			}
+			children[pc.LocalPort] = pc
+		}
+	}
+	if control == nil {
+		return fmt.Errorf("FTP 隧道组 %s 缺少控制连接", group)
+	}
+	if strings.ToLower(control.Type) != "tcp" {
+		return fmt.Errorf("FTP 控制连接必须使用 TCP")
+	}
+	start, end := control.PassivePortStart, control.PassivePortEnd
+	if start < 1024 || end > 65535 || end < start || end-start+1 > 128 {
+		return fmt.Errorf("FTP 被动端口范围必须在 1024-65535 且最多 128 个端口")
+	}
+	if control.LocalPort >= start && control.LocalPort <= end {
+		return fmt.Errorf("FTP 控制端口不能落在被动端口范围内")
+	}
+	if len(children) != end-start+1 {
+		return fmt.Errorf("FTP 隧道组 %s 被动端口不完整: 期望 %d 条，实际 %d 条",
+			group, end-start+1, len(children))
+	}
+
+	ordered := make([]*msg.ProxyConf, 0, len(children)+1)
+	ordered = append(ordered, control)
+	for port := start; port <= end; port++ {
+		child := children[port]
+		if child == nil {
+			return fmt.Errorf("FTP 隧道组 %s 缺少被动端口 %d", group, port)
+		}
+		if child.LocalPort != port || child.RemotePort != port ||
+			child.LocalIP != control.LocalIP ||
+			child.Name != fmt.Sprintf("%s-pasv-%d", group, port) {
+			return fmt.Errorf("FTP 被动端口 %d 的名称或映射配置不一致", port)
+		}
+		ordered = append(ordered, child)
+	}
+	copy(members, ordered)
+	return nil
+}
+
+// addProxyGroup 原子创建一组关联隧道；任意端口失败时回滚已创建的成员。
+func (c *Control) addProxyGroup(members []*msg.ProxyConf) error {
+	added := make([]string, 0, len(members))
+	for _, pc := range members {
+		if err := c.addProxy(pc); err != nil {
+			for i := len(added) - 1; i >= 0; i-- {
+				c.closeProxy(added[i])
+			}
+			return fmt.Errorf("创建 FTP 端口组成员 %s 失败: %w", pc.Name, err)
+		}
+		added = append(added, pc.Name)
 	}
 	return nil
 }
