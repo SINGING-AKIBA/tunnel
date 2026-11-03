@@ -368,6 +368,7 @@
   pTemplate.addEventListener('change', () => {
     const template = proxyTemplates.find((x) => x.id === pTemplate.value);
     if (!template) {
+      ftpFields.classList.add('hidden');
       document.getElementById('pTemplateHint').textContent = '自定义传输类型与端口。';
       return;
     }
