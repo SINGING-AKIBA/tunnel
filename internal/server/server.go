@@ -247,11 +247,17 @@ func (s *Server) handleWorkConn(conn net.Conn, m *msg.Message) {
 // GetWorkConn 向指定客户端请求一条工作连接，并等待其回连。
 // proxyName 用于客户端侧日志。超时未返回则报错。
 func (s *Server) GetWorkConn(ctl *Control, proxyName string, timeout time.Duration) (net.Conn, error) {
+	return s.GetWorkConnWithCancel(ctl, proxyName, timeout, nil)
+}
+
+// GetWorkConnWithCancel 请求工作连接，并在隧道关闭时取消等待。
+// 使用无缓冲投递 channel，确保超时与迟到连接竞争时无人接收的连接会被关闭。
+func (s *Server) GetWorkConnWithCancel(ctl *Control, proxyName string, timeout time.Duration, cancel <-chan struct{}) (net.Conn, error) {
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
 	reqID := util.RandomToken(8)
-	ch := make(chan net.Conn, 1)
+	ch := make(chan net.Conn)
 
 	s.pendingMu.Lock()
 	s.pendingWork[reqID] = ch
@@ -274,6 +280,8 @@ func (s *Server) GetWorkConn(ctl *Control, proxyName string, timeout time.Durati
 		return nil, errors.New("等待客户端工作连接超时")
 	case <-ctl.closed:
 		return nil, errors.New("客户端连接已关闭")
+	case <-cancel:
+		return nil, errors.New("隧道已关闭")
 	}
 }
 
