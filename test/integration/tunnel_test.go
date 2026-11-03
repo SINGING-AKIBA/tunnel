@@ -620,22 +620,38 @@ func TestUDPTunnelPreservesDatagramBoundaries(t *testing.T) {
 		[]byte("first"),
 		{},
 		[]byte("a different length datagram"),
-		make([]byte, 1400),
+		make([]byte, msg.MaxDatagramPayload),
 	}
 	for i := range packets[3] {
 		packets[3][i] = byte(i % 251)
 	}
+	conn2, err := net.DialUDP("udp", nil, remoteAddr)
+	if err != nil {
+		t.Fatalf("创建第二个 UDP 访客失败: %v", err)
+	}
+	defer conn2.Close()
+	_ = conn2.SetDeadline(time.Now().Add(8 * time.Second))
+
 	for i, want := range packets {
 		if _, err := conn.Write(want); err != nil {
-			t.Fatalf("发送第 %d 个数据报失败: %v", i, err)
+			t.Fatalf("访客 1 发送第 %d 个数据报失败: %v", i, err)
 		}
-		buf := make([]byte, 65507)
-		n, err := conn.Read(buf)
-		if err != nil {
-			t.Fatalf("读取第 %d 个回显数据报失败: %v", i, err)
+		other := []byte(fmt.Sprintf("visitor-2-packet-%d", i))
+		if _, err := conn2.Write(other); err != nil {
+			t.Fatalf("访客 2 发送第 %d 个数据报失败: %v", i, err)
 		}
-		if !bytes.Equal(buf[:n], want) {
-			t.Fatalf("第 %d 个数据报不一致: got=%d bytes want=%d bytes", i, n, len(want))
+		for visitor, socket, expected := range []struct {
+			conn *net.UDPConn
+			want []byte
+		}{{conn, want}, {conn2, other}} {
+			buf := make([]byte, msg.MaxDatagramPayload)
+			n, err := socket.Read(buf)
+			if err != nil {
+				t.Fatalf("访客 %d 读取第 %d 个回显数据报失败: %v", visitor+1, i, err)
+			}
+			if !bytes.Equal(buf[:n], expected) {
+				t.Fatalf("访客 %d 第 %d 个数据报串包: got=%d bytes want=%d bytes", visitor+1, i, n, len(expected))
+			}
 		}
 	}
 }
