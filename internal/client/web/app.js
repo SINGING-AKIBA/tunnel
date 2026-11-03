@@ -331,6 +331,8 @@
   const proxyModal = document.getElementById('proxyModal');
   const proxyForm = document.getElementById('proxyForm');
   const pType = document.getElementById('pType');
+  const pTemplate = document.getElementById('pTemplate');
+  let proxyTemplates = [];
   const portFields = document.getElementById('portFields');
   const domainFields = document.getElementById('domainFields');
 
@@ -348,6 +350,32 @@
     else f.classList.remove('is-invalid');
   }
 
+  async function loadProxyTemplates() {
+    try {
+      const data = await A.api('/api/proxy/templates');
+      proxyTemplates = data.templates || [];
+      pTemplate.innerHTML = '<option value="">自定义 TCP / UDP / HTTP / HTTPS</option>' +
+        proxyTemplates.map((x) => '<option value="' + A.escapeHtml(x.id) + '">' +
+          A.escapeHtml(x.name) + ' · ' + x.type.toUpperCase() + ' ' + x.port + '</option>').join('');
+    } catch (err) {
+      if (!handleAuthError(err)) A.toast('协议模板加载失败：' + err.message, 'warning');
+    }
+  }
+  loadProxyTemplates();
+
+  pTemplate.addEventListener('change', () => {
+    const template = proxyTemplates.find((x) => x.id === pTemplate.value);
+    if (!template) {
+      document.getElementById('pTemplateHint').textContent = '自定义传输类型与端口。';
+      return;
+    }
+    pType.value = template.type;
+    pType.dispatchEvent(new Event('change'));
+    document.getElementById('pLocalPort').value = template.port;
+    if (!document.getElementById('pName').value.trim()) document.getElementById('pName').value = template.id;
+    document.getElementById('pTemplateHint').textContent = template.description;
+  });
+
   function openProxyModal(mode, p) {
     document.getElementById('proxyMode').value = mode;
     document.getElementById('proxyModalTitle').textContent = mode === 'add' ? '添加端口映射' : '编辑端口映射';
@@ -360,6 +388,9 @@
     document.getElementById('pName').style.opacity = mode === 'edit' ? '.7' : '';
     pType.value = p.type || 'tcp';
     pType.dispatchEvent(new Event('change'));
+    pTemplate.value = p.appProtocol || '';
+    const selectedTemplate = proxyTemplates.find((x) => x.id === pTemplate.value);
+    document.getElementById('pTemplateHint').textContent = selectedTemplate ? selectedTemplate.description : '选择常见服务可自动填充传输类型与内网端口；模板不代表 Tunnel 实现了应用层协议。';
     document.getElementById('pLocalIP').value = p.localIp || '';
     document.getElementById('pLocalPort').value = p.localPort || '';
     document.getElementById('pRemotePort').value = p.remotePort || '';
@@ -412,6 +443,7 @@
     if (bad) return;
 
     const payload = {
+      appProtocol: pTemplate.value,
       name,
       type,
       localIp: document.getElementById('pLocalIP').value.trim() || '127.0.0.1',
