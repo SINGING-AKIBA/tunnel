@@ -107,6 +107,7 @@ sudo -u tunnel ./tunnel-server -gen-config -c /opt/tunnel/server.json
 | `maxPortsPerClient` | `0` | 单客户端最大隧道数，0 不限 |
 | `subDomainHost` | 空 | 域名路由的根域，如 `example.com`。不用域名路由就留空 |
 | `vhostHttpPort` / `vhostHttpsPort` | `0`（关闭） | HTTP/HTTPS 域名路由监听端口，见第五节 |
+| `vhostBindAddr` | `127.0.0.1` | 域名路由监听地址；默认仅本机 Nginx 可访问 |
 
 ### 4. systemd 托管
 
@@ -164,6 +165,7 @@ ssh -L 7500:127.0.0.1:7500 user@your-server
 ```json
 {
   "bindAddr": "0.0.0.0",
+  "vhostBindAddr": "127.0.0.1",
   "vhostHttpPort": 8090,
   "vhostHttpsPort": 8443
 }
@@ -184,10 +186,9 @@ stream {
 }
 ```
 
-防火墙只向公网放行 Nginx 的 80/443 和 Tunnel 客户端接入端口 7000；
-8090/8443 应仅允许本机或可信反向代理访问，不能作为公网绕过 Nginx 的入口。
-由于 Tunnel 当前使用 `BindAddr` 作为 vhost 监听地址，若服务端绑定 `0.0.0.0`，
-必须通过主机防火墙/安全组限制 8090/8443 的外部访问。
+默认 `vhostBindAddr` 为 `127.0.0.1`，Nginx 可直接连接本机 8090/8443，公网无法绕过 Nginx 访问内部入口。
+防火墙只向公网放行 Nginx 的 80/443 和 Tunnel 客户端接入端口 7000。
+只有明确需要远程反向代理时才把 `vhostBindAddr` 改为其他地址；若设为 `0.0.0.0`，必须用防火墙/安全组限制 8090/8443。
 
 ---
 
@@ -358,6 +359,7 @@ HTTP/HTTPS 类型不走远端端口，而是共用服务端的 80/443，按域�
 ```json
 {
   "subDomainHost": "example.com",
+  "vhostBindAddr": "127.0.0.1",
   "vhostHttpPort": 8090,
   "vhostHttpsPort": 8443
 }
