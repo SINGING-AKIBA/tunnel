@@ -1,6 +1,12 @@
 package server
 
-import "testing"
+import (
+	"bufio"
+	"bytes"
+	"net"
+	"strings"
+	"testing"
+)
 
 // TestExtractSNINoPanic 覆盖公网可达的 TLS ClientHello 解析：
 // 畸形记录不能让服务端 panic（原来一条 49 字节的探针就能打死整个进程）。
@@ -45,4 +51,76 @@ func TestGuardConnRecovers(t *testing.T) {
 		panic("模拟解析越界")
 	}()
 	<-done // panic 没被兜住的话整个测试进程会挂掉
+}
+
+func TestReadHTTPHeaderEnforcesHardLimit(t *testing.T) {
+	t.Run("valid header preserves buffered body", func(t *testing.T) {
+		input := "GET / HTTP/1.1\r\nHost: example.test\r\n\r\nBODY"
+		reader := bufio.NewReader(strings.NewReader(input))
+		header, err := readHTTPHeader(reader)
+		if err != nil {
+			t.Fatalf("读取合法请求头失败: %v", err)
+		}
+		if string(header) != "GET / HTTP/1.1\r\nHost: example.test\r\n\r\n" {
+			t.Fatalf("请求头内容不一致: %q", header)
+		}
+		body, err := reader.ReadString('Y')
+		if err != nil || body != "BODY" {
+			t.Fatalf("请求体缓冲数据丢失: body=%q err=%v", body, err)
+		}
+	})
+
+	t.Run("oversized line without newline", func(t *testing.T) {
+		input := strings.Repeat("A", maxHTTPHeaderBytes+1)
+		header, err := readHTTPHeader(bufio.NewReaderSize(strings.NewReader(input), 1024))
+		if err == nil {
+			t.Fatalf("超长且未换行的请求头必须拒绝，返回 %d 字节", len(header))
+		}
+		if len(header) != 0 {
+			t.Fatalf("超限时不应返回已累积的大缓冲区: %d", len(header))
+		}
+	})
+
+	t.Run("total header size", func(t *testing.T) {
+		line := "X-Test: " + strings.Repeat("x", 800) + "\r\n"
+		input := "GET / HTTP/1.1\r\n" + strings.Repeat(line, 100) + "\r\n"
+		_, err := readHTTPHeader(bufio.NewReaderSize(strings.NewReader(input), 2048))
+		if err == nil {
+			t.Fatal("总请求头超过上限时必须拒绝")
+		}
+	})
+}
+
+func TestProxyCloseClosesTrackedConnections(t *testing.T) {
+	proxy := &Proxy{closeCh: make(chan struct{}), activeConns: make(map[net.Conn]struct{})}
+	serverConn, peer := net.Pipe()
+	defer peer.Close()
+	if !proxy.trackConn(serverConn) {
+		t.Fatal("新 Proxy 应允许登记连接")
+	}
+
+	proxy.Close()
+
+	buf := make([]byte, 1)
+	if _, err := peer.Read(buf); err == nil {
+		t.Fatal("关闭 Proxy 后，活动连接应立即关闭")
+	}
+	if proxy.trackConn(serverConn) {
+		t.Fatal("关闭后的 Proxy 不应接受新连接")
+	}
+}
+
+func TestReadHTTPHeaderDoesNotConsumeBody(t *testing.T) {
+	input := append([]byte("GET / HTTP/1.1\r\nHost: example.test\r\n\r\n"), bytes.Repeat([]byte("z"), 16)...)
+	reader := bufio.NewReader(bytes.NewReader(input))
+	if _, err := readHTTPHeader(reader); err != nil {
+		t.Fatal(err)
+	}
+	body, err := reader.Peek(16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(body, bytes.Repeat([]byte("z"), 16)) {
+		t.Fatal("读取请求头时意外消费了请求体")
+	}
 }
