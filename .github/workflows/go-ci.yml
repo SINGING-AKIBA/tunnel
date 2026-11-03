@@ -23,10 +23,9 @@ concurrency:
 
 jobs:
   test:
-    name: Test, race, vet and build
+    name: Format, test, race, vet and web export
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-
+    timeout-minutes: 25
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -35,8 +34,18 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          check-latest: false
-          cache: false
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Check gofmt
+        shell: bash
+        run: |
+          files="$(gofmt -l $(git ls-files '*.go'))"
+          if [[ -n "$files" ]]; then
+            echo "以下 Go 文件未经过 gofmt:"
+            echo "$files"
+            exit 1
+          fi
 
       - name: Run unit and integration tests
         run: go test ./...
@@ -48,4 +57,41 @@ jobs:
         run: go vet ./...
 
       - name: Verify all packages build
+        run: go build ./...
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build and verify standalone web panel
+        run: |
+          go run ./tools/webexport -out /tmp/tunnel-console.html
+          node tools/webexport/verify.js /tmp/tunnel-console.html
+
+  cross-build:
+    name: Build ${{ matrix.goos }} / ${{ matrix.goarch }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        goos: [linux, windows, darwin]
+        goarch: [amd64, arm64]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Cross compile all packages
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: 0
         run: go build ./...
