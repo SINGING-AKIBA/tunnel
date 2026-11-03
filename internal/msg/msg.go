@@ -37,6 +37,55 @@ var (
 // maxMsgLen 限制单条控制消息大小，防止异常客户端撑爆内存。
 const maxMsgLen = 4 << 20 // 4 MiB
 
+// MaxDatagramPayload 是本隧道 UDP over TCP 封帧允许的最大 UDP 负载。
+// 采用 65507 字节以兼容标准 IPv4 UDP 最大负载；IPv6 jumbogram 不在支持范围内。
+const MaxDatagramPayload = 65507
+
+// WriteDatagram 将一个 UDP 数据报写成 [2 字节大端长度][负载]。
+// 长度为 0 的 UDP 数据报合法，必须保留其边界。
+func WriteDatagram(w io.Writer, payload []byte) error {
+	if len(payload) > MaxDatagramPayload {
+		return fmt.Errorf("UDP 数据报过大: %d > %d", len(payload), MaxDatagramPayload)
+	}
+	var header [2]byte
+	binary.BigEndian.PutUint16(header[:], uint16(len(payload)))
+	if err := writeFull(w, header[:]); err != nil {
+		return err
+	}
+	return writeFull(w, payload)
+}
+
+// ReadDatagram 读取一个完整 UDP 数据报帧。TCP 拆包/粘包不会改变数据报边界。
+func ReadDatagram(r io.Reader) ([]byte, error) {
+	var header [2]byte
+	if _, err := io.ReadFull(r, header[:]); err != nil {
+		return nil, err
+	}
+	length := int(binary.BigEndian.Uint16(header[:]))
+	if length > MaxDatagramPayload {
+		return nil, fmt.Errorf("UDP 数据报长度非法: %d", length)
+	}
+	payload := make([]byte, length)
+	if _, err := io.ReadFull(r, payload); err != nil {
+		return nil, err
+	}
+	return payload, nil
+}
+
+func writeFull(w io.Writer, data []byte) error {
+	for len(data) > 0 {
+		n, err := w.Write(data)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+		data = data[n:]
+	}
+	return nil
+}
+
 // Message 是所有控制消息的统一信封。
 // Type 指明消息种类，其余字段按需用 JSON 承载。
 type Message struct {
