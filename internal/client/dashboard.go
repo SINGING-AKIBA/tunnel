@@ -237,6 +237,7 @@ func (d *Dashboard) handleFTPProxySave(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	body.Name = proxies[0].Name
 	if err := validateProxies(proxies); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
@@ -247,37 +248,78 @@ func (d *Dashboard) handleFTPProxySave(w http.ResponseWriter, r *http.Request) {
 	if mode == "" {
 		mode = "add"
 	}
-	exists := false
-	for _, current := range d.client.Config().Proxies {
-		if current != nil && (current.Name == body.Name || current.Group == body.Name) {
-			exists = true
-			break
-		}
-	}
-	if mode == "add" && exists {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "FTP 隧道组已存在，请换一个名称"})
-		return
-	}
-	if mode == "edit" && !exists {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": "FTP 隧道组不存在"})
+	if mode != "add" && mode != "edit" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "mode 只允许 add 或 edit"})
 		return
 	}
 
-	if err := d.client.store.Update(func(cfg *config.ClientConfig) {
+	var conflict error
+	err = d.client.store.Update(func(cfg *config.ClientConfig) {
+		conflict = validateFTPProxyReplacement(cfg.Proxies, proxies, body.Name, mode)
+		if conflict != nil {
+			return
+		}
 		kept := make([]*msg.ProxyConf, 0, len(cfg.Proxies)+len(proxies))
 		for _, current := range cfg.Proxies {
-			if current != nil && (current.Name == body.Name || current.Group == body.Name) {
+			if current != nil && current.Group == body.Name &&
+				(current.AppProtocol == "ftp-control" || current.AppProtocol == "ftp-passive") {
 				continue
 			}
 			kept = append(kept, current)
 		}
 		cfg.Proxies = append(kept, proxies...)
-	}); err != nil {
+	})
+	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存 FTP 配置失败: " + err.Error()})
+		return
+	}
+	if conflict != nil {
+		status := http.StatusConflict
+		if mode == "edit" && strings.Contains(conflict.Error(), "不存在") {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]any{"error": conflict.Error()})
 		return
 	}
 	d.client.Reload()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "proxyCount": len(proxies)})
+}
+
+// validateFTPProxyReplacement 在 Store 更新锁内检查名称、端口冲突和编辑目标，避免并发保存覆盖其他隧道。
+func validateFTPProxyReplacement(existing, next []*msg.ProxyConf, group, mode string) error {
+	groupExists := false
+	for _, current := range existing {
+		if current == nil {
+			continue
+		}
+		isTargetGroup := current.Group == group &&
+			(current.AppProtocol == "ftp-control" || current.AppProtocol == "ftp-passive")
+		if isTargetGroup {
+			if current.AppProtocol == "ftp-control" {
+				groupExists = true
+			}
+			continue
+		}
+		for _, candidate := range next {
+			if current.Name == candidate.Name {
+				return fmt.Errorf("隧道名称 %s 已被其他配置使用", candidate.Name)
+			}
+			if strings.EqualFold(current.Type, "tcp") && strings.EqualFold(candidate.Type, "tcp") &&
+				current.RemotePort > 0 && current.RemotePort == candidate.RemotePort {
+				return fmt.Errorf("TCP 远端端口 %d 已被隧道 %s 使用", candidate.RemotePort, current.Name)
+			}
+		}
+		if current.Name == group {
+			return fmt.Errorf("隧道名称 %s 已被非 FTP 隧道使用", group)
+		}
+	}
+	if mode == "add" && groupExists {
+		return fmt.Errorf("FTP 隧道组 %s 已存在，请换一个名称", group)
+	}
+	if mode == "edit" && !groupExists {
+		return fmt.Errorf("FTP 隧道组 %s 不存在", group)
+	}
+	return nil
 }
 
 // handleProxyDelete 删除一条隧道或整个关联隧道组。
