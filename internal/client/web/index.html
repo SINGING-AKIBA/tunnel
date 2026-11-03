@@ -261,6 +261,20 @@
           </div>
         </div>
 
+        <div id="ftpFields" class="hidden">
+          <div class="form-grid">
+            <div class="field">
+              <label class="field__label" for="pFtpPassiveStart">FTP 被动端口起始</label>
+              <input class="input input--mono" id="pFtpPassiveStart" type="number" min="1024" max="65535" value="50000">
+            </div>
+            <div class="field">
+              <label class="field__label" for="pFtpPassiveEnd">FTP 被动端口结束</label>
+              <input class="input input--mono" id="pFtpPassiveEnd" type="number" min="1024" max="65535" value="50100">
+            </div>
+          </div>
+          <div class="field__hint">自动建立控制端口与每个被动端口的 TCP 映射（最多 128 个）。内网 FTP 服务必须使用相同被动端口范围，并配置公网 PASV 地址；FTPS 可透明透传。</div>
+        </div>
+
         <hr class="divider">
 
         <!-- TCP/UDP 专属 -->
