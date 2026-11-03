@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"net"
@@ -526,4 +527,115 @@ func waitListen(t *testing.T, port int) {
 		time.Sleep(60 * time.Millisecond)
 	}
 	t.Fatalf("等待端口 %d 就绪超时", port)
+}
+
+// startInnerUDPService 启动一个 UDP 回显服务，保持一个输入数据报对应一个输出数据报。
+func startInnerUDPService(t *testing.T) (int, func()) {
+	t.Helper()
+	addr, err := net.ResolveUDPAddr("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("解析 UDP 地址失败: %v", err)
+	}
+	conn, err := net.ListenUDP("udp", addr)
+	if err != nil {
+		t.Fatalf("启动内网 UDP 服务失败: %v", err)
+	}
+	go func() {
+		buf := make([]byte, 65507)
+		for {
+			n, remote, err := conn.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			if _, err := conn.WriteToUDP(buf[:n], remote); err != nil {
+				return
+			}
+		}
+	}()
+	return conn.LocalAddr().(*net.UDPAddr).Port, func() { _ = conn.Close() }
+}
+
+// freeUDPPort 申请一个空闲 UDP 端口。
+func freeUDPPort(t *testing.T) int {
+	t.Helper()
+	addr, err := net.ResolveUDPAddr("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("解析 UDP 地址失败: %v", err)
+	}
+	conn, err := net.ListenUDP("udp", addr)
+	if err != nil {
+		t.Fatalf("申请 UDP 端口失败: %v", err)
+	}
+	port := conn.LocalAddr().(*net.UDPAddr).Port
+	_ = conn.Close()
+	return port
+}
+
+// TestUDPTunnelPreservesDatagramBoundaries 验证 UDP 数据报经过 TCP 工作连接封帧后仍保持边界。
+func TestUDPTunnelPreservesDatagramBoundaries(t *testing.T) {
+	innerPort, stopInner := startInnerUDPService(t)
+	defer stopInner()
+
+	bindPort := freePort(t)
+	remotePort := freeUDPPort(t)
+	token := "udp-test-token"
+
+	srvStore := newSrvStore(t, config.ServerConfig{
+		BindAddr: "127.0.0.1", BindPort: bindPort,
+		DashboardPort: freePort(t), DashboardUser: "admin",
+		DashboardPwd: "admin", Token: token, LogLevel: "error",
+	})
+	srv := server.New(srvStore)
+	go func() { _ = srv.Run() }()
+	defer srv.Close()
+	waitListen(t, bindPort)
+
+	cliStore := newCliStore(t, config.ClientConfig{
+		ServerAddr: "127.0.0.1", ServerPort: bindPort, Token: token,
+		DashboardPort: freePort(t), DashboardUser: "admin",
+		DashboardPwd: "admin", LogLevel: "error",
+		Proxies: []*msg.ProxyConf{{
+			Name: "udp-echo", Type: "udp", LocalIP: "127.0.0.1",
+			LocalPort: innerPort, RemotePort: remotePort, Enabled: true,
+		}},
+	})
+	cli := client.New(cliStore)
+	go cli.Run()
+	defer cli.Close()
+	waitStatus(t, cli, client.StatusOnline, 10*time.Second)
+	waitProxyOnline(t, cli, "udp-echo", 10*time.Second)
+
+	remoteAddr, err := net.ResolveUDPAddr("udp", net.JoinHostPort("127.0.0.1", strconv.Itoa(remotePort)))
+	if err != nil {
+		t.Fatalf("解析远端 UDP 地址失败: %v", err)
+	}
+	conn, err := net.DialUDP("udp", nil, remoteAddr)
+	if err != nil {
+		t.Fatalf("连接远端 UDP 隧道失败: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(8 * time.Second))
+
+	packets := [][]byte{
+		[]byte("first"),
+		{},
+		[]byte("a different length datagram"),
+		make([]byte, 1400),
+	}
+	for i := range packets[3] {
+		packets[3][i] = byte(i % 251)
+	}
+	for i, want := range packets {
+		if _, err := conn.Write(want); err != nil {
+			t.Fatalf("发送第 %d 个数据报失败: %v", i, err)
+		}
+		buf := make([]byte, 65507)
+		n, err := conn.Read(buf)
+		if err != nil {
+			t.Fatalf("读取第 %d 个回显数据报失败: %v", i, err)
+		}
+		if !bytes.Equal(buf[:n], want) {
+			t.Fatalf("第 %d 个数据报不一致: got=%d bytes want=%d bytes", i, n, len(want))
+		}
+	}
 }
