@@ -41,12 +41,15 @@ jobs:
 
       - name: Check gofmt
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
-            changed="$(git diff --name-only "$GITHUB_BASE_SHA"...HEAD -- '*.go')"
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            changed="$(git diff --name-only "$BASE_SHA"...HEAD -- '*.go')"
           else
-            changed="$(git diff --name-only "$GITHUB_EVENT_BEFORE" HEAD -- '*.go')"
-            if [[ "$GITHUB_EVENT_BEFORE" =~ ^0+$ ]]; then
+            changed="$(git diff --name-only "$BASE_SHA" HEAD -- '*.go')"
+            if [[ "$BASE_SHA" =~ ^0+$ ]]; then
               changed="$(git diff --name-only "$(git merge-base origin/dev HEAD)" HEAD -- '*.go')"
             fi
           fi
