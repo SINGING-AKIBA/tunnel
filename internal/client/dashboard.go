@@ -80,6 +80,7 @@ func (d *Dashboard) routes() {
 	d.mux.HandleFunc("/api/reload", d.auth(d.handleReload))
 
 	// 隧道级 CRUD（直接操作配置并热生效）
+	d.mux.HandleFunc("/api/proxy/templates", d.auth(d.handleProxyTemplates))
 	d.mux.HandleFunc("/api/proxy/list", d.auth(d.handleProxyList))
 	d.mux.HandleFunc("/api/proxy/save", d.auth(d.handleProxySave))
 	d.mux.HandleFunc("/api/proxy/delete", d.auth(d.handleProxyDelete))
@@ -88,6 +89,7 @@ func (d *Dashboard) routes() {
 
 // proxyView 面板展示用：配置 + 运行时状态合并。
 type proxyView struct {
+	AppProtocol  string `json:"appProtocol"`
 	Name         string `json:"name"`
 	Type         string `json:"type"`
 	LocalIP      string `json:"localIp"`
@@ -105,6 +107,11 @@ type proxyView struct {
 	TrafficOut   uint64 `json:"trafficOut"`
 }
 
+// handleProxyTemplates 返回可用应用协议模板。
+func (d *Dashboard) handleProxyTemplates(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"templates": msg.ProxyTemplates()})
+}
+
 // handleProxyList 返回配置中的隧道，并合并客户端侧运行状态。
 func (d *Dashboard) handleProxyList(w http.ResponseWriter, r *http.Request) {
 	cfg := d.client.Config()
@@ -119,6 +126,7 @@ func (d *Dashboard) handleProxyList(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		v := proxyView{
+			AppProtocol:  p.AppProtocol,
 			Name:         p.Name,
 			Type:         p.Type,
 			LocalIP:      p.LocalIP,
