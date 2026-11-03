@@ -186,6 +186,63 @@ func TestTCPTunnelEndToEnd(t *testing.T) {
 	t.Logf("客户端侧累计连接数统计 = %d", totalConn)
 }
 
+// TestTCPTunnelClientCloseClosesActiveVisitorConnection 验证客户端退出时服务端会关闭活动访客连接。
+func TestTCPTunnelClientCloseClosesActiveVisitorConnection(t *testing.T) {
+	innerPort, stopInner := startInnerService(t)
+	defer stopInner()
+
+	bindPort := freePort(t)
+	remotePort := freePort(t)
+	token := "client-close-integration-token"
+	srvStore := newSrvStore(t, config.ServerConfig{
+		BindAddr: "127.0.0.1", BindPort: bindPort,
+		DashboardPort: freePort(t), DashboardUser: "admin",
+		DashboardPwd: "admin", Token: token, LogLevel: "error",
+	})
+	srv := server.New(srvStore)
+	go func() { _ = srv.Run() }()
+	defer srv.Close()
+	waitListen(t, bindPort)
+
+	cliStore := newCliStore(t, config.ClientConfig{
+		ServerAddr: "127.0.0.1", ServerPort: bindPort, Token: token,
+		DashboardPort: freePort(t), DashboardUser: "admin",
+		DashboardPwd: "admin", LogLevel: "error",
+		Proxies: []*msg.ProxyConf{{
+			Name: "close-active", Type: "tcp", LocalIP: "127.0.0.1",
+			LocalPort: innerPort, RemotePort: remotePort, Enabled: true,
+		}},
+	})
+	cli := client.New(cliStore)
+	go cli.Run()
+	waitStatus(t, cli, client.StatusOnline, 10*time.Second)
+	waitProxyOnline(t, cli, "close-active", 10*time.Second)
+
+	visitor, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(remotePort)), 5*time.Second)
+	if err != nil {
+		t.Fatalf("连接远端隧道失败: %v", err)
+	}
+	defer visitor.Close()
+	_ = visitor.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := visitor.Write([]byte("before-close")); err != nil {
+		t.Fatalf("发送测试数据失败: %v", err)
+	}
+	echo := make([]byte, len("before-close"))
+	if _, err := io.ReadFull(visitor, echo); err != nil || string(echo) != "before-close" {
+		t.Fatalf("关闭前隧道回显失败: data=%q err=%v", echo, err)
+	}
+
+	cli.Close()
+	_ = visitor.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, err = visitor.Read(make([]byte, 1))
+	if err == nil {
+		t.Fatal("客户端关闭后活动访客连接仍可读取")
+	}
+	if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+		t.Fatalf("客户端关闭后访客连接没有及时释放: %v", err)
+	}
+}
+
 // TestAutoPortAllocation 验证远端端口填 0 时由服务端自动分配。
 func TestAutoPortAllocation(t *testing.T) {
 	innerPort, stopInner := startInnerService(t)
