@@ -1,5 +1,5 @@
 // Command pack 打包发布产物：
-// Windows 免安装客户端 exe + macOS .app + Linux 服务端二进制。
+// Windows 免安装客户端 exe + macOS .app + Linux 客户端/服务端二进制。
 //
 // 全部由纯 Go 交叉编译产出，不需要 Mac、不需要 cgo、不需要 Docker
 // （桌面外壳不使用 cgo，原因见 cmd/tunnel-client/desktop.go 顶部注释）。
@@ -99,9 +99,20 @@ func packClient(projectRoot, outDir, arch, version string) {
 		report(filepath.Join(appDir, "Contents", "MacOS", clientBin))
 	}
 
+	// Linux 客户端不注入 defaultDesktop：多数是跑在无头机器上，
+	// 默认拉浏览器没意义。需要桌面模式运行时自己加 -desktop。
+	for _, a := range []string{"amd64", "arm64"} {
+		out := filepath.Join(outDir, fmt.Sprintf("%s-linux-%s", clientBin, a))
+		if err := build(projectRoot, clientCmd, "linux", a, "-s -w", out); err != nil {
+			fail("构建 linux/%s 客户端失败: %v", a, err)
+		}
+		report(out)
+	}
+
 	fmt.Println("  Windows  双击 exe 即可，首次运行会在同目录生成 client.json")
 	fmt.Println("  macOS    拷到 Mac 后双击（首次可能需右键→打开，未签名会被 Gatekeeper 拦截）")
 	fmt.Println("           从 Windows 传输请用 zip/tar，Compress-Archive 会丢掉可执行权限")
+	fmt.Println("  Linux    chmod +x 后运行；面板地址在启动横幅里（无头场景加 -desktop 会拉浏览器）")
 }
 
 // packServer 打包服务端产物。
