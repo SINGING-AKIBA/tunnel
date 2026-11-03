@@ -88,6 +88,10 @@ func (s *Server) Hub() *ControlHub { return s.ctlHub }
 // Run 启动所有监听并阻塞运行，直到出错或被 Close。
 func (s *Server) Run() error {
 	cfg := s.store.Get()
+	vhostBindAddr := strings.TrimSpace(cfg.VhostBindAddr)
+	if vhostBindAddr == "" {
+		vhostBindAddr = "127.0.0.1"
+	}
 
 	addr := net.JoinHostPort(cfg.BindAddr, strconv.Itoa(cfg.BindPort))
 	ln, err := net.Listen("tcp", addr)
@@ -99,7 +103,7 @@ func (s *Server) Run() error {
 
 	// HTTP 域名路由
 	if cfg.VhostHTTPPort > 0 {
-		if vl, err := net.Listen("tcp", net.JoinHostPort(cfg.BindAddr, strconv.Itoa(cfg.VhostHTTPPort))); err == nil {
+		if vl, err := net.Listen("tcp", net.JoinHostPort(vhostBindAddr, strconv.Itoa(cfg.VhostHTTPPort))); err == nil {
 			s.vhostHTTP = vl
 			go s.acceptVHostHTTP(vl)
 			log.Infof("HTTP 域名路由监听 :%d", cfg.VhostHTTPPort)
@@ -110,7 +114,7 @@ func (s *Server) Run() error {
 
 	// HTTPS 域名路由（TLS 透传，按 SNI 路由）
 	if cfg.VhostHTTPSPort > 0 {
-		if vl, err := net.Listen("tcp", net.JoinHostPort(cfg.BindAddr, strconv.Itoa(cfg.VhostHTTPSPort))); err == nil {
+		if vl, err := net.Listen("tcp", net.JoinHostPort(vhostBindAddr, strconv.Itoa(cfg.VhostHTTPSPort))); err == nil {
 			s.vhostHTTPS = vl
 			go s.acceptVHostHTTPS(vl)
 			log.Infof("HTTPS 域名路由监听 :%d", cfg.VhostHTTPSPort)
