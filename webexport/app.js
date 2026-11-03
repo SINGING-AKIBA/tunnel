@@ -34,6 +34,10 @@
       const d = await A.api(this.url('/proxy/list'));
       return (d && d.proxies) || [];
     },
+    async templates() {
+      const d = await A.api(this.url('/proxy/templates'));
+      return (d && d.templates) || [];
+    },
     async saveProxy(p, mode) {
       return A.api(this.url('/proxy/save?mode=' + mode), { method: 'POST', body: p });
     },
@@ -214,6 +218,27 @@
       async proxies() {
         await delay(260);
         return clone(proxies);
+      },
+      async templates() {
+        await delay(100);
+        return [
+          {id:'ssh',name:'SSH / SFTP',type:'tcp',port:22,description:'SSH 与 SFTP 共用 TCP 22'},
+          {id:'ftp-control',name:'FTP 控制连接',type:'tcp',port:21,description:'仅控制连接；完整 FTP 需要被动数据端口映射'},
+          {id:'mysql',name:'MySQL',type:'tcp',port:3306,description:'MySQL 数据库'},
+          {id:'postgresql',name:'PostgreSQL',type:'tcp',port:5432,description:'PostgreSQL 数据库'},
+          {id:'redis',name:'Redis',type:'tcp',port:6379,description:'Redis 服务'},
+          {id:'mongodb',name:'MongoDB',type:'tcp',port:27017,description:'MongoDB 数据库'},
+          {id:'rdp',name:'RDP',type:'tcp',port:3389,description:'远程桌面'},
+          {id:'vnc',name:'VNC',type:'tcp',port:5900,description:'VNC 远程桌面'},
+          {id:'smtp',name:'SMTP Submission',type:'tcp',port:587,description:'邮件提交服务'},
+          {id:'imap',name:'IMAPS',type:'tcp',port:993,description:'加密 IMAP'},
+          {id:'mqtt',name:'MQTT',type:'tcp',port:1883,description:'MQTT；TLS 常用 8883'},
+          {id:'minecraft-java',name:'Minecraft Java',type:'tcp',port:25565,description:'Minecraft Java Edition'},
+          {id:'dns-udp',name:'DNS UDP',type:'udp',port:53,description:'DNS UDP；TCP 53 另建 TCP 隧道'},
+          {id:'ntp',name:'NTP',type:'udp',port:123,description:'Network Time Protocol'},
+          {id:'syslog-udp',name:'Syslog UDP',type:'udp',port:514,description:'Syslog UDP'},
+          {id:'wireguard',name:'WireGuard',type:'udp',port:51820,description:'WireGuard 默认 UDP 端口'}
+        ];
       },
 
       async saveProxy(p, mode) {
@@ -720,6 +745,8 @@
   /* ---------- 隧道编辑弹窗 ---------- */
   const proxyForm = document.getElementById('proxyForm');
   const pType = document.getElementById('pType');
+  const pTemplate = document.getElementById('pTemplate');
+  let proxyTemplates = [];
   const portFields = document.getElementById('portFields');
   const domainFields = document.getElementById('domainFields');
 
@@ -736,6 +763,30 @@
     else f.classList.remove('is-invalid');
   }
 
+  async function loadProxyTemplates() {
+    try {
+      proxyTemplates = await DS.templates();
+      pTemplate.innerHTML = '<option value="">自定义 TCP / UDP / HTTP / HTTPS</option>' +
+        proxyTemplates.map(function (x) {
+          return '<option value="' + A.escapeHtml(x.id) + '">' +
+            A.escapeHtml(x.name) + ' · ' + x.type.toUpperCase() + ' ' + x.port + '</option>';
+        }).join('');
+    } catch (err) {
+      if (!handleAuthError(err)) A.toast('协议模板加载失败：' + err.message, 'warning');
+    }
+  }
+  loadProxyTemplates();
+
+  pTemplate.addEventListener('change', function () {
+    const template = proxyTemplates.find(function (x) { return x.id === pTemplate.value; });
+    if (!template) return;
+    pType.value = template.type;
+    pType.dispatchEvent(new Event('change'));
+    document.getElementById('pLocalPort').value = template.port;
+    if (!document.getElementById('pName').value.trim()) document.getElementById('pName').value = template.id;
+    document.getElementById('pTemplateHint').textContent = template.description;
+  });
+
   function openProxyModal(mode, p) {
     document.getElementById('proxyMode').value = mode;
     document.getElementById('proxyModalTitle').textContent = mode === 'add' ? '添加端口映射' : '编辑端口映射';
@@ -749,6 +800,11 @@
     nameEl.style.opacity = mode === 'edit' ? '.7' : '';
     pType.value = p.type || 'tcp';
     pType.dispatchEvent(new Event('change'));
+    pTemplate.value = p.appProtocol || '';
+    const selectedTemplate = proxyTemplates.find(function (x) { return x.id === pTemplate.value; });
+    document.getElementById('pTemplateHint').textContent = selectedTemplate
+      ? selectedTemplate.description
+      : '选择常见服务可自动填充传输类型与内网端口；模板不代表 Tunnel 实现了应用层协议。';
     document.getElementById('pLocalIP').value = p.localIp || '';
     document.getElementById('pLocalPort').value = p.localPort || '';
     document.getElementById('pRemotePort').value = p.remotePort || '';
@@ -800,6 +856,7 @@
     if (bad) return;
 
     const payload = {
+      appProtocol: pTemplate.value,
       name: name,
       type: type,
       localIp: document.getElementById('pLocalIP').value.trim() || '127.0.0.1',
