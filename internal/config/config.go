@@ -150,31 +150,62 @@ func (s *Store[T]) Load() error {
 }
 
 // Get 返回当前配置副本。
+func cloneConfig[T any](cfg T) (T, error) {
+	var cloned T
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		return cloned, err
+	}
+	if err := json.Unmarshal(data, &cloned); err != nil {
+		return cloned, err
+	}
+	return cloned, nil
+}
+
+// Get 返回与 Store 完全隔离的配置快照，包含切片和指针字段。
 func (s *Store[T]) Get() T {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	// 浅拷贝结构体；切片字段由调用方注意只读使用
-	return s.cfg
+	cloned, err := cloneConfig(s.cfg)
+	if err != nil {
+		// 所有配置类型均为 JSON 配置结构；序列化失败代表配置类型定义错误。
+		// 保持原 API 不变并记录错误，避免无声忽略。
+		log.Errorf("复制配置快照失败: %v", err)
+		return s.cfg
+	}
+	return cloned
 }
 
-// Set 更新配置并立即落盘（热更新）。
-//
-// 先改内存再落盘：反过来一旦写文件失败（配置目录不可写），内存里还是旧值，
-// 命令行 -port/-token 之类的覆盖会静默失效，运维以为改了其实没改。
+// Set 先持久化，再提交内存状态；磁盘失败时保留旧配置。
 func (s *Store[T]) Set(cfg T) error {
+	cloned, err := cloneConfig(cfg)
+	if err != nil {
+		return fmt.Errorf("复制待保存配置失败: %w", err)
+	}
 	s.mu.Lock()
-	s.cfg = cfg
-	s.mu.Unlock()
-	return saveToFile(s.path, cfg)
+	defer s.mu.Unlock()
+	if err := saveToFile(s.path, cloned); err != nil {
+		return err
+	}
+	s.cfg = cloned
+	return nil
 }
 
-// Update 在锁内对配置执行修改函数，然后落盘。
+// Update 在同一把锁内完成读取、修改、持久化和内存提交，避免并发更新互相覆盖。
 func (s *Store[T]) Update(fn func(*T)) error {
 	s.mu.Lock()
-	tmp := s.cfg
+	defer s.mu.Unlock()
+
+	tmp, err := cloneConfig(s.cfg)
+	if err != nil {
+		return fmt.Errorf("复制当前配置失败: %w", err)
+	}
 	fn(&tmp)
-	s.mu.Unlock()
-	return s.Set(tmp)
+	if err := saveToFile(s.path, tmp); err != nil {
+		return err
+	}
+	s.cfg = tmp
+	return nil
 }
 
 // saveToFile 原子写入：先写临时文件再 rename，避免中途崩溃损坏配置。
