@@ -86,6 +86,21 @@ jobs:
           go run ./tools/webexport -out /tmp/tunnel-console.html
           node tools/webexport/verify.js /tmp/tunnel-console.html
 
+      - name: Validate Nginx HTTP and HTTPS stream configuration
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nginx-full
+          cat > /tmp/tunnel-nginx.conf <<EOF
+          include /etc/nginx/modules-enabled/*.conf;
+          events {}
+          http {
+            include /etc/nginx/mime.types;
+            include $GITHUB_WORKSPACE/tunnel.3cgroup.cn.conf;
+          }
+          include $GITHUB_WORKSPACE/deploy/nginx-tunnel-stream.conf;
+          EOF
+          nginx -t -c /tmp/tunnel-nginx.conf
+
   cross-build:
     name: Build ${{ matrix.goos }} / ${{ matrix.goarch }}
     runs-on: ubuntu-latest
