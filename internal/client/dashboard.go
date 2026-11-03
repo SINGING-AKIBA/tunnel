@@ -322,7 +322,12 @@ func (d *Dashboard) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "用户名或密码错误"})
 		return
 	}
-	token := util.RandomToken(16)
+	token, err := util.SecureRandomToken(16)
+	if err != nil {
+		log.Errorf("生成面板会话令牌失败: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "生成登录会话失败"})
+		return
+	}
 	d.sessMu.Lock()
 	d.sessions[token] = time.Now().Add(12 * time.Hour)
 	d.sessMu.Unlock()

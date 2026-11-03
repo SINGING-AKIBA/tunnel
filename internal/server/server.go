@@ -282,40 +282,44 @@ func (s *Server) GetWorkConn(ctl *Control, proxyName string, timeout time.Durati
 // ============================================================
 
 // allowRanges 解析 allowPorts 配置，如 "2000-3000,4000,5000-6000"。
+// 空字符串表示不限制；非空配置必须全部合法，否则整体拒绝。
 type portRange struct{ start, end int }
 
-func parseAllowPorts(spec string) []portRange {
-	spec = strings.TrimSpace(spec)
+func parseAllowPorts(spec string) ([]portRange, error) {
 	if spec == "" {
-		return nil
+		return nil, nil
 	}
 	var ranges []portRange
-	for _, part := range strings.Split(spec, ",") {
-		part = strings.TrimSpace(part)
+	for _, raw := range strings.Split(spec, ",") {
+		part := strings.TrimSpace(raw)
 		if part == "" {
-			continue
+			return nil, errors.New("allowPorts 包含空端口片段")
 		}
 		if idx := strings.Index(part, "-"); idx >= 0 {
 			lo, err1 := strconv.Atoi(strings.TrimSpace(part[:idx]))
 			hi, err2 := strconv.Atoi(strings.TrimSpace(part[idx+1:]))
-			if err1 == nil && err2 == nil && lo > 0 && hi >= lo {
-				ranges = append(ranges, portRange{lo, hi})
+			if err1 != nil || err2 != nil || lo < 1 || hi > 65535 || hi < lo {
+				return nil, fmt.Errorf("allowPorts 范围 %q 非法，端口必须在 1-65535 且起始端口不大于结束端口", part)
 			}
+			ranges = append(ranges, portRange{lo, hi})
 			continue
 		}
 		p, err := strconv.Atoi(part)
-		if err == nil && p > 0 {
-			ranges = append(ranges, portRange{p, p})
+		if err != nil || p < 1 || p > 65535 {
+			return nil, fmt.Errorf("allowPorts 端口 %q 非法，端口必须在 1-65535", part)
 		}
+		ranges = append(ranges, portRange{p, p})
 	}
-	return ranges
+	return ranges, nil
 }
 
-// portAllowed 判断端口是否在允许范围内（未配置 allowPorts 则全部允许）。
-func (s *Server) portAllowed(port int) bool {
-	ranges := parseAllowPorts(s.store.Get().AllowPorts)
-	if len(ranges) == 0 {
-		return port > 0 && port <= 65535
+// portInRanges 判断端口是否在解析后的范围内；nil 表示未配置限制。
+func portInRanges(port int, ranges []portRange) bool {
+	if port < 1 || port > 65535 {
+		return false
+	}
+	if ranges == nil {
+		return true
 	}
 	for _, r := range ranges {
 		if port >= r.start && port <= r.end {
@@ -325,14 +329,28 @@ func (s *Server) portAllowed(port int) bool {
 	return false
 }
 
+// portAllowed 判断端口是否在允许范围内。非法配置一律拒绝（fail closed）。
+func (s *Server) portAllowed(port int) bool {
+	ranges, err := parseAllowPorts(s.store.Get().AllowPorts)
+	return err == nil && portInRanges(port, ranges)
+}
+
 // reservePort 为某客户端占用一个远端端口。port==0 时自动分配。
 func (s *Server) reservePort(runID string, port int) (int, error) {
 	s.portMu.Lock()
 	defer s.portMu.Unlock()
 
+	cfg := s.store.Get()
+	ranges, err := parseAllowPorts(cfg.AllowPorts)
+	if err != nil {
+		return 0, fmt.Errorf("服务端 allowPorts 配置非法，拒绝分配端口: %w", err)
+	}
+	if port < 0 || port > 65535 {
+		return 0, fmt.Errorf("端口 %d 非法，必须在 0-65535", port)
+	}
 	if port > 0 {
-		if !s.portAllowed(port) {
-			return 0, fmt.Errorf("端口 %d 不在服务端允许范围 %s 内", port, s.store.Get().AllowPorts)
+		if !portInRanges(port, ranges) {
+			return 0, fmt.Errorf("端口 %d 不在服务端允许范围 %s 内", port, cfg.AllowPorts)
 		}
 		if owner, ok := s.portUsed[port]; ok && owner != runID {
 			return 0, fmt.Errorf("端口 %d 已被其他客户端占用", port)
@@ -342,8 +360,7 @@ func (s *Server) reservePort(runID string, port int) (int, error) {
 	}
 
 	// 自动分配：优先在 allowPorts 范围内找，否则在 10000-60000 找
-	ranges := parseAllowPorts(s.store.Get().AllowPorts)
-	if len(ranges) == 0 {
+	if ranges == nil {
 		ranges = []portRange{{10000, 60000}}
 	}
 	for _, r := range ranges {

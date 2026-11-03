@@ -13,7 +13,6 @@
 package main
 
 import (
-	crand "crypto/rand"
 	"flag"
 	"fmt"
 	"net/http"
@@ -25,6 +24,7 @@ import (
 	"tunnel/internal/client"
 	"tunnel/internal/config"
 	"tunnel/internal/log"
+	"tunnel/internal/util"
 )
 
 // defaultDesktop 是 -desktop 的出厂默认值，由打包工具用
@@ -80,7 +80,11 @@ func main() {
 
 	if *genConfig {
 		def := config.DefaultClientConfig()
-		def.DashboardPwd = randomPwd()
+		def.DashboardPwd, err = util.SecureRandomToken(8)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "生成面板密码失败: %v\n", err)
+			os.Exit(1)
+		}
 		// 绝不覆盖已存在的配置：里面可能已经配好了端口映射
 		if _, err := os.Stat(absPath); err == nil {
 			fmt.Fprintf(os.Stderr, "配置已存在，未覆盖: %s\n"+
@@ -141,6 +145,17 @@ func main() {
 	}
 
 	cfg = store.Get()
+	if cfg.DashboardPwd == "" {
+		cfg.DashboardPwd, err = util.SecureRandomToken(8)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "生成面板密码失败: %v\n", err)
+			os.Exit(1)
+		}
+		if err := store.Set(cfg); err != nil {
+			fmt.Fprintf(os.Stderr, "保存面板密码失败: %v\n", err)
+			os.Exit(1)
+		}
+	}
 	log.SetLevel(log.ParseLevel(cfg.LogLevel))
 
 	if *desktop {
@@ -266,15 +281,3 @@ func orDefault(s, def string) string {
 	return s
 }
 
-// randomPwd 生成一个短随机密码，避免默认口令长期不变。
-func randomPwd() string {
-	const alphabet = "abcdefghjkmnpqrstuvwxyz23456789"
-	b := make([]byte, 8)
-	if _, err := crand.Read(b); err != nil {
-		return "admin123"
-	}
-	for i := range b {
-		b[i] = alphabet[int(b[i])%len(alphabet)]
-	}
-	return string(b)
-}

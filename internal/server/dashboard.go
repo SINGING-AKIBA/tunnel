@@ -139,7 +139,12 @@ func (d *Dashboard) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	d.clearLoginFail(ip)
 
-	token := util.RandomToken(16)
+	token, err := util.SecureRandomToken(16)
+	if err != nil {
+		log.Errorf("生成面板会话令牌失败: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "生成登录会话失败"})
+		return
+	}
 	d.sessMu.Lock()
 	d.sessions[token] = time.Now().Add(12 * time.Hour)
 	d.sessMu.Unlock()
@@ -373,6 +378,10 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if incoming.VhostHTTPSPort < 0 || incoming.VhostHTTPSPort > 65535 {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "vhostHttpsPort 非法"})
+			return
+		}
+		if _, err := parseAllowPorts(incoming.AllowPorts); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "allowPorts 非法: " + err.Error()})
 			return
 		}
 		if err := d.server.store.Set(incoming); err != nil {

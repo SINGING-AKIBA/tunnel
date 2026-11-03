@@ -53,8 +53,16 @@ func main() {
 	// 生成默认配置
 	if *genConfig {
 		def := config.DefaultServerConfig()
-		def.DashboardPwd = util.RandomToken(8)
-		def.Token = util.RandomToken(12)
+		def.DashboardPwd, err = util.SecureRandomToken(8)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "生成面板密码失败: %v\n", err)
+			os.Exit(1)
+		}
+		def.Token, err = util.SecureRandomToken(12)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "生成接入令牌失败: %v\n", err)
+			os.Exit(1)
+		}
 		// 绝不覆盖已存在的配置：token 一旦被换掉，所有已接入的客户端都会连不上
 		if _, err := os.Stat(absPath); err == nil {
 			fmt.Fprintf(os.Stderr, "配置已存在，未覆盖: %s\n"+
@@ -118,11 +126,19 @@ func main() {
 	// 等于把公网服务器变成任何人可用的开放端口转发器。
 	generated := false
 	if cfg.Token == "" {
-		cfg.Token = util.RandomToken(12)
+		cfg.Token, err = util.SecureRandomToken(12)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "生成接入令牌失败: %v\n", err)
+			os.Exit(1)
+		}
 		generated = true
 	}
 	if cfg.DashboardPwd == "" {
-		cfg.DashboardPwd = util.RandomToken(8)
+		cfg.DashboardPwd, err = util.SecureRandomToken(8)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "生成面板密码失败: %v\n", err)
+			os.Exit(1)
+		}
 		generated = true
 	}
 	if cfg.DashboardAddr == "" {
@@ -132,7 +148,8 @@ func main() {
 	}
 	if generated {
 		if err := store.Set(cfg); err != nil {
-			log.Warnf("保存随机口令失败: %v", err)
+			fmt.Fprintf(os.Stderr, "保存安全凭据失败: %v\n", err)
+			os.Exit(1)
 		}
 	}
 
