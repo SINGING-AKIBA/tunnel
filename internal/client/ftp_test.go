@@ -1,6 +1,15 @@
 package client
 
-import "testing"
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+
+	"tunnel/internal/config"
+)
 
 func TestBuildFTPProxies(t *testing.T) {
 	proxies, err := buildFTPProxies("ftp", "127.0.0.1", 21, 50000, 50003, true)
@@ -42,5 +51,61 @@ func TestBuildFTPProxiesRejectsUnsafeRanges(t *testing.T) {
 				t.Fatal("非法 FTP 端口范围必须拒绝")
 			}
 		})
+	}
+}
+
+func TestFTPProxySaveEndpointCreatesAndDeletesGroup(t *testing.T) {
+	store, err := config.NewStore(filepath.Join(t.TempDir(), "client.json"), config.DefaultClientConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cli := New(store)
+	dashboard := NewDashboard(cli)
+
+	body := map[string]any{
+		"name": "ftp", "localIp": "127.0.0.1", "controlPort": 21,
+		"passivePortStart": 50000, "passivePortEnd": 50002, "enabled": true,
+	}
+	payload, _ := json.Marshal(body)
+	req := httptest.NewRequest(http.MethodPost, "/api/proxy/save-ftp?mode=add", bytes.NewReader(payload))
+	rec := httptest.NewRecorder()
+	dashboard.handleFTPProxySave(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("保存 FTP 隧道组失败: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if got := len(store.Get().Proxies); got != 4 {
+		t.Fatalf("期望控制端口 + 3 个被动端口，共 4 条配置；得到 %d", got)
+	}
+
+	delReq := httptest.NewRequest(http.MethodPost, "/api/proxy/delete?name=ftp", nil)
+	delRec := httptest.NewRecorder()
+	dashboard.handleProxyDelete(delRec, delReq)
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("删除 FTP 隧道组失败: status=%d body=%s", delRec.Code, delRec.Body.String())
+	}
+	if got := len(store.Get().Proxies); got != 0 {
+		t.Fatalf("删除 FTP 组后仍有 %d 条子隧道", got)
+	}
+}
+
+func TestFTPProxySaveEndpointRejectsOversizedRange(t *testing.T) {
+	store, err := config.NewStore(filepath.Join(t.TempDir(), "client.json"), config.DefaultClientConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dashboard := NewDashboard(New(store))
+	body := map[string]any{
+		"name": "ftp", "controlPort": 21,
+		"passivePortStart": 50000, "passivePortEnd": 50200, "enabled": true,
+	}
+	payload, _ := json.Marshal(body)
+	req := httptest.NewRequest(http.MethodPost, "/api/proxy/save-ftp?mode=add", bytes.NewReader(payload))
+	rec := httptest.NewRecorder()
+	dashboard.handleFTPProxySave(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("超大 FTP 端口范围应返回 400，得到 %d", rec.Code)
+	}
+	if len(store.Get().Proxies) != 0 {
+		t.Fatal("非法 FTP 配置不能写入 Store")
 	}
 }
