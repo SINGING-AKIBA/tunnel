@@ -4,6 +4,7 @@
 package client
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math/rand"
@@ -57,8 +58,11 @@ type Client struct {
 	// 配置变更通知，触发重新上报隧道
 	reloadCh chan struct{}
 
-	// 工作连接处理
-	workerWg sync.WaitGroup
+	// 工作连接处理。workerMu 串行化 WaitGroup.Add 与 Close/Wait。
+	workerMu  sync.Mutex
+	closing   bool
+	sessionWg sync.WaitGroup
+	workerWg  sync.WaitGroup
 
 	closeCh   chan struct{}
 	closeOnce sync.Once
@@ -202,20 +206,32 @@ func (c *Client) connectAndRun() error {
 	log.Infof("正在连接服务端 %s …", addr)
 
 	dialer := net.Dialer{Timeout: 15 * time.Second}
-	conn, err := dialer.Dial("tcp", addr)
+	dialCtx, cancelDial := context.WithCancel(context.Background())
+	dialDone := make(chan struct{})
+	go func() {
+		select {
+		case <-c.closeCh:
+			cancelDial()
+		case <-dialDone:
+		}
+	}()
+	conn, err := dialer.DialContext(dialCtx, "tcp", addr)
+	close(dialDone)
+	cancelDial()
 	if err != nil {
 		return fmt.Errorf("连接 %s 失败: %w", addr, err)
 	}
+	if !c.beginSession(conn) {
+		_ = conn.Close()
+		return errors.New("client closed")
+	}
+	defer c.endSession()
 
 	if err := c.login(conn); err != nil {
 		_ = conn.Close()
 		return err
 	}
 
-	c.mu.Lock()
-	c.conn = conn
-	c.retry = 0
-	c.mu.Unlock()
 	c.setStatus(StatusOnline, "")
 	log.Infof("已连接服务端，runID=%s", c.runID)
 
@@ -350,7 +366,9 @@ func (c *Client) readLoop(conn net.Conn) error {
 		}
 		switch m.Type {
 		case msg.TypeReqWorkConn:
-			c.workerWg.Add(1)
+			if !c.startWorker() {
+				return errors.New("client closed")
+			}
 			go func(reqID, proxyName string) {
 				defer c.workerWg.Done()
 				c.handleReqWorkConn(reqID, proxyName)
@@ -578,15 +596,56 @@ func (c *Client) Reload() {
 }
 
 // Close 关闭客户端。
+func (c *Client) beginSession(conn net.Conn) bool {
+	c.workerMu.Lock()
+	defer c.workerMu.Unlock()
+	if c.closing {
+		return false
+	}
+	c.sessionWg.Add(1)
+	c.mu.Lock()
+	c.conn = conn
+	c.retry = 0
+	c.mu.Unlock()
+	return true
+}
+
+// endSession 在 readLoop 退出后结束当前会话；Close 会先等待它，再等待工作连接协程。
+func (c *Client) endSession() {
+	c.mu.Lock()
+	c.conn = nil
+	c.mu.Unlock()
+	c.sessionWg.Done()
+}
+
+// startWorker 保证 Close 开始等待后不会再有新的 WaitGroup.Add。
+func (c *Client) startWorker() bool {
+	c.workerMu.Lock()
+	defer c.workerMu.Unlock()
+	if c.closing {
+		return false
+	}
+	c.workerWg.Add(1)
+	return true
+}
+
+// Close 关闭客户端，并按「会话读取协程 -> 工作连接协程」顺序等待退出。
 func (c *Client) Close() {
 	c.closeOnce.Do(func() {
+		c.workerMu.Lock()
+		c.closing = true
 		close(c.closeCh)
 		c.mu.Lock()
 		conn := c.conn
+		c.conn = nil
 		c.mu.Unlock()
+		c.workerMu.Unlock()
+
 		if conn != nil {
 			_ = conn.Close()
 		}
+		// readLoop 退出前可能正在启动工作协程；先等它退出，之后再 Wait workerWg。
+		c.sessionWg.Wait()
 		c.workerWg.Wait()
 		c.setStatus(StatusDisconnected, "")
 		log.Infof("客户端已关闭")
