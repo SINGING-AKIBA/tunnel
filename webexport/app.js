@@ -226,16 +226,19 @@
         await delay(100);
         return [
           {id:'ssh',name:'SSH / SFTP',type:'tcp',port:22,description:'SSH 与 SFTP 共用 TCP 22'},
-          {id:'ftp-control',name:'FTP / FTPS 被动模式',type:'tcp',port:21,description:'控制连接与被动数据端口组；服务端仍需配置 PASV 地址和范围，FTPS 需单独验证'},
+          {id:'ftp-control',name:'FTP / FTPS 被动模式',type:'tcp',port:21,description:'控制连接与被动数据端口组；服务端需配置 PASV 地址和范围'},
           {id:'mysql',name:'MySQL',type:'tcp',port:3306,description:'MySQL 数据库'},
           {id:'postgresql',name:'PostgreSQL',type:'tcp',port:5432,description:'PostgreSQL 数据库'},
           {id:'redis',name:'Redis',type:'tcp',port:6379,description:'Redis 服务'},
           {id:'mongodb',name:'MongoDB',type:'tcp',port:27017,description:'MongoDB 数据库'},
           {id:'rdp',name:'RDP',type:'tcp',port:3389,description:'远程桌面'},
           {id:'vnc',name:'VNC',type:'tcp',port:5900,description:'VNC 远程桌面'},
-          {id:'smtp',name:'SMTP Submission',type:'tcp',port:587,description:'邮件提交服务'},
-          {id:'imap',name:'IMAPS',type:'tcp',port:993,description:'加密 IMAP'},
-          {id:'mqtt',name:'MQTT',type:'tcp',port:1883,description:'MQTT；TLS 常用 8883'},
+          {id:'smtp-relay',name:'SMTP Relay',type:'tcp',port:25,description:'服务器间邮件传输'},
+          {id:'smtp',name:'SMTP Submission',type:'tcp',port:587,description:'客户端邮件提交'},
+          {id:'imap',name:'IMAP',type:'tcp',port:143,description:'IMAP 邮件访问'},
+          {id:'imaps',name:'IMAPS',type:'tcp',port:993,description:'TLS 加密 IMAP'},
+          {id:'mqtt',name:'MQTT',type:'tcp',port:1883,description:'MQTT 消息代理'},
+          {id:'mqtt-tls',name:'MQTT TLS',type:'tcp',port:8883,description:'TLS 加密 MQTT'},
           {id:'minecraft-java',name:'Minecraft Java',type:'tcp',port:25565,description:'Minecraft Java Edition'},
           {id:'dns-udp',name:'DNS UDP',type:'udp',port:53,description:'DNS UDP；TCP 53 另建 TCP 隧道'},
           {id:'ntp',name:'NTP',type:'udp',port:123,description:'Network Time Protocol'},
@@ -819,31 +822,6 @@
     }
     pType.value = template.type;
     pType.dispatchEvent(new Event('change'));
-    document.getElementById('pLocalPort').value = template.port;
-    if (!document.getElementById('pName').value.trim()) document.getElementById('pName').value = template.id;
-    document.getElementById('pTemplateHint').textContent = template.description;
-  });
-
-  async function loadProxyTemplates() {
-    try {
-      proxyTemplates = await DS.templates();
-      pTemplate.innerHTML = '<option value="">自定义 TCP / UDP / HTTP / HTTPS</option>' +
-        proxyTemplates.map(function (x) {
-          return '<option value="' + A.escapeHtml(x.id) + '">' +
-            A.escapeHtml(x.name) + ' · ' + x.type.toUpperCase() + ' ' + x.port + '</option>';
-        }).join('');
-    } catch (err) {
-      if (!handleAuthError(err)) A.toast('协议模板加载失败：' + err.message, 'warning');
-    }
-  }
-  loadProxyTemplates();
-
-  pTemplate.addEventListener('change', function () {
-    const template = proxyTemplates.find(function (x) { return x.id === pTemplate.value; });
-    if (!template) return;
-    pType.value = template.type;
-    pType.dispatchEvent(new Event('change'));
-    ftpFields.classList.toggle('hidden', template.id !== 'ftp-control');
     document.getElementById('pLocalPort').value = template.port;
     if (!document.getElementById('pName').value.trim()) document.getElementById('pName').value = template.id;
     document.getElementById('pTemplateHint').textContent = template.description;
