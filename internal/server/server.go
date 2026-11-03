@@ -60,6 +60,7 @@ type Server struct {
 	vhostHTTPSmap map[string]*Proxy
 
 	closeCh chan struct{}
+	vhostSem chan struct{} // 限制尚未完成 HTTP/TLS 握手的访客连接数
 	closed  bool
 	closeMu sync.Mutex
 }
@@ -76,6 +77,7 @@ func New(store *config.Store[config.ServerConfig]) *Server {
 		vhostHTTPmap:  make(map[string]*Proxy),
 		vhostHTTPSmap: make(map[string]*Proxy),
 		closeCh:       make(chan struct{}),
+		vhostSem:      make(chan struct{}, maxTCPConnsPerProxy),
 	}
 }
 
