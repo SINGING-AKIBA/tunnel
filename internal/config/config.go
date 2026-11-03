@@ -149,32 +149,56 @@ func (s *Store[T]) Load() error {
 	return nil
 }
 
-// Get 返回当前配置副本。
+// cloneConfig 为包含切片/指针的客户端配置创建隔离快照。
+func cloneConfig[T any](cfg T) T {
+	switch value := any(cfg).(type) {
+	case ClientConfig:
+		clone := value
+		clone.Proxies = make([]*msg.ProxyConf, len(value.Proxies))
+		for i, proxy := range value.Proxies {
+			if proxy == nil {
+				continue
+			}
+			item := *proxy
+			clone.Proxies[i] = &item
+		}
+		return any(clone).(T)
+	default:
+		return cfg
+	}
+}
+
+// Get 返回与 Store 内部状态隔离的配置快照。
 func (s *Store[T]) Get() T {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	// 浅拷贝结构体；切片字段由调用方注意只读使用
-	return s.cfg
+	return cloneConfig(s.cfg)
 }
 
-// Set 更新配置并立即落盘（热更新）。
-//
-// 先改内存再落盘：反过来一旦写文件失败（配置目录不可写），内存里还是旧值，
-// 命令行 -port/-token 之类的覆盖会静默失效，运维以为改了其实没改。
+// Set 先原子落盘，再提交内存状态；写入失败时保持旧配置。
 func (s *Store[T]) Set(cfg T) error {
 	s.mu.Lock()
-	s.cfg = cfg
-	s.mu.Unlock()
-	return saveToFile(s.path, cfg)
+	defer s.mu.Unlock()
+	next := cloneConfig(cfg)
+	if err := saveToFile(s.path, next); err != nil {
+		return err
+	}
+	s.cfg = next
+	return nil
 }
 
-// Update 在锁内对配置执行修改函数，然后落盘。
+// Update 在同一把锁内完成读取、修改、持久化和内存提交，避免并发更新互相覆盖。
 func (s *Store[T]) Update(fn func(*T)) error {
 	s.mu.Lock()
-	tmp := s.cfg
-	fn(&tmp)
-	s.mu.Unlock()
-	return s.Set(tmp)
+	defer s.mu.Unlock()
+	next := cloneConfig(s.cfg)
+	fn(&next)
+	next = cloneConfig(next)
+	if err := saveToFile(s.path, next); err != nil {
+		return err
+	}
+	s.cfg = next
+	return nil
 }
 
 // saveToFile 原子写入：先写临时文件再 rename，避免中途崩溃损坏配置。
