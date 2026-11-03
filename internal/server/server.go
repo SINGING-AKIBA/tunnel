@@ -45,9 +45,9 @@ type Server struct {
 
 	ctlHub *ControlHub
 
-	// 待匹配的工作连接：reqID -> 通道
+	// 待匹配的工作连接：reqID -> 可取消的交接槽。
 	pendingMu   sync.Mutex
-	pendingWork map[string]chan net.Conn
+	pendingWork map[string]*pendingWorkConn
 
 	// 远端端口占用登记：port -> 拥有者 runID
 	portMu   sync.Mutex
@@ -65,6 +65,11 @@ type Server struct {
 	closeMu sync.Mutex
 }
 
+type pendingWorkConn struct {
+	conn   chan net.Conn
+	cancel chan struct{}
+}
+
 // New 创建服务端实例。
 func New(store *config.Store[config.ServerConfig]) *Server {
 	cfg := store.Get()
@@ -72,7 +77,7 @@ func New(store *config.Store[config.ServerConfig]) *Server {
 	return &Server{
 		store:         store,
 		ctlHub:        newControlHub(),
-		pendingWork:   make(map[string]chan net.Conn),
+		pendingWork:   make(map[string]*pendingWorkConn),
 		portUsed:      make(map[int]string),
 		vhostHTTPmap:  make(map[string]*Proxy),
 		vhostHTTPSmap: make(map[string]*Proxy),
@@ -227,10 +232,7 @@ func (s *Server) handleWorkConn(conn net.Conn, m *msg.Message) {
 	}
 
 	s.pendingMu.Lock()
-	ch, ok := s.pendingWork[m.RunID] // 复用 RunID 字段承载 reqID
-	if ok {
-		delete(s.pendingWork, m.RunID)
-	}
+	pending, ok := s.pendingWork[m.RunID] // 复用 RunID 字段承载 reqID
 	s.pendingMu.Unlock()
 
 	if !ok {
@@ -239,9 +241,11 @@ func (s *Server) handleWorkConn(conn net.Conn, m *msg.Message) {
 		return
 	}
 
+	// 无缓冲交接 + cancel：请求方即使恰好超时，迟到的工作连接也会被关闭，
+	// 不会进入容量为 1 但再无人接收的 channel。
 	select {
-	case ch <- conn:
-	default:
+	case pending.conn <- conn:
+	case <-pending.cancel:
 		_ = conn.Close()
 	}
 }
@@ -253,15 +257,21 @@ func (s *Server) GetWorkConn(ctl *Control, proxyName string, timeout time.Durati
 		timeout = 15 * time.Second
 	}
 	reqID := util.RandomToken(8)
-	ch := make(chan net.Conn, 1)
+	pending := &pendingWorkConn{
+		conn:   make(chan net.Conn),
+		cancel: make(chan struct{}),
+	}
 
 	s.pendingMu.Lock()
-	s.pendingWork[reqID] = ch
+	s.pendingWork[reqID] = pending
 	s.pendingMu.Unlock()
 
 	defer func() {
 		s.pendingMu.Lock()
-		delete(s.pendingWork, reqID)
+		if s.pendingWork[reqID] == pending {
+			delete(s.pendingWork, reqID)
+		}
+		close(pending.cancel)
 		s.pendingMu.Unlock()
 	}()
 
@@ -270,7 +280,7 @@ func (s *Server) GetWorkConn(ctl *Control, proxyName string, timeout time.Durati
 	}
 
 	select {
-	case conn := <-ch:
+	case conn := <-pending.conn:
 		return conn, nil
 	case <-time.After(timeout):
 		return nil, errors.New("等待客户端工作连接超时")
