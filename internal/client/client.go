@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"tunnel/internal/config"
@@ -487,8 +488,54 @@ func (c *Client) handleUDPWorkConn(workConn net.Conn, target, proxyName string) 
 	defer localConn.Close()
 
 	c.addTraffic(proxyName, 1, 0, 0)
-	in, out := util.CopyBidirectional(localConn, workConn)
-	c.addTraffic(proxyName, 0, uint64(in), uint64(out))
+	var wg sync.WaitGroup
+	var inBytes, outBytes atomic.Uint64
+	wg.Add(2)
+
+	// 工作连接上的 TCP 字节流按帧还原为 UDP 数据报。
+	go func() {
+		defer wg.Done()
+		for {
+			packet, err := msg.ReadDatagram(workConn)
+			if err != nil {
+				return
+			}
+			if _, err := localConn.Write(packet); err != nil {
+				return
+			}
+			inBytes.Add(uint64(len(packet)))
+		}
+	}()
+
+	// 每次 UDP Read 对应一个数据报，再封帧写入工作连接。
+	go func() {
+		defer wg.Done()
+		buf := make([]byte, msg.MaxDatagramPayload)
+		for {
+			n, err := localConn.Read(buf)
+			if err != nil {
+				return
+			}
+			if err := msg.WriteDatagram(workConn, buf[:n]); err != nil {
+				return
+			}
+			outBytes.Add(uint64(n))
+		}
+	}()
+
+	// 任一方向结束即关闭两端，唤醒另一方向的阻塞读。
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(24 * time.Hour):
+	}
+	_ = localConn.Close()
+	_ = workConn.Close()
+	c.addTraffic(proxyName, 0, inBytes.Load(), outBytes.Load())
 }
 
 // addTraffic 累加隧道统计。
