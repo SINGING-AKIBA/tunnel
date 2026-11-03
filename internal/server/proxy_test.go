@@ -6,6 +6,7 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestExtractSNINoPanic 覆盖公网可达的 TLS ClientHello 解析：
@@ -157,5 +158,46 @@ func TestReadHTTPHeaderStopsSlowIncompleteLineAtDeadline(t *testing.T) {
 	}
 	if netErr, ok := err.(net.Error); !ok || !netErr.Timeout() {
 		t.Fatalf("期望读取超时错误，得到 %v", err)
+	}
+}
+
+func TestHandleHTTPEnforcesPerProxyConcurrentLimit(t *testing.T) {
+	for _, isHTTPS := range []bool{false, true} {
+		name := "http"
+		if isHTTPS {
+			name = "https"
+		}
+		t.Run(name, func(t *testing.T) {
+			proxy := &Proxy{
+				name:        name,
+				isHTTPS:     isHTTPS,
+				closeCh:     make(chan struct{}),
+				activeConns: make(map[net.Conn]struct{}),
+			}
+			proxy.liveConns.Store(maxTCPConnsPerProxy)
+			serverConn, peer := net.Pipe()
+			defer peer.Close()
+			done := make(chan struct{})
+			go func() {
+				proxy.HandleHTTP(serverConn, []byte("GET / HTTP/1.1\r\n\r\n"))
+				close(done)
+			}()
+
+			if !isHTTPS {
+				_ = peer.SetReadDeadline(time.Now().Add(time.Second))
+				response, err := bufio.NewReader(peer).ReadString('\n')
+				if err != nil {
+					t.Fatalf("读取 HTTP 并发限制响应失败: %v", err)
+				}
+				if !strings.Contains(response, "503") {
+					t.Fatalf("超过并发上限应返回 503，得到 %q", response)
+				}
+			}
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+				t.Fatal("超过并发上限的 HTTP 连接没有及时关闭")
+			}
+		})
 	}
 }
