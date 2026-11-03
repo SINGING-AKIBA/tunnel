@@ -640,17 +640,17 @@ func TestUDPTunnelPreservesDatagramBoundaries(t *testing.T) {
 		if _, err := conn2.Write(other); err != nil {
 			t.Fatalf("访客 2 发送第 %d 个数据报失败: %v", i, err)
 		}
-		for visitor, socket, expected := range []struct {
+		for visitor, item := range []struct {
 			conn *net.UDPConn
 			want []byte
 		}{{conn, want}, {conn2, other}} {
 			buf := make([]byte, msg.MaxDatagramPayload)
-			n, err := socket.Read(buf)
+			n, err := item.conn.Read(buf)
 			if err != nil {
 				t.Fatalf("访客 %d 读取第 %d 个回显数据报失败: %v", visitor+1, i, err)
 			}
-			if !bytes.Equal(buf[:n], expected) {
-				t.Fatalf("访客 %d 第 %d 个数据报串包: got=%d bytes want=%d bytes", visitor+1, i, n, len(expected))
+			if !bytes.Equal(buf[:n], item.want) {
+				t.Fatalf("访客 %d 第 %d 个数据报串包: got=%d bytes want=%d bytes", visitor+1, i, n, len(item.want))
 			}
 		}
 	}
