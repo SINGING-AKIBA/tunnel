@@ -332,6 +332,7 @@
   const proxyForm = document.getElementById('proxyForm');
   const pType = document.getElementById('pType');
   const pTemplate = document.getElementById('pTemplate');
+  const ftpFields = document.getElementById('ftpFields');
   let proxyTemplates = [];
   const portFields = document.getElementById('portFields');
   const domainFields = document.getElementById('domainFields');
@@ -341,6 +342,7 @@
     const isDomain = pType.value === 'http' || pType.value === 'https';
     portFields.classList.toggle('hidden', isDomain);
     domainFields.classList.toggle('hidden', !isDomain);
+    ftpFields.classList.toggle('hidden', pTemplate.value !== 'ftp-control');
   });
 
   function setProxyFieldError(id, msg) {
@@ -371,6 +373,7 @@
     }
     pType.value = template.type;
     pType.dispatchEvent(new Event('change'));
+    ftpFields.classList.toggle('hidden', template.id !== 'ftp-control');
     document.getElementById('pLocalPort').value = template.port;
     if (!document.getElementById('pName').value.trim()) document.getElementById('pName').value = template.id;
     document.getElementById('pTemplateHint').textContent = template.description;
@@ -394,6 +397,8 @@
     document.getElementById('pLocalIP').value = p.localIp || '';
     document.getElementById('pLocalPort').value = p.localPort || '';
     document.getElementById('pRemotePort').value = p.remotePort || '';
+    document.getElementById('pFtpPassiveStart').value = p.passivePortStart || 50000;
+    document.getElementById('pFtpPassiveEnd').value = p.passivePortEnd || 50100;
     document.getElementById('pCustomDomain').value = p.customDomain || '';
     document.getElementById('pSubDomain').value = p.subDomain || '';
     document.getElementById('pEnabled').checked = p.enabled !== false;
@@ -457,7 +462,22 @@
     const btn = document.getElementById('proxySubmitBtn');
     A.btnLoading(btn, true);
     try {
-      await A.api('/api/proxy/save?mode=' + mode, { method: 'POST', body: payload });
+      if (pTemplate.value === 'ftp-control') {
+        const passiveStart = +document.getElementById('pFtpPassiveStart').value;
+        const passiveEnd = +document.getElementById('pFtpPassiveEnd').value;
+        if (!(passiveStart >= 1024 && passiveEnd <= 65535 && passiveEnd >= passiveStart && passiveEnd - passiveStart < 128)) {
+          msgBox.innerHTML = A.inlineError('FTP 被动端口范围无效', '范围必须在 1024-65535，且最多包含 128 个端口。');
+          msgBox.classList.remove('hidden');
+          A.btnLoading(btn, false);
+          return;
+        }
+        await A.api('/api/proxy/save-ftp?mode=' + mode, {
+          method: 'POST',
+          body: { name, localIp: payload.localIp, controlPort: localPort, passivePortStart: passiveStart, passivePortEnd: passiveEnd, enabled: payload.enabled }
+        });
+      } else {
+        await A.api('/api/proxy/save?mode=' + mode, { method: 'POST', body: payload });
+      }
       A.btnLoading(btn, false);
       A.closeModal('proxyModal');
       A.toast(mode === 'add' ? '映射已添加并应用' : '映射已更新并应用', 'success');
