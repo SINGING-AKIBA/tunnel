@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"sync"
@@ -83,5 +84,22 @@ func TestStoreSetFailureDoesNotCommitMemory(t *testing.T) {
 	}
 	if got := store.Get(); got.BindPort != before.BindPort {
 		t.Fatalf("落盘失败后内存配置不应改变: before=%d got=%d", before.BindPort, got.BindPort)
+	}
+}
+
+func TestDefaultServerConfigBindsVhostToLoopback(t *testing.T) {
+	cfg := DefaultServerConfig()
+	if cfg.VhostBindAddr != "127.0.0.1" {
+		t.Fatalf("默认 vhostBindAddr 应仅监听本机，得到 %q", cfg.VhostBindAddr)
+	}
+}
+
+func TestLegacyServerConfigWithoutVhostBindAddrRemainsCompatible(t *testing.T) {
+	var cfg ServerConfig
+	if err := json.Unmarshal([]byte(`{"bindAddr":"0.0.0.0","bindPort":7000,"vhostHttpPort":8090}`), &cfg); err != nil {
+		t.Fatalf("旧版服务端配置应正常解析: %v", err)
+	}
+	if cfg.VhostBindAddr != "" {
+		t.Fatalf("旧配置未提供的 vhostBindAddr 应保持空值供运行时安全回退，得到 %q", cfg.VhostBindAddr)
 	}
 }
