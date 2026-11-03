@@ -237,9 +237,13 @@ func (s *Server) handleWorkConn(conn net.Conn, m *msg.Message) {
 		return
 	}
 
+	// 等待请求方接收，避免回连先于 GetWorkConn 进入 select 时被误判为无主。
+	// 请求方若已超时/取消，最多等待 1 秒后关闭迟到连接。
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
 	select {
 	case ch <- conn:
-	default:
+	case <-timer.C:
 		_ = conn.Close()
 	}
 }
