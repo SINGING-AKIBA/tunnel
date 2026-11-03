@@ -151,16 +151,43 @@ ssh -L 7500:127.0.0.1:7500 user@your-server
 必须让面板直接对外时，改 `dashboardAddr` 为 `0.0.0.0`，**并且**在面板前面套一层
 带 TLS 和认证的反向代理。面板自身是明文 HTTP，直接暴露等于把管理后台挂在公网上。
 
-### 7. 监听 80/443（可选）
+### 7. Nginx 反向代理与 HTTPS SNI 透传（推荐）
 
-非 root 绑不上 1024 以下的端口。给二进制单独授权，比整个服务以 root 运行安全得多：
+公网 80/443 由 Nginx 监听，Tunnel 只监听内部高位端口，避免端口冲突：
 
-```bash
-sudo setcap cap_net_bind_service=+ep /opt/tunnel/tunnel-server
+- HTTP 域名路由：Tunnel `vhostHttpPort: 8090`，Nginx HTTP `proxy_pass http://127.0.0.1:8090`。
+- HTTPS 域名路由：Tunnel `vhostHttpsPort: 8443`，Nginx 使用 `stream` TCP 透传到 `127.0.0.1:8443`。
+- Tunnel 的 HTTPS 入口自行读取 TLS ClientHello 的 SNI 并路由，TLS 在内网服务终止；Nginx 不解密 TLS、不使用普通 HTTP `proxy_pass` 处理 HTTPS 隧道。
+
+服务端配置示例：
+
+```json
+{
+  "bindAddr": "0.0.0.0",
+  "vhostHttpPort": 8090,
+  "vhostHttpsPort": 8443
+}
 ```
 
-`tunnel-server.service` 里也留了对应的 `AmbientCapabilities` 两行，取消注释即可
-（二选一，不要同时用）。
+仓库中的 `tunnel.3cgroup.cn.conf` 是 HTTP 面板和 HTTP 隧道的 server 配置。
+将 `deploy/nginx-tunnel-stream.conf` 的 `stream {}` 配置放入 Nginx 主配置上下文
+（不能放在 `http {}` 内），并确认 Nginx 已安装 stream 模块。
+
+```nginx
+stream {
+    server {
+        listen 443;
+        proxy_connect_timeout 5s;
+        proxy_timeout 1h;
+        proxy_pass 127.0.0.1:8443;
+    }
+}
+```
+
+防火墙只向公网放行 Nginx 的 80/443 和 Tunnel 客户端接入端口 7000；
+8090/8443 应仅允许本机或可信反向代理访问，不能作为公网绕过 Nginx 的入口。
+由于 Tunnel 当前使用 `BindAddr` 作为 vhost 监听地址，若服务端绑定 `0.0.0.0`，
+必须通过主机防火墙/安全组限制 8090/8443 的外部访问。
 
 ---
 
