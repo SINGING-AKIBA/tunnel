@@ -2,31 +2,34 @@ package msg
 
 // ProxyTemplate 描述常见应用服务的预设端口；底层仍由 Type 指定 TCP/UDP 传输。
 type ProxyTemplate struct {
- ID string `json:"id"`
- Name string `json:"name"`
- Type string `json:"type"`
- Port int `json:"port"`
- Description string `json:"description"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Type        string `json:"type"`
+	Port        int    `json:"port"`
+	Description string `json:"description"`
 }
 
 // ProxyTemplates 返回客户端面板可用的应用协议模板。
 func ProxyTemplates() []ProxyTemplate {
- return []ProxyTemplate{
-  {ID: "ssh", Name: "SSH / SFTP", Type: "tcp", Port: 22, Description: "SSH 远程终端与 SFTP 文件传输，共用 TCP 22"},
-  {ID: "ftp-control", Name: "FTP / FTPS 被动模式", Type: "tcp", Port: 21, Description: "建立控制连接与被动数据端口组；FTP 服务端仍需配置 PASV 地址和端口范围，隐式 FTPS 已做 TLS 透传测试，显式 AUTH TLS 仍需单独验证"},
-  {ID: "mysql", Name: "MySQL", Type: "tcp", Port: 3306, Description: "MySQL 数据库"},
-  {ID: "postgresql", Name: "PostgreSQL", Type: "tcp", Port: 5432, Description: "PostgreSQL 数据库"},
-  {ID: "redis", Name: "Redis", Type: "tcp", Port: 6379, Description: "Redis 服务"},
-  {ID: "mongodb", Name: "MongoDB", Type: "tcp", Port: 27017, Description: "MongoDB 数据库"},
-  {ID: "rdp", Name: "RDP", Type: "tcp", Port: 3389, Description: "Windows 远程桌面 TCP 连接"},
-  {ID: "vnc", Name: "VNC", Type: "tcp", Port: 5900, Description: "VNC 远程桌面"},
-  {ID: "smtp", Name: "SMTP Submission", Type: "tcp", Port: 587, Description: "邮件提交服务"},
-  {ID: "imap", Name: "IMAPS", Type: "tcp", Port: 993, Description: "加密 IMAP 邮件访问"},
-  {ID: "mqtt", Name: "MQTT", Type: "tcp", Port: 1883, Description: "MQTT 消息代理；TLS 常用 8883"},
-  {ID: "minecraft-java", Name: "Minecraft Java", Type: "tcp", Port: 25565, Description: "Minecraft Java Edition"},
-  {ID: "dns-udp", Name: "DNS UDP", Type: "udp", Port: 53, Description: "DNS UDP 查询；TCP 53 需另建 TCP 隧道"},
-  {ID: "ntp", Name: "NTP", Type: "udp", Port: 123, Description: "Network Time Protocol"},
-  {ID: "syslog-udp", Name: "Syslog UDP", Type: "udp", Port: 514, Description: "Syslog UDP；TCP Syslog 需使用 TCP 隧道"},
-  {ID: "wireguard", Name: "WireGuard", Type: "udp", Port: 51820, Description: "WireGuard VPN 默认 UDP 端口"},
- }
+	return []ProxyTemplate{
+		{ID: "ssh", Name: "SSH / SFTP", Type: "tcp", Port: 22, Description: "SSH 远程终端与 SFTP 文件传输，共用 TCP 22"},
+		{ID: "ftp-control", Name: "FTP / FTPS 被动模式", Type: "tcp", Port: 21, Description: "控制连接与被动数据端口组；FTP 服务端仍需配置 PASV 地址和范围，FTPS 需单独验证"},
+		{ID: "mysql", Name: "MySQL", Type: "tcp", Port: 3306, Description: "MySQL 数据库"},
+		{ID: "postgresql", Name: "PostgreSQL", Type: "tcp", Port: 5432, Description: "PostgreSQL 数据库"},
+		{ID: "redis", Name: "Redis", Type: "tcp", Port: 6379, Description: "Redis 服务"},
+		{ID: "mongodb", Name: "MongoDB", Type: "tcp", Port: 27017, Description: "MongoDB 数据库"},
+		{ID: "rdp", Name: "RDP", Type: "tcp", Port: 3389, Description: "Windows 远程桌面 TCP 连接"},
+		{ID: "vnc", Name: "VNC", Type: "tcp", Port: 5900, Description: "VNC 远程桌面"},
+		{ID: "smtp-relay", Name: "SMTP Relay", Type: "tcp", Port: 25, Description: "SMTP 服务器到服务器邮件传输"},
+		{ID: "smtp", Name: "SMTP Submission", Type: "tcp", Port: 587, Description: "客户端邮件提交服务"},
+		{ID: "imap", Name: "IMAP", Type: "tcp", Port: 143, Description: "IMAP 邮件访问；加密连接可使用 STARTTLS"},
+		{ID: "imaps", Name: "IMAPS", Type: "tcp", Port: 993, Description: "TLS 加密 IMAP 邮件访问"},
+		{ID: "mqtt", Name: "MQTT", Type: "tcp", Port: 1883, Description: "MQTT 消息代理"},
+		{ID: "mqtt-tls", Name: "MQTT TLS", Type: "tcp", Port: 8883, Description: "TLS 加密 MQTT 消息代理"},
+		{ID: "minecraft-java", Name: "Minecraft Java", Type: "tcp", Port: 25565, Description: "Minecraft Java Edition"},
+		{ID: "dns-udp", Name: "DNS UDP", Type: "udp", Port: 53, Description: "DNS UDP 查询；TCP 53 需另建 TCP 隧道"},
+		{ID: "ntp", Name: "NTP", Type: "udp", Port: 123, Description: "Network Time Protocol"},
+		{ID: "syslog-udp", Name: "Syslog UDP", Type: "udp", Port: 514, Description: "Syslog UDP；TCP Syslog 需使用 TCP 隧道"},
+		{ID: "wireguard", Name: "WireGuard", Type: "udp", Port: 51820, Description: "WireGuard VPN 默认 UDP 端口"},
+	}
 }
