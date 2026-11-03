@@ -1,10 +1,13 @@
 package server
 
 import (
+	"net"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"tunnel/internal/config"
+	"tunnel/internal/msg"
 )
 
 func TestParseAllowPorts(t *testing.T) {
@@ -92,5 +95,90 @@ func TestReservePortEmptyAllowPortsKeepsUnlimitedSemantics(t *testing.T) {
 	}
 	if port != 12345 {
 		t.Fatalf("期望端口 12345，得到 %d", port)
+	}
+}
+
+func newWorkConnTestServer(t *testing.T) *Server {
+	t.Helper()
+	cfg := config.DefaultServerConfig()
+	store, err := config.NewStore(filepath.Join(t.TempDir(), "server.json"), func() config.ServerConfig { return cfg })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return New(store)
+}
+
+func newWorkConnTestControl(s *Server) (*Control, net.Conn) {
+	serverSide, clientSide := net.Pipe()
+	return &Control{server: s, runID: "test-run", conn: serverSide, closed: make(chan struct{})}, clientSide
+}
+
+func TestGetWorkConnAcceptsWorkConnHandoff(t *testing.T) {
+	s := newWorkConnTestServer(t)
+	ctl, peer := newWorkConnTestControl(s)
+	defer ctl.conn.Close()
+	defer peer.Close()
+
+	result := make(chan net.Conn, 1)
+	errResult := make(chan error, 1)
+	go func() {
+		conn, err := s.GetWorkConnWithCancel(ctl, "test", time.Second, nil)
+		if err != nil {
+			errResult <- err
+			return
+		}
+		result <- conn
+	}()
+
+	request, err := msg.ReadMsg(peer)
+	if err != nil {
+		t.Fatalf("读取工作连接请求失败: %v", err)
+	}
+	workServer, workClient := net.Pipe()
+	defer workClient.Close()
+	go s.handleWorkConn(workServer, &msg.Message{RunID: request.RunID})
+
+	select {
+	case conn := <-result:
+		_ = conn.Close()
+	case err := <-errResult:
+		t.Fatalf("工作连接投递失败: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("等待工作连接投递超时")
+	}
+}
+
+func TestGetWorkConnClosesConnectionArrivingAfterCancellation(t *testing.T) {
+	s := newWorkConnTestServer(t)
+	ctl, peer := newWorkConnTestControl(s)
+	defer ctl.conn.Close()
+	defer peer.Close()
+
+	cancel := make(chan struct{})
+	errResult := make(chan error, 1)
+	go func() {
+		_, err := s.GetWorkConnWithCancel(ctl, "test", time.Hour, cancel)
+		errResult <- err
+	}()
+	request, err := msg.ReadMsg(peer)
+	if err != nil {
+		t.Fatalf("读取工作连接请求失败: %v", err)
+	}
+	close(cancel)
+	select {
+	case err := <-errResult:
+		if err == nil {
+			t.Fatal("取消工作连接请求应返回错误")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("取消工作连接请求未及时返回")
+	}
+
+	workServer, workClient := net.Pipe()
+	defer workClient.Close()
+	s.handleWorkConn(workServer, &msg.Message{RunID: request.RunID})
+	_ = workClient.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := workClient.Read(make([]byte, 1)); err == nil {
+		t.Fatal("请求取消后迟到的工作连接必须关闭")
 	}
 }
