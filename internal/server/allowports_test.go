@@ -111,7 +111,7 @@ func newWorkConnTestServer(t *testing.T) *Server {
 
 func newWorkConnTestControl(s *Server) (*Control, net.Conn) {
 	serverSide, clientSide := net.Pipe()
-	return &Control{server: s, runID: "test-run", conn: serverSide, closed: make(chan struct{})}, clientSide
+	return &Control{server: s, runID: "test-run", conn: serverSide, closed: make(chan struct{}), proxies: make(map[string]*Proxy)}, clientSide
 }
 
 func TestGetWorkConnAcceptsWorkConnHandoff(t *testing.T) {
@@ -240,13 +240,40 @@ func TestUDPProxyCloseCancelsPendingWorkConn(t *testing.T) {
 
 func freeTCPTestPort(t *testing.T) int {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	ports := freeTCPTestRange(t, 1)
+	return ports[0]
+}
+
+func freeTCPTestRange(t *testing.T, count int) []int {
+	t.Helper()
+	for attempt := 0; attempt < 100; attempt++ {
+		first, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := first.Addr().(*net.TCPAddr).Port
+		_ = first.Close()
+		listeners := make([]net.Listener, 0, count)
+		ports := make([]int, 0, count)
+		valid := true
+		for port := start; port < start+count; port++ {
+			ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+			if err != nil {
+				valid = false
+				break
+			}
+			listeners = append(listeners, ln)
+			ports = append(ports, port)
+		}
+		for _, ln := range listeners {
+			_ = ln.Close()
+		}
+		if valid {
+			return ports
+		}
 	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	_ = ln.Close()
-	return port
+	t.Fatal("无法申请连续的 TCP 测试端口")
+	return nil
 }
 
 func newFTPGroupTestControl(t *testing.T, allowPorts string) (*Server, *Control, net.Conn) {
@@ -285,11 +312,8 @@ func ftpGroupTestConfigs(controlPort, start, end int) []*msg.ProxyConf {
 
 func TestFTPGroupRegistrationRollsBackAllPortsOnFailure(t *testing.T) {
 	controlPort := freeTCPTestPort(t)
-	passiveStart := freeTCPTestPort(t)
-	passiveEnd := freeTCPTestPort(t)
-	for controlPort == passiveStart || controlPort == passiveEnd || passiveStart == passiveEnd {
-		passiveEnd = freeTCPTestPort(t)
-	}
+	passivePorts := freeTCPTestRange(t, 2)
+	passiveStart, passiveEnd := passivePorts[0], passivePorts[1]
 	blocker, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", passiveEnd))
 	if err != nil {
 		t.Fatal(err)
