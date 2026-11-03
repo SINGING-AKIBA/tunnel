@@ -226,7 +226,7 @@
         await delay(100);
         return [
           {id:'ssh',name:'SSH / SFTP',type:'tcp',port:22,description:'SSH 与 SFTP 共用 TCP 22'},
-          {id:'ftp-control',name:'FTP 控制连接',type:'tcp',port:21,description:'仅控制连接；完整 FTP 需要被动数据端口映射'},
+          {id:'ftp-control',name:'FTP / FTPS 被动模式',type:'tcp',port:21,description:'控制连接与被动数据端口组；服务端仍需配置 PASV 地址和范围，FTPS 需单独验证'},
           {id:'mysql',name:'MySQL',type:'tcp',port:3306,description:'MySQL 数据库'},
           {id:'postgresql',name:'PostgreSQL',type:'tcp',port:5432,description:'PostgreSQL 数据库'},
           {id:'redis',name:'Redis',type:'tcp',port:6379,description:'Redis 服务'},
