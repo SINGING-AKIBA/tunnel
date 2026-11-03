@@ -41,6 +41,9 @@
     async saveProxy(p, mode) {
       return A.api(this.url('/proxy/save?mode=' + mode), { method: 'POST', body: p });
     },
+    async saveFTP(p, mode) {
+      return A.api(this.url('/proxy/save-ftp?mode=' + mode), { method: 'POST', body: p });
+    },
     async deleteProxy(name) {
       return A.api(this.url('/proxy/delete?name=' + encodeURIComponent(name)), { method: 'POST' });
     },
@@ -269,6 +272,34 @@
         logs.push({ time: Date.now(), level: 'INFO', msg: 'client · 隧道 ' + p.name + ' 配置已保存，正在应用到服务端' });
         if (merged.enabled) {
           logs.push({ time: Date.now() + 1, level: 'INFO', msg: 'client · 隧道 ' + p.name + ' 建立成功' });
+        }
+        return { ok: true };
+      },
+
+      async saveFTP(p, mode) {
+        await delay(420);
+        const existing = proxies.some(function (x) { return x.group === p.name || x.name === p.name; });
+        if (mode === 'add' && existing) {
+          const e = new Error('FTP 隧道组已存在，请换一个名称');
+          e.code = 409;
+          throw e;
+        }
+        proxies = proxies.filter(function (x) { return x.group !== p.name && x.name !== p.name; });
+        const group = p.name;
+        proxies.push({
+          name: group, group: group, appProtocol: 'ftp-control', type: 'tcp',
+          localIp: p.localIp, localPort: p.controlPort, remotePort: p.controlPort,
+          passivePortStart: p.passivePortStart, passivePortEnd: p.passivePortEnd,
+          enabled: p.enabled, online: !!p.enabled, customDomain: '', subDomain: '',
+          remoteAddr: p.enabled ? state.serverAddr.split(':')[0] + ':' + p.controlPort : ''
+        });
+        for (let port = p.passivePortStart; port <= p.passivePortEnd; port++) {
+          proxies.push({
+            name: group + '-pasv-' + port, group: group, appProtocol: 'ftp-passive',
+            type: 'tcp', localIp: p.localIp, localPort: port, remotePort: port,
+            enabled: p.enabled, online: !!p.enabled, customDomain: '', subDomain: '',
+            remoteAddr: p.enabled ? state.serverAddr.split(':')[0] + ':' + port : ''
+          });
         }
         return { ok: true };
       },
@@ -746,6 +777,9 @@
   const proxyForm = document.getElementById('proxyForm');
   const pType = document.getElementById('pType');
   const pTemplate = document.getElementById('pTemplate');
+  const ftpFields = document.getElementById('ftpFields');
+  let proxyTemplates = [];
+  const pTemplate = document.getElementById('pTemplate');
   let proxyTemplates = [];
   const portFields = document.getElementById('portFields');
   const domainFields = document.getElementById('domainFields');
@@ -754,6 +788,7 @@
     const isDomain = pType.value === 'http' || pType.value === 'https';
     portFields.classList.toggle('hidden', isDomain);
     domainFields.classList.toggle('hidden', !isDomain);
+    ftpFields.classList.toggle('hidden', pTemplate.value !== 'ftp-control');
   });
 
   function setProxyFieldError(id, msg) {
@@ -787,6 +822,31 @@
     document.getElementById('pTemplateHint').textContent = template.description;
   });
 
+  async function loadProxyTemplates() {
+    try {
+      proxyTemplates = await DS.templates();
+      pTemplate.innerHTML = '<option value="">自定义 TCP / UDP / HTTP / HTTPS</option>' +
+        proxyTemplates.map(function (x) {
+          return '<option value="' + A.escapeHtml(x.id) + '">' +
+            A.escapeHtml(x.name) + ' · ' + x.type.toUpperCase() + ' ' + x.port + '</option>';
+        }).join('');
+    } catch (err) {
+      if (!handleAuthError(err)) A.toast('协议模板加载失败：' + err.message, 'warning');
+    }
+  }
+  loadProxyTemplates();
+
+  pTemplate.addEventListener('change', function () {
+    const template = proxyTemplates.find(function (x) { return x.id === pTemplate.value; });
+    if (!template) return;
+    pType.value = template.type;
+    pType.dispatchEvent(new Event('change'));
+    ftpFields.classList.toggle('hidden', template.id !== 'ftp-control');
+    document.getElementById('pLocalPort').value = template.port;
+    if (!document.getElementById('pName').value.trim()) document.getElementById('pName').value = template.id;
+    document.getElementById('pTemplateHint').textContent = template.description;
+  });
+
   function openProxyModal(mode, p) {
     document.getElementById('proxyMode').value = mode;
     document.getElementById('proxyModalTitle').textContent = mode === 'add' ? '添加端口映射' : '编辑端口映射';
@@ -801,6 +861,8 @@
     pType.value = p.type || 'tcp';
     pType.dispatchEvent(new Event('change'));
     pTemplate.value = p.appProtocol || '';
+    ftpFields.classList.toggle('hidden', pTemplate.value !== 'ftp-control');
+    pTemplate.value = p.appProtocol || '';
     const selectedTemplate = proxyTemplates.find(function (x) { return x.id === pTemplate.value; });
     document.getElementById('pTemplateHint').textContent = selectedTemplate
       ? selectedTemplate.description
@@ -808,6 +870,8 @@
     document.getElementById('pLocalIP').value = p.localIp || '';
     document.getElementById('pLocalPort').value = p.localPort || '';
     document.getElementById('pRemotePort').value = p.remotePort || '';
+    document.getElementById('pFtpPassiveStart').value = p.passivePortStart || 50000;
+    document.getElementById('pFtpPassiveEnd').value = p.passivePortEnd || 50100;
     document.getElementById('pCustomDomain').value = p.customDomain || '';
     document.getElementById('pSubDomain').value = p.subDomain || '';
     document.getElementById('pEnabled').checked = p.enabled !== false;
@@ -870,7 +934,25 @@
     const btn = document.getElementById('proxySubmitBtn');
     A.btnLoading(btn, true);
     try {
-      await DS.saveProxy(payload, mode);
+      if (pTemplate.value === 'ftp-control') {
+        const passiveStart = +document.getElementById('pFtpPassiveStart').value;
+        const passiveEnd = +document.getElementById('pFtpPassiveEnd').value;
+        if (!(passiveStart >= 1024 && passiveEnd <= 65535 && passiveEnd >= passiveStart && passiveEnd - passiveStart < 128)) {
+          msgBox.innerHTML = A.inlineError('FTP 被动端口范围无效', '范围必须在 1024-65535，且最多包含 128 个端口。');
+          msgBox.classList.remove('hidden');
+          return;
+        }
+        await DS.saveFTP({
+          name: name,
+          localIp: payload.localIp,
+          controlPort: localPort,
+          passivePortStart: passiveStart,
+          passivePortEnd: passiveEnd,
+          enabled: payload.enabled
+        }, mode);
+      } else {
+        await DS.saveProxy(payload, mode);
+      }
       A.closeModal('proxyModal');
       A.toast(mode === 'add' ? '映射已添加并应用' : '映射已更新并应用', 'success');
       loadProxies();
