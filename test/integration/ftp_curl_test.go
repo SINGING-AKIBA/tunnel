@@ -394,7 +394,7 @@ func freeLoopbackPairRange(t *testing.T, count int) int {
 func clientBuildFTPRangeProxiesForTest(name string, controlPort, passiveStart, passiveEnd int) []*msg.ProxyConf {
 	proxies := []*msg.ProxyConf{{
 		Name: name, Group: name, AppProtocol: "ftp-control",
-		Type: "tcp", LocalIP: "127.0.0.2", LocalPort: 21,
+		Type: "tcp", LocalIP: "127.0.0.2", LocalPort: controlPort,
 		RemotePort: controlPort, PassivePortStart: passiveStart,
 		PassivePortEnd: passiveEnd, Enabled: true,
 	}}
@@ -565,14 +565,14 @@ func TestFTPRealClientPASVEPSVFileOperationsAndConcurrentSessions(t *testing.T) 
 	}
 	ftp.filesMu.Unlock()
 
-	first, _ := openRawFTPControl(t, controlPort)
-	second, _ := openRawFTPControl(t, controlPort)
+	first, firstReader := openRawFTPControl(t, controlPort)
+	second, secondReader := openRawFTPControl(t, controlPort)
 	if _, err := first.Write([]byte("EPSV\r\n")); err != nil { t.Fatal(err) }
-	if line, err := bufio.NewReader(first).ReadString('\n'); err != nil || !strings.HasPrefix(line, "229") {
+	if line, err := firstReader.ReadString('\n'); err != nil || !strings.HasPrefix(line, "229") {
 		t.Fatalf("第一个会话应预留 EPSV 端口: %q %v", line, err)
 	}
 	if _, err := second.Write([]byte("EPSV\r\n")); err != nil { t.Fatal(err) }
-	if line, err := bufio.NewReader(second).ReadString('\n'); err != nil || !strings.HasPrefix(line, "229") {
+	if line, err := secondReader.ReadString('\n'); err != nil || !strings.HasPrefix(line, "229") {
 		t.Fatalf("第二个会话应预留另一个 EPSV 端口: %q %v", line, err)
 	}
 	third, thirdReader := openRawFTPControl(t, controlPort)
