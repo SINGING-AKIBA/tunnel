@@ -392,6 +392,7 @@
     pType.value = p.type || 'tcp';
     pType.dispatchEvent(new Event('change'));
     pTemplate.value = p.appProtocol || '';
+    ftpFields.classList.toggle('hidden', pTemplate.value !== 'ftp-control');
     const selectedTemplate = proxyTemplates.find((x) => x.id === pTemplate.value);
     document.getElementById('pTemplateHint').textContent = selectedTemplate ? selectedTemplate.description : '选择常见服务可自动填充传输类型与内网端口；模板不代表 Tunnel 实现了应用层协议。';
     document.getElementById('pLocalIP').value = p.localIp || '';
