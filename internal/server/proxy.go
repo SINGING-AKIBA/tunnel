@@ -168,7 +168,7 @@ func (p *Proxy) handleTCPConn(userConn net.Conn) {
 
 // acceptUDP 处理远端 UDP，按客户端地址维护会话并转发。
 func (p *Proxy) acceptUDP(pc net.PacketConn) {
-	buf := make([]byte, 64*1024)
+	buf := make([]byte, msg.MaxDatagramPayload)
 
 	// 会话回收
 	go func() {
@@ -201,9 +201,6 @@ func (p *Proxy) acceptUDP(pc net.PacketConn) {
 			default:
 			}
 			return
-		}
-		if n == 0 {
-			continue
 		}
 		key := remote.String()
 		p.trafficIn.Add(uint64(n))
@@ -242,14 +239,13 @@ func (p *Proxy) acceptUDP(pc net.PacketConn) {
 				p.udpMu.Unlock()
 				// 工作连接 -> 访客
 				go func(s *udpSession, remote net.Addr) {
-					b := make([]byte, 64*1024)
 					for {
-						m, err := s.workConn.Read(b)
-						if m > 0 {
-							p.trafficOut.Add(uint64(m))
-							_, _ = pc.WriteTo(b[:m], remote)
-						}
+						packet, err := msg.ReadDatagram(s.workConn)
 						if err != nil {
+							return
+						}
+						p.trafficOut.Add(uint64(len(packet)))
+						if _, err := pc.WriteTo(packet, remote); err != nil {
 							return
 						}
 					}
@@ -258,7 +254,14 @@ func (p *Proxy) acceptUDP(pc net.PacketConn) {
 			s = ns
 		}
 
-		_, _ = s.workConn.Write(buf[:n])
+		if err := msg.WriteDatagram(s.workConn, buf[:n]); err != nil {
+			p.udpMu.Lock()
+			if p.udpSessions[key] == s {
+				delete(p.udpSessions, key)
+			}
+			p.udpMu.Unlock()
+			_ = s.workConn.Close()
+		}
 	}
 }
 
