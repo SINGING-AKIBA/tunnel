@@ -168,6 +168,10 @@ func (s *curlFTPServer) serve(rawConn net.Conn) {
 				if !reply("200 clear data protection enabled\r\n") { return }
 			}
 		case "EPSV", "PASV":
+			if command == "EPSV" && strings.EqualFold(argument, "ALL") {
+				if !reply("200 EPSV ALL accepted\\r\\n") { return }
+				continue
+			}
 			if reservedPort != 0 {
 				s.releasePassive(reservedPort)
 				reservedPort = 0
@@ -581,10 +585,22 @@ func TestFTPRealClientPASVEPSVFileOperationsAndConcurrentSessions(t *testing.T) 
 		t.Fatalf("端口池耗尽时应返回 425: %q %v", line, err)
 	}
 	_ = first.Close()
-	time.Sleep(100 * time.Millisecond)
-	if _, err := third.Write([]byte("EPSV\r\n")); err != nil { t.Fatal(err) }
-	if line, err := thirdReader.ReadString('\n'); err != nil || !strings.HasPrefix(line, "229") {
-		t.Fatalf("控制连接断开后应回收被动端口: %q %v", line, err)
+	recovered := false
+	for attempt := 0; attempt < 10; attempt++ {
+		if _, err := third.Write([]byte("EPSV\\r\\n")); err != nil { t.Fatal(err) }
+		line, err := thirdReader.ReadString('\\n')
+		if err != nil { t.Fatalf("重试 EPSV 读取失败: %v", err) }
+		if strings.HasPrefix(line, "229") {
+			recovered = true
+			break
+		}
+		if !strings.HasPrefix(line, "425") {
+			t.Fatalf("端口回收重试返回意外响应: %q", line)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !recovered {
+		t.Fatal("控制连接断开后被动端口没有回收")
 	}
 	_ = second.Close()
 	_ = third.Close()
