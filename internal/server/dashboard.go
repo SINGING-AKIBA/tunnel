@@ -376,6 +376,12 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "vhostHttpPort 非法"})
 			return
 		}
+		if incoming.VhostBindAddr == "" {
+			incoming.VhostBindAddr = cur.VhostBindAddr
+			if incoming.VhostBindAddr == "" {
+				incoming.VhostBindAddr = "127.0.0.1"
+			}
+		}
 		if incoming.VhostHTTPSPort < 0 || incoming.VhostHTTPSPort > 65535 {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "vhostHttpsPort 非法"})
 			return
@@ -395,7 +401,8 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 				incoming.DashboardPort != cur.DashboardPort ||
 				// vhost 监听只在 Server.Run() 里起一次，改端口必须重启
 				incoming.VhostHTTPPort != cur.VhostHTTPPort ||
-				incoming.VhostHTTPSPort != cur.VhostHTTPSPort,
+				incoming.VhostHTTPSPort != cur.VhostHTTPSPort ||
+				incoming.VhostBindAddr != cur.VhostBindAddr,
 		})
 	default:
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
