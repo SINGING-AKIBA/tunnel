@@ -779,8 +779,6 @@
   const pTemplate = document.getElementById('pTemplate');
   const ftpFields = document.getElementById('ftpFields');
   let proxyTemplates = [];
-  const pTemplate = document.getElementById('pTemplate');
-  let proxyTemplates = [];
   const portFields = document.getElementById('portFields');
   const domainFields = document.getElementById('domainFields');
 
