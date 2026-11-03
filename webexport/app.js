@@ -814,7 +814,11 @@
 
   pTemplate.addEventListener('change', function () {
     const template = proxyTemplates.find(function (x) { return x.id === pTemplate.value; });
-    if (!template) return;
+    if (!template) {
+      ftpFields.classList.add('hidden');
+      document.getElementById('pTemplateHint').textContent = '自定义传输类型与端口。';
+      return;
+    }
     pType.value = template.type;
     pType.dispatchEvent(new Event('change'));
     document.getElementById('pLocalPort').value = template.port;
