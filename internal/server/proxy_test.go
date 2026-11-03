@@ -124,3 +124,38 @@ func TestReadHTTPHeaderDoesNotConsumeBody(t *testing.T) {
 		t.Fatal("读取请求头时意外消费了请求体")
 	}
 }
+
+func TestReadHTTPHeaderHandlesCRLFSplitAtBufferBoundary(t *testing.T) {
+	input := "GET / HTTP/1.1\r\nHost: example.test\r\n\r\nBODY"
+	reader := bufio.NewReaderSize(strings.NewReader(input), len("GET / HTTP/1.1"))
+	header, err := readHTTPHeader(reader)
+	if err != nil {
+		t.Fatalf("CRLF 被拆分到独立缓冲片段时仍应正确读取: %v", err)
+	}
+	if got := extractHost(header); got != "example.test" {
+		t.Fatalf("请求头提前结束，Host=%q", got)
+	}
+	body, err := reader.Peek(4)
+	if err != nil || string(body) != "BODY" {
+		t.Fatalf("请求体数据丢失: body=%q err=%v", body, err)
+	}
+}
+
+func TestReadHTTPHeaderStopsSlowIncompleteLineAtDeadline(t *testing.T) {
+	serverConn, clientConn := net.Pipe()
+	defer serverConn.Close()
+	defer clientConn.Close()
+	if err := serverConn.SetReadDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		_, _ = clientConn.Write([]byte("GET / HTTP/1.1\r\nHost:"))
+	}()
+	_, err := readHTTPHeader(bufio.NewReader(serverConn))
+	if err == nil {
+		t.Fatal("未完成的慢速请求头应在读取期限到达后退出")
+	}
+	if netErr, ok := err.(net.Error); !ok || !netErr.Timeout() {
+		t.Fatalf("期望读取超时错误，得到 %v", err)
+	}
+}
