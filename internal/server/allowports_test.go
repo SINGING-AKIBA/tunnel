@@ -311,9 +311,8 @@ func ftpGroupTestConfigs(controlPort, start, end int) []*msg.ProxyConf {
 }
 
 func TestFTPGroupRegistrationRollsBackAllPortsOnFailure(t *testing.T) {
-	controlPort := freeTCPTestPort(t)
-	passivePorts := freeTCPTestRange(t, 2)
-	passiveStart, passiveEnd := passivePorts[0], passivePorts[1]
+	ports := freeTCPTestRange(t, 3)
+	controlPort, passiveStart, passiveEnd := ports[0], ports[1], ports[2]
 	blocker, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", passiveEnd))
 	if err != nil {
 		t.Fatal(err)
@@ -360,12 +359,8 @@ func TestFTPGroupRegistrationRejectsIncompleteRange(t *testing.T) {
 }
 
 func TestFTPGroupRegistrationCreatesAndReleasesAllPorts(t *testing.T) {
-	controlPort := freeTCPTestPort(t)
-	passiveStart := freeTCPTestPort(t)
-	passiveEnd := freeTCPTestPort(t)
-	for controlPort == passiveStart || controlPort == passiveEnd || passiveStart == passiveEnd {
-		passiveEnd = freeTCPTestPort(t)
-	}
+	ports := freeTCPTestRange(t, 3)
+	controlPort, passiveStart, passiveEnd := ports[0], ports[1], ports[2]
 	allowPorts := fmt.Sprintf("%d,%d,%d", controlPort, passiveStart, passiveEnd)
 	s, ctl, peer := newFTPGroupTestControl(t, allowPorts)
 	defer peer.Close()
