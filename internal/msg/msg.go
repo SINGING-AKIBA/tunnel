@@ -123,6 +123,9 @@ type Message struct {
 // ProxyConf 描述一条端口映射（隧道）。
 type ProxyConf struct {
 	AppProtocol string `json:"appProtocol,omitempty"` // 应用协议模板标识；仅用于展示，不参与传输协商
+	Group string `json:"group,omitempty"` // 关联隧道组，例如 FTP 控制连接与被动数据端口
+	PassivePortStart int `json:"passivePortStart,omitempty"`
+	PassivePortEnd int `json:"passivePortEnd,omitempty"`
 	Name       string `json:"name"`
 	Type       string `json:"type"`       // tcp / udp / http / https
 	LocalIP    string `json:"localIp"`    // 内网目标地址，默认 127.0.0.1
