@@ -55,3 +55,18 @@ func TestReadDatagramRejectsTruncatedPayload(t *testing.T) {
 		t.Fatal("截断的数据报必须返回错误")
 	}
 }
+
+func TestReadDatagramRejectsInvalidLength(t *testing.T) {
+	for _, length := range []uint16{MaxDatagramPayload + 1, 65535} {
+		wire := []byte{byte(length >> 8), byte(length)}
+		if _, err := ReadDatagram(bytes.NewReader(wire)); err == nil {
+			t.Fatalf("长度 %d 超过协议上限，必须拒绝", length)
+		}
+	}
+}
+
+func TestReadDatagramRejectsTruncatedHeader(t *testing.T) {
+	if _, err := ReadDatagram(bytes.NewReader([]byte{0})); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("截断的帧头应返回 UnexpectedEOF，得到 %v", err)
+	}
+}
