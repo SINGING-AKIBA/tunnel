@@ -357,8 +357,8 @@ HTTP/HTTPS 类型不走远端端口，而是共用服务端的 80/443，按域�
 ```json
 {
   "subDomainHost": "example.com",
-  "vhostHttpPort": 80,
-  "vhostHttpsPort": 443
+  "vhostHttpPort": 8090,
+  "vhostHttpsPort": 8443
 }
 ```
 
