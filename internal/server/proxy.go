@@ -304,12 +304,26 @@ func (p *Proxy) acceptUDP(pc net.PacketConn) {
 func (p *Proxy) HandleHTTP(userConn net.Conn, firstBytes []byte) {
 	defer userConn.Close()
 	defer guardConn("HTTP 隧道 " + p.name)
+	if !p.trackConn(userConn) {
+		return
+	}
+	defer p.untrackConn(userConn)
+	if p.liveConns.Add(1) > maxTCPConnsPerProxy {
+		p.liveConns.Add(-1)
+		if !p.isHTTPS {
+			_ = writeHTTPError(userConn, http.StatusServiceUnavailable, "隧道连接数已达上限")
+		}
+		return
+	}
+	defer p.liveConns.Add(-1)
 	p.conns.Add(1)
 
-	workConn, err := p.ctl.server.GetWorkConn(p.ctl, p.name, 15*time.Second)
+	workConn, err := p.ctl.server.GetWorkConnWithCancel(p.ctl, p.name, 15*time.Second, p.closeCh)
 	if err != nil {
 		log.Debugf("HTTP 隧道 %s 获取工作连接失败: %v", p.name, err)
-		_ = writeHTTPError(userConn, http.StatusBadGateway, "隧道后端不可用")
+		if !p.isHTTPS {
+			_ = writeHTTPError(userConn, http.StatusBadGateway, "隧道后端不可用")
+		}
 		return
 	}
 	defer workConn.Close()
