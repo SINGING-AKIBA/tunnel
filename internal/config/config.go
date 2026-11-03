@@ -34,6 +34,8 @@ type ServerConfig struct {
 	// 刻意与 BindAddr 解耦：面板是管理入口，跟客户端接入端口一起暴露到
 	// 公网等于把管理后台挂到公网上。
 	DashboardAddr string `json:"dashboardAddr"`
+	// VhostBindAddr 域名路由监听地址，默认只监听本机，交由本机 Nginx 接入。
+	VhostBindAddr string `json:"vhostBindAddr"`
 
 	// VhostHTTPPort HTTP 域名路由监听端口；0 表示不启用。
 	// 默认 0 而非 80：非 root 绑不上，且会与同机 nginx 抢端口，
@@ -53,6 +55,7 @@ func DefaultServerConfig() ServerConfig {
 		BindAddr:          "0.0.0.0",
 		BindPort:          7000,
 		DashboardAddr:     "127.0.0.1",
+		VhostBindAddr:     "127.0.0.1",
 		DashboardPort:     7500,
 		DashboardUser:     "admin",
 		DashboardPwd:      "",
