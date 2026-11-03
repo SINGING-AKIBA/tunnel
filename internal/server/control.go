@@ -227,6 +227,9 @@ func validateFTPGroup(group string, members []*msg.ProxyConf) error {
 	if control == nil {
 		return fmt.Errorf("FTP 隧道组 %s 缺少控制连接", group)
 	}
+	if control.Name != group || control.LocalPort < 1 || control.LocalPort > 65535 {
+		return fmt.Errorf("FTP 控制连接名称或本地端口配置非法")
+	}
 	if strings.ToLower(control.Type) != "tcp" {
 		return fmt.Errorf("FTP 控制连接必须使用 TCP")
 	}
