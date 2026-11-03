@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"net"
 	"path/filepath"
 	"testing"
@@ -234,5 +235,129 @@ func TestUDPProxyCloseCancelsPendingWorkConn(t *testing.T) {
 	s.pendingMu.Unlock()
 	if pending != 0 {
 		t.Fatalf("关闭 UDP 隧道后仍有 %d 个待处理工作连接请求", pending)
+	}
+}
+
+func freeTCPTestPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return port
+}
+
+func newFTPGroupTestControl(t *testing.T, allowPorts string) (*Server, *Control, net.Conn) {
+	t.Helper()
+	cfg := config.DefaultServerConfig()
+	cfg.BindAddr = "127.0.0.1"
+	cfg.AllowPorts = allowPorts
+	store, err := config.NewStore(filepath.Join(t.TempDir(), "server.json"), func() config.ServerConfig {
+		return cfg
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := New(store)
+	ctl, peer := newWorkConnTestControl(s)
+	return s, ctl, peer
+}
+
+func ftpGroupTestConfigs(controlPort, start, end int) []*msg.ProxyConf {
+	members := []*msg.ProxyConf{{
+		Name: "ftp", Group: "ftp", AppProtocol: "ftp-control",
+		Type: "tcp", LocalIP: "127.0.0.2", LocalPort: 21,
+		RemotePort: controlPort, PassivePortStart: start,
+		PassivePortEnd: end, Enabled: true,
+	}}
+	for port := start; port <= end; port++ {
+		members = append(members, &msg.ProxyConf{
+			Name: fmt.Sprintf("ftp-pasv-%d", port), Group: "ftp",
+			AppProtocol: "ftp-passive", Type: "tcp",
+			LocalIP: "127.0.0.2", LocalPort: port, RemotePort: port,
+			Enabled: true,
+		})
+	}
+	return members
+}
+
+func TestFTPGroupRegistrationRollsBackAllPortsOnFailure(t *testing.T) {
+	controlPort := freeTCPTestPort(t)
+	passiveStart := freeTCPTestPort(t)
+	passiveEnd := freeTCPTestPort(t)
+	for controlPort == passiveStart || controlPort == passiveEnd || passiveStart == passiveEnd {
+		passiveEnd = freeTCPTestPort(t)
+	}
+	blocker, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", passiveEnd))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Close()
+
+	allowPorts := fmt.Sprintf("%d,%d,%d", controlPort, passiveStart, passiveEnd)
+	s, ctl, peer := newFTPGroupTestControl(t, allowPorts)
+	defer ctl.Close()
+	defer peer.Close()
+
+	members := ftpGroupTestConfigs(controlPort, passiveStart, passiveEnd)
+	if err := validateFTPGroup("ftp", members); err != nil {
+		t.Fatalf("合法 FTP 端口组被拒绝: %v", err)
+	}
+	if err := ctl.addProxyGroup(members); err == nil {
+		t.Fatal("被占用的被动端口应导致整个 FTP 端口组创建失败")
+	}
+	if got := ctl.ProxyCount(); got != 0 {
+		t.Fatalf("端口组失败后不应留下部分隧道，仍有 %d 条", got)
+	}
+	s.portMu.Lock()
+	remaining := len(s.portUsed)
+	s.portMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("端口组回滚后仍有 %d 个端口被占用", remaining)
+	}
+
+	for _, port := range []int{controlPort, passiveStart} {
+		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err != nil {
+			t.Fatalf("回滚后端口 %d 应重新可用: %v", port, err)
+		}
+		_ = ln.Close()
+	}
+}
+
+func TestFTPGroupRegistrationRejectsIncompleteRange(t *testing.T) {
+	members := ftpGroupTestConfigs(21000, 51000, 51001)
+	members = members[:2]
+	if err := validateFTPGroup("ftp", members); err == nil {
+		t.Fatal("缺少一个被动端口映射时必须拒绝整个 FTP 端口组")
+	}
+}
+
+func TestFTPGroupRegistrationCreatesAndReleasesAllPorts(t *testing.T) {
+	controlPort := freeTCPTestPort(t)
+	passiveStart := freeTCPTestPort(t)
+	passiveEnd := freeTCPTestPort(t)
+	for controlPort == passiveStart || controlPort == passiveEnd || passiveStart == passiveEnd {
+		passiveEnd = freeTCPTestPort(t)
+	}
+	allowPorts := fmt.Sprintf("%d,%d,%d", controlPort, passiveStart, passiveEnd)
+	s, ctl, peer := newFTPGroupTestControl(t, allowPorts)
+	defer peer.Close()
+
+	members := ftpGroupTestConfigs(controlPort, passiveStart, passiveEnd)
+	if err := ctl.addProxyGroup(members); err != nil {
+		t.Fatalf("建立合法 FTP 端口组失败: %v", err)
+	}
+	if got := ctl.ProxyCount(); got != len(members) {
+		t.Fatalf("FTP 端口组隧道数量错误: got=%d want=%d", got, len(members))
+	}
+	ctl.Close()
+	s.portMu.Lock()
+	remaining := len(s.portUsed)
+	s.portMu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("关闭 FTP 端口组后仍有 %d 个远端端口未释放", remaining)
 	}
 }
