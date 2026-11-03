@@ -37,6 +37,9 @@ type Proxy struct {
 	udpMu       sync.Mutex
 	udpSessions map[string]*udpSession
 
+	activeMu    sync.Mutex
+	activeConns map[net.Conn]struct{} // 正在转发的访客与工作连接
+
 	trafficIn  atomic.Uint64
 	trafficOut atomic.Uint64
 	conns      atomic.Uint64
@@ -103,6 +106,28 @@ func (p *Proxy) ConnCount() uint64 { return p.conns.Load() }
 // StartTime 隧道建立时间。
 func (p *Proxy) StartTime() time.Time { return p.startTime }
 
+func (p *Proxy) trackConn(conn net.Conn) bool {
+	p.activeMu.Lock()
+	defer p.activeMu.Unlock()
+	select {
+	case <-p.closeCh:
+		_ = conn.Close()
+		return false
+	default:
+	}
+	if p.activeConns == nil {
+		p.activeConns = make(map[net.Conn]struct{})
+	}
+	p.activeConns[conn] = struct{}{}
+	return true
+}
+
+func (p *Proxy) untrackConn(conn net.Conn) {
+	p.activeMu.Lock()
+	delete(p.activeConns, conn)
+	p.activeMu.Unlock()
+}
+
 // acceptTCP 接受远端 TCP 连接，为每条连接向客户端请求工作连接并对接。
 func (p *Proxy) acceptTCP(ln net.Listener) {
 	for {
@@ -127,6 +152,10 @@ func (p *Proxy) acceptTCP(ln net.Listener) {
 func (p *Proxy) handleTCPConn(userConn net.Conn) {
 	defer userConn.Close()
 	defer guardConn("TCP 隧道 " + p.name)
+	if !p.trackConn(userConn) {
+		return
+	}
+	defer p.untrackConn(userConn)
 
 	// 同时在线连接数上限：一条连接要占用服务端 2 个 fd、客户端 1 个 fd
 	// 和内网目标一个连接，不设上限就是现成的 fd 耗尽手段。
@@ -142,6 +171,10 @@ func (p *Proxy) handleTCPConn(userConn net.Conn) {
 		log.Debugf("隧道 %s 获取工作连接失败: %v", p.name, err)
 		return
 	}
+	if !p.trackConn(workConn) {
+		return
+	}
+	defer p.untrackConn(workConn)
 	defer workConn.Close()
 
 	// 统计包装：userConn->workConn 记为 in，反向记为 out
@@ -277,6 +310,10 @@ func (p *Proxy) acceptUDP(pc net.PacketConn) {
 func (p *Proxy) HandleHTTP(userConn net.Conn, firstBytes []byte) {
 	defer userConn.Close()
 	defer guardConn("HTTP 隧道 " + p.name)
+	if !p.trackConn(userConn) {
+		return
+	}
+	defer p.untrackConn(userConn)
 	p.conns.Add(1)
 	if p.liveConns.Add(1) > maxTCPConnsPerProxy {
 		p.liveConns.Add(-1)
@@ -292,6 +329,10 @@ func (p *Proxy) HandleHTTP(userConn net.Conn, firstBytes []byte) {
 		_ = writeHTTPError(userConn, http.StatusBadGateway, "隧道后端不可用")
 		return
 	}
+	if !p.trackConn(workConn) {
+		return
+	}
+	defer p.untrackConn(workConn)
 	defer workConn.Close()
 
 	// 空闲超时包一层，避免 HTTP/HTTPS 连接长期占用工作连接。
@@ -328,6 +369,12 @@ func (p *Proxy) HandleHTTP(userConn net.Conn, firstBytes []byte) {
 func (p *Proxy) Close() {
 	p.closeOnce.Do(func() {
 		close(p.closeCh)
+		p.activeMu.Lock()
+		for conn := range p.activeConns {
+			_ = conn.Close()
+			delete(p.activeConns, conn)
+		}
+		p.activeMu.Unlock()
 		if p.listener != nil {
 			_ = p.listener.Close()
 		}
