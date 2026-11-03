@@ -519,11 +519,14 @@ func (c *Client) handleUDPWorkConn(workConn net.Conn, target, proxyName string) 
 	go func() {
 		defer wg.Done()
 		defer stop()
-		buf := make([]byte, msg.MaxDatagramPayload)
+		buf := make([]byte, msg.MaxDatagramPayload+20)
 		for {
 			n, err := localConn.Read(buf)
 			if err != nil {
 				return
+			}
+			if n > msg.MaxDatagramPayload {
+				continue
 			}
 			if err := msg.WriteDatagram(workConn, buf[:n]); err != nil {
 				return
