@@ -36,6 +36,9 @@ type Proxy struct {
 	udpMu       sync.Mutex
 	udpSessions map[string]*udpSession
 
+	activeMu   sync.Mutex
+	activeConns map[net.Conn]struct{}
+
 	trafficIn  atomic.Uint64
 	trafficOut atomic.Uint64
 	conns      atomic.Uint64
@@ -102,6 +105,29 @@ func (p *Proxy) ConnCount() uint64 { return p.conns.Load() }
 // StartTime 隧道建立时间。
 func (p *Proxy) StartTime() time.Time { return p.startTime }
 
+// trackConn 将活动连接纳入隧道生命周期；隧道已关闭时拒绝登记并立即关闭连接。
+func (p *Proxy) trackConn(conn net.Conn) bool {
+	p.activeMu.Lock()
+	defer p.activeMu.Unlock()
+	select {
+	case <-p.closeCh:
+		_ = conn.Close()
+		return false
+	default:
+	}
+	if p.activeConns == nil {
+		p.activeConns = make(map[net.Conn]struct{})
+	}
+	p.activeConns[conn] = struct{}{}
+	return true
+}
+
+func (p *Proxy) untrackConn(conn net.Conn) {
+	p.activeMu.Lock()
+	delete(p.activeConns, conn)
+	p.activeMu.Unlock()
+}
+
 // acceptTCP 接受远端 TCP 连接，为每条连接向客户端请求工作连接并对接。
 func (p *Proxy) acceptTCP(ln net.Listener) {
 	for {
@@ -126,6 +152,10 @@ func (p *Proxy) acceptTCP(ln net.Listener) {
 func (p *Proxy) handleTCPConn(userConn net.Conn) {
 	defer userConn.Close()
 	defer guardConn("TCP 隧道 " + p.name)
+	if !p.trackConn(userConn) {
+		return
+	}
+	defer p.untrackConn(userConn)
 
 	// 同时在线连接数上限：一条连接要占用服务端 2 个 fd、客户端 1 个 fd
 	// 和内网目标一个连接，不设上限就是现成的 fd 耗尽手段。
@@ -142,6 +172,10 @@ func (p *Proxy) handleTCPConn(userConn net.Conn) {
 		return
 	}
 	defer workConn.Close()
+	if !p.trackConn(workConn) {
+		return
+	}
+	defer p.untrackConn(workConn)
 
 	// 统计包装：userConn->workConn 记为 in，反向记为 out
 	in := util.CountingWriter{Counter: &p.trafficIn}
@@ -279,6 +313,10 @@ func (p *Proxy) HandleHTTP(userConn net.Conn, firstBytes []byte) {
 		return
 	}
 	defer workConn.Close()
+	if !p.trackConn(workConn) {
+		return
+	}
+	defer p.untrackConn(workConn)
 
 	// 把已读取的首包数据先写给后端
 	if len(firstBytes) > 0 {
@@ -291,16 +329,18 @@ func (p *Proxy) HandleHTTP(userConn net.Conn, firstBytes []byte) {
 	in := util.CountingWriter{Counter: &p.trafficIn}
 	out := util.CountingWriter{Counter: &p.trafficOut}
 
+	userIdle := &idleConn{Conn: userConn, timeout: forwardIdleTimeout}
+	workIdle := &idleConn{Conn: workConn, timeout: forwardIdleTimeout}
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(io.MultiWriter(workConn, in), userConn)
+		_, _ = io.Copy(io.MultiWriter(workIdle, in), userIdle)
 		closeWrite(workConn)
 	}()
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(io.MultiWriter(userConn, out), workConn)
+		_, _ = io.Copy(io.MultiWriter(userIdle, out), workIdle)
 		closeWrite(userConn)
 	}()
 	wg.Wait()
@@ -316,6 +356,14 @@ func (p *Proxy) Close() {
 		if p.udpConn != nil {
 			_ = p.udpConn.Close()
 		}
+		// 关闭所有活动 TCP/HTTP 访客连接与工作连接，唤醒阻塞中的转发协程。
+		p.activeMu.Lock()
+		for conn := range p.activeConns {
+			_ = conn.Close()
+			delete(p.activeConns, conn)
+		}
+		p.activeMu.Unlock()
+
 		// 关掉全部 UDP 会话的工作连接。回收协程随 closeCh 立刻退出，
 		// 不在这里关的话这些 workConn 再没人管，客户端每次重连都泄漏一批。
 		p.udpMu.Lock()
@@ -337,8 +385,11 @@ func (p *Proxy) Close() {
 // HTTP vhost 接入
 // ============================================================
 
+const maxVHostHandshakes = 1024
+
 // acceptVHostHTTP 接受 HTTP 访客连接，peek Host 头后路由到对应隧道。
 func (s *Server) acceptVHostHTTP(ln net.Listener) {
+	sem := make(chan struct{}, maxVHostHandshakes)
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -350,12 +401,21 @@ func (s *Server) acceptVHostHTTP(ln net.Listener) {
 			time.Sleep(time.Second)
 			continue
 		}
-		go s.handleVHostHTTP(conn)
+		select {
+		case sem <- struct{}{}:
+			go func() {
+				defer func() { <-sem }()
+				s.handleVHostHTTP(conn)
+			}()
+		default:
+			_ = conn.Close()
+		}
 	}
 }
 
 // acceptVHostHTTPS 接受 HTTPS 访客连接，peek TLS ClientHello 中的 SNI 后路由到对应隧道。
 func (s *Server) acceptVHostHTTPS(ln net.Listener) {
+	sem := make(chan struct{}, maxVHostHandshakes)
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -366,7 +426,15 @@ func (s *Server) acceptVHostHTTPS(ln net.Listener) {
 			time.Sleep(time.Second)
 			continue
 		}
-		go s.handleVHostHTTPS(conn)
+		select {
+		case sem <- struct{}{}:
+			go func() {
+				defer func() { <-sem }()
+				s.handleVHostHTTPS(conn)
+			}()
+		default:
+			_ = conn.Close()
+		}
 	}
 }
 
@@ -450,20 +518,27 @@ func (b *bufferedConn) CloseWrite() error {
 }
 
 // readHTTPHeader 从 br 读取直到空行（HTTP 头结束），返回读取到的原始字节。
+const maxHTTPHeaderBytes = 64 * 1024
+
 func readHTTPHeader(br *bufio.Reader) ([]byte, error) {
 	var buf []byte
 	for {
-		line, err := br.ReadBytes('\n')
-		buf = append(buf, line...)
-		if err != nil {
-			return buf, err
+		// ReadSlice 使用 bufio.Reader 固定大小的内部缓冲，逐段检查总长度，
+		// 避免 ReadBytes 在遇到换行前无限扩容。
+		fragment, err := br.ReadSlice('\n')
+		if len(buf)+len(fragment) > maxHTTPHeaderBytes {
+			return nil, fmt.Errorf("HTTP 请求头超过 %d 字节", maxHTTPHeaderBytes)
 		}
-		trimmed := strings.TrimRight(string(line), "\r\n")
+		buf = append(buf, fragment...)
+		if err != nil && err != bufio.ErrBufferFull {
+			return nil, err
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		trimmed := strings.TrimRight(string(fragment), "\r\n")
 		if trimmed == "" {
 			return buf, nil
-		}
-		if len(buf) > 64*1024 {
-			return buf, io.ErrUnexpectedEOF
 		}
 	}
 }
