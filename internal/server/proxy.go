@@ -15,6 +15,7 @@ import (
 	"tunnel/internal/log"
 	"tunnel/internal/msg"
 	"tunnel/internal/util"
+	"tunnel/internal/udptunnel"
 )
 
 // Proxy 代表一条已建立的隧道。
@@ -202,9 +203,6 @@ func (p *Proxy) acceptUDP(pc net.PacketConn) {
 			}
 			return
 		}
-		if n == 0 {
-			continue
-		}
 		key := remote.String()
 		p.trafficIn.Add(uint64(n))
 
@@ -242,14 +240,19 @@ func (p *Proxy) acceptUDP(pc net.PacketConn) {
 				p.udpMu.Unlock()
 				// 工作连接 -> 访客
 				go func(s *udpSession, remote net.Addr) {
-					b := make([]byte, 64*1024)
 					for {
-						m, err := s.workConn.Read(b)
-						if m > 0 {
-							p.trafficOut.Add(uint64(m))
-							_, _ = pc.WriteTo(b[:m], remote)
-						}
+						packet, err := udptunnel.ReadPacket(s.workConn)
 						if err != nil {
+							p.udpMu.Lock()
+							if p.udpSessions[key] == s {
+								delete(p.udpSessions, key)
+							}
+							p.udpMu.Unlock()
+							_ = s.workConn.Close()
+							return
+						}
+						p.trafficOut.Add(uint64(len(packet)))
+						if _, err := pc.WriteTo(packet, remote); err != nil {
 							return
 						}
 					}
@@ -258,7 +261,14 @@ func (p *Proxy) acceptUDP(pc net.PacketConn) {
 			s = ns
 		}
 
-		_, _ = s.workConn.Write(buf[:n])
+		if err := udptunnel.WritePacket(s.workConn, buf[:n]); err != nil {
+			p.udpMu.Lock()
+			if p.udpSessions[key] == s {
+				delete(p.udpSessions, key)
+			}
+			p.udpMu.Unlock()
+			_ = s.workConn.Close()
+		}
 	}
 }
 
