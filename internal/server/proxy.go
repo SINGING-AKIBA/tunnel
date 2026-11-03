@@ -136,7 +136,7 @@ func (p *Proxy) handleTCPConn(userConn net.Conn) {
 	}
 	defer p.liveConns.Add(-1)
 
-	workConn, err := p.ctl.server.GetWorkConn(p.ctl, p.name, 15*time.Second)
+	workConn, err := p.ctl.server.GetWorkConnWithCancel(p.ctl, p.name, 15*time.Second, p.closeCh)
 	if err != nil {
 		log.Debugf("隧道 %s 获取工作连接失败: %v", p.name, err)
 		return
