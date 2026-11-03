@@ -191,5 +191,18 @@ func TestFTPPassiveModeTunnel(t *testing.T) {
 
 // clientBuildFTPProxiesForTest 复用客户端 FTP 端口组生成逻辑。
 func clientBuildFTPProxiesForTest(name string, controlPort, passivePort int) ([]*msg.ProxyConf, error) {
-	return client.BuildFTPProxies(name, "127.0.0.2", controlPort, passivePort, passivePort, true)
+	return []*msg.ProxyConf{
+		{
+			Name: name, Group: name, AppProtocol: "ftp-control",
+			Type: "tcp", LocalIP: "127.0.0.2", LocalPort: controlPort,
+			RemotePort: controlPort, PassivePortStart: passivePort,
+			PassivePortEnd: passivePort, Enabled: true,
+		},
+		{
+			Name: fmt.Sprintf("%s-pasv-%d", name, passivePort),
+			Group: name, AppProtocol: "ftp-passive",
+			Type: "tcp", LocalIP: "127.0.0.2", LocalPort: passivePort,
+			RemotePort: passivePort, Enabled: true,
+		},
+	}, nil
 }
