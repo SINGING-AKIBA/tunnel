@@ -199,7 +199,7 @@ func clientBuildFTPProxiesForTest(name string, controlPort, passivePort int) ([]
 			PassivePortEnd: passivePort, Enabled: true,
 		},
 		{
-			Name: fmt.Sprintf("%s-pasv-%d", name, passivePort),
+			Name:  fmt.Sprintf("%s-pasv-%d", name, passivePort),
 			Group: name, AppProtocol: "ftp-passive",
 			Type: "tcp", LocalIP: "127.0.0.2", LocalPort: passivePort,
 			RemotePort: passivePort, Enabled: true,
