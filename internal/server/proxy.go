@@ -278,6 +278,13 @@ func (p *Proxy) HandleHTTP(userConn net.Conn, firstBytes []byte) {
 	defer userConn.Close()
 	defer guardConn("HTTP 隧道 " + p.name)
 	p.conns.Add(1)
+	if p.liveConns.Add(1) > maxTCPConnsPerProxy {
+		p.liveConns.Add(-1)
+		log.Warnf("HTTP 隧道 %s 并发连接数超过上限 %d，拒绝新连接", p.name, maxTCPConnsPerProxy)
+		_ = writeHTTPError(userConn, http.StatusServiceUnavailable, "隧道连接数已达上限")
+		return
+	}
+	defer p.liveConns.Add(-1)
 
 	workConn, err := p.ctl.server.GetWorkConn(p.ctl, p.name, 15*time.Second)
 	if err != nil {
@@ -286,6 +293,10 @@ func (p *Proxy) HandleHTTP(userConn net.Conn, firstBytes []byte) {
 		return
 	}
 	defer workConn.Close()
+
+	// 空闲超时包一层，避免 HTTP/HTTPS 连接长期占用工作连接。
+	userIdle := &idleConn{Conn: userConn, timeout: forwardIdleTimeout}
+	workIdle := &idleConn{Conn: workConn, timeout: forwardIdleTimeout}
 
 	// 把已读取的首包数据先写给后端
 	if len(firstBytes) > 0 {
@@ -302,12 +313,12 @@ func (p *Proxy) HandleHTTP(userConn net.Conn, firstBytes []byte) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(io.MultiWriter(workConn, in), userConn)
+		_, _ = io.Copy(io.MultiWriter(workConn, in), userIdle)
 		closeWrite(workConn)
 	}()
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(io.MultiWriter(userConn, out), workConn)
+		_, _ = io.Copy(io.MultiWriter(userConn, out), workIdle)
 		closeWrite(userConn)
 	}()
 	wg.Wait()
@@ -457,20 +468,30 @@ func (b *bufferedConn) CloseWrite() error {
 }
 
 // readHTTPHeader 从 br 读取直到空行（HTTP 头结束），返回读取到的原始字节。
+const maxHTTPHeaderBytes = 64 * 1024
+
 func readHTTPHeader(br *bufio.Reader) ([]byte, error) {
-	var buf []byte
+	buf := make([]byte, 0, 4096)
 	for {
-		line, err := br.ReadBytes('\n')
-		buf = append(buf, line...)
-		if err != nil {
-			return buf, err
+		var line []byte
+		for {
+			fragment, err := br.ReadSlice('\n')
+			if len(buf)+len(line)+len(fragment) > maxHTTPHeaderBytes {
+				return nil, fmt.Errorf("HTTP 请求头超过 %d 字节", maxHTTPHeaderBytes)
+			}
+			line = append(line, fragment...)
+			if err == bufio.ErrBufferFull {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			break
 		}
+		buf = append(buf, line...)
 		trimmed := strings.TrimRight(string(line), "\r\n")
 		if trimmed == "" {
 			return buf, nil
-		}
-		if len(buf) > 64*1024 {
-			return buf, io.ErrUnexpectedEOF
 		}
 	}
 }
