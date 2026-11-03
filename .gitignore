@@ -1,3 +1,7 @@
-# 桌面打包产物（go run ./tools/pack 生成）
+# 本地运行配置包含凭据，不得提交
+/server.json
+/client.json
+
+# 桌面打包产物与本地构建目录
 dist/
 bin/

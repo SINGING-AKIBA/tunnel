@@ -90,7 +90,7 @@ func DefaultClientConfig() ClientConfig {
 		Token:         "",
 		DashboardPort: 7400,
 		DashboardUser: "admin",
-		DashboardPwd:  "admin",
+		DashboardPwd:  "",
 		LogLevel:      "info",
 		Proxies:       []*msg.ProxyConf{},
 	}

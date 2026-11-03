@@ -14,8 +14,24 @@ import (
 	"time"
 )
 
-// RandomToken 生成 n 字节的十六进制随机字符串（长度为 2n）。
-// 用于客户端注册令牌与管理面板密码。crypto/rand 失败时回落到时间+计数。
+// SecureRandomToken 使用 crypto/rand 生成 n 字节的十六进制随机字符串。
+// 用于接入令牌、面板密码等安全凭据；随机源不可用时必须向调用方返回错误。
+func SecureRandomToken(n int) (string, error) {
+	return secureRandomToken(rand.Reader, n)
+}
+
+func secureRandomToken(source io.Reader, n int) (string, error) {
+	if n <= 0 {
+		n = 16
+	}
+	b := make([]byte, n)
+	if _, err := io.ReadFull(source, b); err != nil {
+		return "", fmt.Errorf("读取安全随机数失败: %w", err)
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// RandomToken 生成非凭据用途的随机标识。安全凭据必须使用 SecureRandomToken。
 func RandomToken(n int) string {
 	if n <= 0 {
 		n = 16
