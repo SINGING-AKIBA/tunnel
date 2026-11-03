@@ -81,6 +81,7 @@ func (d *Dashboard) routes() {
 
 	// 隧道级 CRUD（直接操作配置并热生效）
 	d.mux.HandleFunc("/api/proxy/templates", d.auth(d.handleProxyTemplates))
+	d.mux.HandleFunc("/api/proxy/save-ftp", d.auth(d.handleFTPProxySave))
 	d.mux.HandleFunc("/api/proxy/list", d.auth(d.handleProxyList))
 	d.mux.HandleFunc("/api/proxy/save", d.auth(d.handleProxySave))
 	d.mux.HandleFunc("/api/proxy/delete", d.auth(d.handleProxyDelete))
@@ -90,6 +91,9 @@ func (d *Dashboard) routes() {
 // proxyView 面板展示用：配置 + 运行时状态合并。
 type proxyView struct {
 	AppProtocol  string `json:"appProtocol"`
+	Group string `json:"group"`
+	PassivePortStart int `json:"passivePortStart"`
+	PassivePortEnd int `json:"passivePortEnd"`
 	Name         string `json:"name"`
 	Type         string `json:"type"`
 	LocalIP      string `json:"localIp"`
@@ -122,11 +126,14 @@ func (d *Dashboard) handleProxyList(w http.ResponseWriter, r *http.Request) {
 
 	out := make([]proxyView, 0, len(cfg.Proxies))
 	for _, p := range cfg.Proxies {
-		if p == nil {
+		if p == nil || p.AppProtocol == "ftp-passive" {
 			continue
 		}
 		v := proxyView{
 			AppProtocol:  p.AppProtocol,
+			Group: p.Group,
+			PassivePortStart: p.PassivePortStart,
+			PassivePortEnd: p.PassivePortEnd,
 			Name:         p.Name,
 			Type:         p.Type,
 			LocalIP:      p.LocalIP,
@@ -202,7 +209,78 @@ func (d *Dashboard) handleProxySave(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// handleProxyDelete 删除一条隧道。
+
+type ftpProxyRequest struct {
+	Name string `json:"name"`
+	LocalIP string `json:"localIp"`
+	ControlPort int `json:"controlPort"`
+	PassivePortStart int `json:"passivePortStart"`
+	PassivePortEnd int `json:"passivePortEnd"`
+	Enabled bool `json:"enabled"`
+}
+
+// handleFTPProxySave 创建或更新 FTP/FTPS 控制连接及固定被动端口范围。
+// PASV 公网地址必须在内网 FTP 服务端配置；Tunnel 不解密或改写 FTP/FTPS 控制流。
+func (d *Dashboard) handleFTPProxySave(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	var body ftpProxyRequest
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "FTP 配置解析失败: " + err.Error()})
+		return
+	}
+	proxies, err := buildFTPProxies(body.Name, body.LocalIP, body.ControlPort, body.PassivePortStart, body.PassivePortEnd, body.Enabled)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if err := validateProxies(proxies); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	normalizeProxies(proxies)
+
+	mode := r.URL.Query().Get("mode")
+	if mode == "" {
+		mode = "add"
+	}
+	exists := false
+	for _, current := range d.client.Config().Proxies {
+		if current != nil && (current.Name == body.Name || current.Group == body.Name) {
+			exists = true
+			break
+		}
+	}
+	if mode == "add" && exists {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "FTP 隧道组已存在，请换一个名称"})
+		return
+	}
+	if mode == "edit" && !exists {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "FTP 隧道组不存在"})
+		return
+	}
+
+	if err := d.client.store.Update(func(cfg *config.ClientConfig) {
+		kept := make([]*msg.ProxyConf, 0, len(cfg.Proxies)+len(proxies))
+		for _, current := range cfg.Proxies {
+			if current != nil && (current.Name == body.Name || current.Group == body.Name) {
+				continue
+			}
+			kept = append(kept, current)
+		}
+		cfg.Proxies = append(kept, proxies...)
+	}); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存 FTP 配置失败: " + err.Error()})
+		return
+	}
+	d.client.Reload()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "proxyCount": len(proxies)})
+}
+
+// handleProxyDelete 删除一条隧道或整个关联隧道组。
 func (d *Dashboard) handleProxyDelete(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(r.URL.Query().Get("name"))
 	if name == "" {
@@ -210,11 +288,13 @@ func (d *Dashboard) handleProxyDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	found := false
+	removed := make([]string, 0)
 	err := d.client.store.Update(func(c *config.ClientConfig) {
 		kept := make([]*msg.ProxyConf, 0, len(c.Proxies))
 		for _, e := range c.Proxies {
-			if e != nil && e.Name == name {
+			if e != nil && (e.Name == name || e.Group == name) {
 				found = true
+				removed = append(removed, e.Name)
 				continue
 			}
 			kept = append(kept, e)
@@ -229,8 +309,10 @@ func (d *Dashboard) handleProxyDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "隧道不存在"})
 		return
 	}
-	d.client.removeProxyStatus(name)
-	log.Infof("隧道 %s 已删除，正在同步到服务端", name)
+	for _, removedName := range removed {
+		d.client.removeProxyStatus(removedName)
+	}
+	log.Infof("隧道组 %s 已删除，正在同步到服务端", name)
 	d.client.Reload()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -258,10 +340,9 @@ func (d *Dashboard) handleProxyToggle(w http.ResponseWriter, r *http.Request) {
 	found := false
 	err := d.client.store.Update(func(c *config.ClientConfig) {
 		for _, e := range c.Proxies {
-			if e != nil && e.Name == name {
+			if e != nil && (e.Name == name || e.Group == name) {
 				e.Enabled = body.Enabled
 				found = true
-				break
 			}
 		}
 	})
