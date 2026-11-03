@@ -207,7 +207,7 @@ func (p *Proxy) handleTCPConn(userConn net.Conn) {
 
 // acceptUDP 处理远端 UDP，按客户端地址维护会话并转发。
 func (p *Proxy) acceptUDP(pc net.PacketConn) {
-	buf := make([]byte, msg.MaxDatagramPayload)
+	buf := make([]byte, msg.MaxDatagramPayload+20)
 
 	// 会话回收
 	go func() {
@@ -241,6 +241,10 @@ func (p *Proxy) acceptUDP(pc net.PacketConn) {
 			}
 			return
 		}
+		if n > msg.MaxDatagramPayload {
+			// IPv6 的普通 UDP payload 上限略高于 IPv4；超过统一协议上限时丢弃，不能截断转发。
+			continue
+		}
 		key := remote.String()
 		p.trafficIn.Add(uint64(n))
 
@@ -259,14 +263,25 @@ func (p *Proxy) acceptUDP(pc net.PacketConn) {
 
 			// GetWorkConn 必须在锁外调用：它最长等 15 秒，
 			// 持锁等待会把这条隧道上所有访客（含回收协程）一起冻住。
-			workConn, err := p.ctl.server.GetWorkConn(p.ctl, p.name, 15*time.Second)
+			workConn, err := p.ctl.server.GetWorkConnWithCancel(p.ctl, p.name, 15*time.Second, p.closeCh)
 			if err != nil {
+				select {
+				case <-p.closeCh:
+					return
+				default:
+				}
 				log.Debugf("UDP 隧道 %s 获取工作连接失败: %v", p.name, err)
 				continue
 			}
-			p.conns.Add(1)
 			ns := &udpSession{workConn: workConn, lastUse: time.Now()}
 			p.udpMu.Lock()
+			select {
+			case <-p.closeCh:
+				p.udpMu.Unlock()
+				_ = workConn.Close()
+				return
+			default:
+			}
 			// 并发下可能已被别的报文抢先建好，复用已有的
 			if cur, exists := p.udpSessions[key]; exists {
 				ns = cur
@@ -275,6 +290,7 @@ func (p *Proxy) acceptUDP(pc net.PacketConn) {
 				_ = workConn.Close()
 			} else {
 				p.udpSessions[key] = ns
+				p.conns.Add(1)
 				p.udpMu.Unlock()
 				// 工作连接 -> 访客
 				go func(s *udpSession, remote net.Addr) {
