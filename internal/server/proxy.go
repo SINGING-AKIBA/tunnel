@@ -368,7 +368,15 @@ func (s *Server) acceptVHostHTTP(ln net.Listener) {
 			time.Sleep(time.Second)
 			continue
 		}
-		go s.handleVHostHTTP(conn)
+		select {
+		case s.vhostSem <- struct{}{}:
+			go func() {
+				defer func() { <-s.vhostSem }()
+				s.handleVHostHTTP(conn)
+			}()
+		default:
+			_ = conn.Close()
+		}
 	}
 }
 
@@ -384,7 +392,15 @@ func (s *Server) acceptVHostHTTPS(ln net.Listener) {
 			time.Sleep(time.Second)
 			continue
 		}
-		go s.handleVHostHTTPS(conn)
+		select {
+		case s.vhostSem <- struct{}{}:
+			go func() {
+				defer func() { <-s.vhostSem }()
+				s.handleVHostHTTPS(conn)
+			}()
+		default:
+			_ = conn.Close()
+		}
 	}
 }
 
