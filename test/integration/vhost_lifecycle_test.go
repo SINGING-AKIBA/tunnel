@@ -89,7 +89,7 @@ func TestVHostReloadClosesActiveHTTPAndHTTPSVisitors(t *testing.T) {
 				Proxies: []*msg.ProxyConf{{
 					Name: "vhost-reload", Type: proxyType,
 					CustomDomain: "app.tunnel.test",
-					LocalIP: "127.0.0.1", LocalPort: localPort, Enabled: true,
+					LocalIP:      "127.0.0.1", LocalPort: localPort, Enabled: true,
 				}},
 			})
 			cli := client.New(cliStore)
