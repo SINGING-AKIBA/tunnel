@@ -35,6 +35,11 @@ func guardConn(where string) {
 	}
 }
 
+type portKey struct {
+	network string
+	port    int
+}
+
 // pendingWork 表示一次工作连接请求的接收方生命周期。
 type pendingWork struct {
 	conn chan net.Conn
@@ -55,9 +60,10 @@ type Server struct {
 	pendingMu   sync.Mutex
 	pendingWork map[string]*pendingWork
 
-	// 远端端口占用登记：port -> 拥有者 runID
+	// 远端端口占用登记：传输协议 + 端口 -> 拥有者 runID。
+	// TCP 与 UDP 是不同的端口空间，允许同一数字端口分别承载两种协议。
 	portMu   sync.Mutex
-	portUsed map[int]string
+	portUsed map[portKey]string
 
 	// HTTP 域名路由表：host -> *Proxy
 	vhostMu      sync.RWMutex
@@ -78,7 +84,7 @@ func New(store *config.Store[config.ServerConfig]) *Server {
 		store:         store,
 		ctlHub:        newControlHub(),
 		pendingWork:   make(map[string]*pendingWork),
-		portUsed:      make(map[int]string),
+		portUsed:      make(map[portKey]string),
 		vhostHTTPmap:  make(map[string]*Proxy),
 		vhostHTTPSmap: make(map[string]*Proxy),
 		closeCh:       make(chan struct{}),
@@ -362,7 +368,16 @@ func (s *Server) portAllowed(port int) bool {
 }
 
 // reservePort 为某客户端占用一个远端端口。port==0 时自动分配。
-func (s *Server) reservePort(runID string, port int) (int, error) {
+// network 默认为 tcp；udp 与 tcp 使用独立的端口占用空间。
+func (s *Server) reservePort(runID string, port int, network ...string) (int, error) {
+	protocol := "tcp"
+	if len(network) > 0 {
+		protocol = strings.ToLower(strings.TrimSpace(network[0]))
+	}
+	if protocol != "tcp" && protocol != "udp" {
+		return 0, fmt.Errorf("不支持的端口传输协议 %q", protocol)
+	}
+
 	s.portMu.Lock()
 	defer s.portMu.Unlock()
 
@@ -378,51 +393,77 @@ func (s *Server) reservePort(runID string, port int) (int, error) {
 		if !portInRanges(port, ranges) {
 			return 0, fmt.Errorf("端口 %d 不在服务端允许范围 %s 内", port, cfg.AllowPorts)
 		}
-		if owner, ok := s.portUsed[port]; ok && owner != runID {
-			return 0, fmt.Errorf("端口 %d 已被其他客户端占用", port)
+		key := portKey{network: protocol, port: port}
+		if _, ok := s.portUsed[key]; ok {
+			return 0, fmt.Errorf("%s 端口 %d 已被占用", strings.ToUpper(protocol), port)
 		}
-		s.portUsed[port] = runID
+		s.portUsed[key] = runID
 		return port, nil
 	}
 
-	// 自动分配：优先在 allowPorts 范围内找，否则在 10000-60000 找
+	// 自动分配：优先在 allowPorts 范围内找，否则在 10000-60000 找。
 	if ranges == nil {
 		ranges = []portRange{{10000, 60000}}
 	}
 	for _, r := range ranges {
 		for p := r.start; p <= r.end; p++ {
-			if _, used := s.portUsed[p]; used {
+			key := portKey{network: protocol, port: p}
+			if _, used := s.portUsed[key]; used {
 				continue
 			}
-			if !util.IsPortAvailable(p) {
+			if !s.portAvailable(cfg.BindAddr, protocol, p) {
 				continue
 			}
-			s.portUsed[p] = runID
+			s.portUsed[key] = runID
 			return p, nil
 		}
 	}
 	return 0, errors.New("无可用远端端口，请检查 allowPorts 配置")
 }
 
-// releasePort 释放某客户端占用的指定端口。
-func (s *Server) releasePort(runID string, port int) {
-	s.portMu.Lock()
-	defer s.portMu.Unlock()
+// portAvailable 按服务端实际绑定地址与传输协议检查端口是否可用。
+func (s *Server) portAvailable(bindAddr, network string, port int) bool {
+	addr := net.JoinHostPort(bindAddr, strconv.Itoa(port))
+	if network == "udp" {
+		pc, err := net.ListenPacket("udp", addr)
+		if err != nil {
+			return false
+		}
+		_ = pc.Close()
+		return true
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return false
+	}
+	_ = ln.Close()
+	return true
+}
+
+// releasePort 释放某客户端占用的指定端口。network 默认为 tcp。
+func (s *Server) releasePort(runID string, port int, network ...string) {
 	if port <= 0 {
 		return
 	}
-	if owner, ok := s.portUsed[port]; ok && owner == runID {
-		delete(s.portUsed, port)
+	protocol := "tcp"
+	if len(network) > 0 {
+		protocol = strings.ToLower(strings.TrimSpace(network[0]))
+	}
+	key := portKey{network: protocol, port: port}
+	s.portMu.Lock()
+	defer s.portMu.Unlock()
+	if owner, ok := s.portUsed[key]; ok && owner == runID {
+		delete(s.portUsed, key)
 	}
 }
 
-// releaseClientPorts 释放某客户端占用的所有端口。
+// releaseClientPorts 释放某客户端占用的所有 TCP/UDP 端口。
 func (s *Server) releaseClientPorts(runID string) {
 	s.portMu.Lock()
 	defer s.portMu.Unlock()
-	for p, owner := range s.portUsed {
+	for key, owner := range s.portUsed {
 		if owner == runID {
-			delete(s.portUsed, p)
+			delete(s.portUsed, key)
 		}
 	}
 }
