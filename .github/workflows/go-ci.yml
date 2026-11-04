@@ -99,7 +99,7 @@ jobs:
           }
           include $GITHUB_WORKSPACE/deploy/nginx-tunnel-stream.conf;
           EOF
-          nginx -t -c /tmp/tunnel-nginx.conf
+          sudo nginx -t -c /tmp/tunnel-nginx.conf
 
   cross-build:
     name: Build ${{ matrix.goos }} / ${{ matrix.goarch }}
