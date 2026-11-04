@@ -108,12 +108,14 @@ func TestWireGuardHandshakeThroughUDPTunnel(t *testing.T) {
 	for remotePort == localPort {
 		remotePort = freeUDPRemotePort(t)
 	}
-	if _, err := runWireGuardCommand("wg", "set", serverInterface,
+	if output, err := runWireGuardCommand("wg", "set", serverInterface,
 		"private-key", serverKeyPath,
 		"listen-port", strconv.Itoa(localPort),
 		"peer", clientPublic,
 		"allowed-ips", "10.250.0.2/32"); err != nil {
-		t.Fatalf("configure WireGuard server failed: %v", err)
+		linkInfo, _ := runWireGuardCommand("ip", "-details", "link", "show", "dev", serverInterface)
+		interfaceInfo, _ := runWireGuardCommand("wg", "show", "interfaces")
+		t.Fatalf("配置 WireGuard 服务端失败: %v; 输出=%q; 链路=%q; WireGuard 接口=%q", err, output, linkInfo, interfaceInfo)
 	}
 	requireWireGuardCommand(t, "ip", "link", "set", "up", "dev", serverInterface)
 
