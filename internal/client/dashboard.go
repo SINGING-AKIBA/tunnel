@@ -592,8 +592,6 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "配置解析失败: " + err.Error()})
 			return
 		}
-		cur := d.client.Config()
-
 		if incoming.ServerPort <= 0 || incoming.ServerPort > 65535 {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "服务端端口非法"})
 			return
@@ -603,36 +601,29 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// 占位符表示未修改，保留原值
-		if incoming.Token == "********" || incoming.Token == "" {
-			incoming.Token = cur.Token
-		}
-		if incoming.DashboardPwd == "********" || incoming.DashboardPwd == "" {
-			incoming.DashboardPwd = cur.DashboardPwd
-		}
-
-		needRestart := incoming.DashboardPort != cur.DashboardPort
-		newCfg := &config.ClientConfig{
-			ServerAddr:    strings.TrimSpace(incoming.ServerAddr),
-			ServerPort:    incoming.ServerPort,
-			Token:         incoming.Token,
-			DashboardPort: incoming.DashboardPort,
-			DashboardUser: strings.TrimSpace(incoming.DashboardUser),
-			DashboardPwd:  incoming.DashboardPwd,
-			LogLevel:      incoming.LogLevel,
-			// 隧道列表只由 /api/proxy/* 接口维护，此处一律保留既有配置，
-			// 避免整份配置保存时把映射清空。
-			Proxies: cur.Proxies,
-		}
-		if newCfg.ServerAddr == "" {
-			newCfg.ServerAddr = cur.ServerAddr
-		}
-
-		if err := d.client.store.Set(*newCfg); err != nil {
+		// 只更新面板管理的连接设置，不把快照中的 Proxies 整体 Set 回去。
+		// 这样并发保存隧道时，配置更新不会覆盖刚写入的隧道列表。
+		needRestart := false
+		if err := d.client.store.Update(func(cfg *config.ClientConfig) {
+			needRestart = incoming.DashboardPort != cfg.DashboardPort
+			if serverAddr := strings.TrimSpace(incoming.ServerAddr); serverAddr != "" {
+				cfg.ServerAddr = serverAddr
+			}
+			cfg.ServerPort = incoming.ServerPort
+			if incoming.Token != "********" && incoming.Token != "" {
+				cfg.Token = incoming.Token
+			}
+			cfg.DashboardPort = incoming.DashboardPort
+			cfg.DashboardUser = strings.TrimSpace(incoming.DashboardUser)
+			if incoming.DashboardPwd != "********" && incoming.DashboardPwd != "" {
+				cfg.DashboardPwd = incoming.DashboardPwd
+			}
+			cfg.LogLevel = incoming.LogLevel
+		}); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存失败: " + err.Error()})
 			return
 		}
-		log.SetLevel(log.ParseLevel(newCfg.LogLevel))
+		log.SetLevel(log.ParseLevel(d.client.Config().LogLevel))
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "needRestart": needRestart})
 
 	default:
