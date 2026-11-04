@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"tunnel/internal/config"
 	"tunnel/internal/msg"
 )
 
@@ -59,5 +60,51 @@ func TestProxyTemplatesEndpointReturnsCatalog(t *testing.T) {
 		if !ok || got.Type != want.transport || got.Port != want.port {
 			t.Errorf("模板 %s 不存在或默认值错误: got=%+v", id, got)
 		}
+	}
+}
+
+func TestUpdateClientSettingsPreservesLatestProxySnapshot(t *testing.T) {
+	cli := newClientForLifecycleTest(t)
+	if err := cli.store.Set(config.ClientConfig{
+		ServerAddr: "old.example.test", ServerPort: 7000,
+		Token: "existing-token", DashboardPort: 7400,
+		DashboardUser: "admin", DashboardPwd: "existing-password",
+		LogLevel: "info",
+		Proxies: []*msg.ProxyConf{{Name: "existing", Type: "tcp", LocalPort: 22}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 模拟另一个请求先保存了隧道列表；设置接口不能再用旧配置快照覆盖它。
+	if err := cli.store.Update(func(cfg *config.ClientConfig) {
+		cfg.Proxies = append(cfg.Proxies, &msg.ProxyConf{
+			Name: "concurrent", Type: "udp", LocalPort: 53,
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	needRestart, err := updateClientSettings(cli.store, clientSettingsInput{
+		ServerAddr: "new.example.test", ServerPort: 7001,
+		Token: "********", DashboardPort: 7401,
+		DashboardUser: "operator", DashboardPwd: "********",
+		LogLevel: "debug",
+	})
+	if err != nil {
+		t.Fatalf("更新客户端设置失败: %v", err)
+	}
+	if !needRestart {
+		t.Fatal("修改面板监听端口应提示需要重启")
+	}
+
+	got := cli.store.Get()
+	if got.ServerAddr != "new.example.test" || got.ServerPort != 7001 || got.DashboardPort != 7401 {
+		t.Fatalf("客户端连接设置未更新: %+v", got)
+	}
+	if got.Token != "existing-token" || got.DashboardPwd != "existing-password" {
+		t.Fatal("未修改的凭据占位符应保留原值")
+	}
+	if len(got.Proxies) != 2 || got.Proxies[0].Name != "existing" || got.Proxies[1].Name != "concurrent" {
+		t.Fatalf("设置更新覆盖了最新隧道列表: %+v", got.Proxies)
 	}
 }
