@@ -310,7 +310,41 @@ UDP 隧道使用 TCP 工作连接上的长度前缀封帧，最大单个 UDP pay
 实际可用负载还受网络 MTU、路径分片策略和内网服务限制影响，生产环境建议避免依赖大报文分片。
 UDP 会话按访客源地址隔离，单隧道最多 4096 个活动会话，空闲 3 分钟回收。
 
+### 常见应用协议模板
+
+客户端面板中的模板只负责预填应用名称、底层传输类型和默认本地端口；Tunnel 仍只实现通用 TCP/UDP 转发，不会解析或实现这些应用协议。模板端口可按实际部署修改。
+
+| 模板 | 底层传输 | 默认端口 | 说明 |
+| --- | --- | ---: | --- |
+| SSH / SFTP | TCP | 22 | SSH 与 SFTP 共用 TCP |
+| FTP / FTPS 被动模式 | TCP 端口组 | 21 + 被动范围 | 21 只是控制连接；必须配置被动端口组，详见下节 |
+| MySQL | TCP | 3306 | 数据库协议由内网 MySQL 服务处理 |
+| PostgreSQL | TCP | 5432 | 数据库协议由内网 PostgreSQL 服务处理 |
+| Redis | TCP | 6379 | Redis 服务 |
+| MongoDB | TCP | 27017 | MongoDB 服务 |
+| RDP | TCP | 3389 | Windows 远程桌面 |
+| VNC | TCP | 5900 | VNC 远程桌面 |
+| SMTP Relay | TCP | 25 | 服务器间邮件传输 |
+| SMTP Submission | TCP | 587 | 客户端邮件提交 |
+| IMAP / IMAPS | TCP | 143 / 993 | 普通与 TLS 加密 IMAP |
+| MQTT / MQTT TLS | TCP | 1883 / 8883 | 普通与 TLS 加密 MQTT |
+| Minecraft Java | TCP | 25565 | Java Edition |
+| DNS UDP | UDP | 53 | DNS TCP 53 需另建 TCP 隧道 |
+| NTP | UDP | 123 | Network Time Protocol |
+| Syslog UDP | UDP | 514 | TCP Syslog 需另建 TCP 隧道 |
+| WireGuard | UDP | 51820 | 仅转发 WireGuard UDP 数据，不实现 VPN 协议栈 |
+
 ### FTP / FTPS 被动模式
+
+**FTP/FTPS 支持矩阵：**
+
+| 模式 | 支持状态 | 已验证路径 |
+| --- | --- | --- |
+| FTP 主动模式（PORT/EPRT） | 不支持 | 需要服务端反向连接访客，不属于本适配模型 |
+| FTP 被动 PASV | 支持 | curl 真实客户端登录、列目录、上传、下载、重命名、删除 |
+| FTP 被动 EPSV | 支持 | curl 真实客户端列目录与数据连接 |
+| 显式 FTPS（AUTH TLS） | 支持被动模式 | curl `--ssl-reqd`，TLS 控制/数据连接、登录、列目录、上传、下载；默认 EPSV 路径 |
+| 隐式 FTPS | 支持被动 PASV | TLS 控制/数据连接、登录、列目录 |
 
 客户端面板选择 **FTP 控制连接** 模板，填写控制端口（通常 21）和被动端口范围（例如 50000-50100）。
 保存后 Tunnel 会创建一条控制 TCP 隧道和每个被动端口对应的一条 TCP 隧道；整个端口组可一起启用、停用和删除。
