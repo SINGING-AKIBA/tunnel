@@ -439,7 +439,11 @@ func (p *Proxy) Close() {
 			p.ctl.server.unregisterVHost(p.vhostDomain, p.isHTTPS)
 		}
 		if p.remotePort > 0 {
-			p.ctl.server.releasePort(p.ctl.runID, p.remotePort)
+			network := "tcp"
+			if p.conf != nil && strings.EqualFold(p.conf.Type, "udp") {
+				network = "udp"
+			}
+			p.ctl.server.releasePort(p.ctl.runID, p.remotePort, network)
 		}
 	})
 }
