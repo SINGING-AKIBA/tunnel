@@ -286,3 +286,135 @@ func TestStandardUDPServicesThroughTunnel(t *testing.T) {
 		}
 	})
 }
+
+func freeTCPPortIPv6(t *testing.T) int {
+	t.Helper()
+	listener, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("当前环境不支持 IPv6 loopback: %v", err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	_ = listener.Close()
+	return port
+}
+
+func freeUDPRemotePortIPv6(t *testing.T) int {
+	t.Helper()
+	for attempt := 0; attempt < 50; attempt++ {
+		tcp4, err := net.Listen("tcp4", "0.0.0.0:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := tcp4.Addr().(*net.TCPAddr).Port
+		tcp6, err := net.Listen("tcp6", net.JoinHostPort("::1", strconv.Itoa(port)))
+		if err != nil {
+			_ = tcp4.Close()
+			continue
+		}
+		udp6, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.ParseIP("::1"), Port: port})
+		_ = tcp4.Close()
+		_ = tcp6.Close()
+		if err != nil {
+			continue
+		}
+		_ = udp6.Close()
+		return port
+	}
+	t.Fatal("无法申请 IPv6 UDP 隧道远端端口")
+	return 0
+}
+
+func waitListenIPv6(t *testing.T, port int) {
+	t.Helper()
+	deadline := time.Now().Add(8 * time.Second)
+	address := net.JoinHostPort("::1", strconv.Itoa(port))
+	for time.Now().Before(deadline) {
+		conn, err := net.DialTimeout("tcp6", address, 500*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			return
+		}
+		time.Sleep(80 * time.Millisecond)
+	}
+	t.Fatalf("等待 IPv6 服务端监听 %s 超时", address)
+}
+
+func TestIPv6UDPTunnelEndToEnd(t *testing.T) {
+	probe, err := net.ListenPacket("udp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("当前环境不支持 IPv6 UDP loopback: %v", err)
+	}
+	_ = probe.Close()
+
+	inner, err := net.ListenPacket("udp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("当前环境不支持 IPv6 UDP 服务: %v", err)
+	}
+	defer inner.Close()
+	localPort := inner.LocalAddr().(*net.UDPAddr).Port
+	go func() {
+		buf := make([]byte, msg.MaxDatagramPayload)
+		for {
+			n, remote, err := inner.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			_, _ = inner.WriteTo(buf[:n], remote)
+		}
+	}()
+
+	remotePort := freeUDPRemotePortIPv6(t)
+	bindPort := freeTCPPortIPv6(t)
+	token := "ipv6-udp-integration-token"
+	srvStore := newSrvStore(t, config.ServerConfig{
+		BindAddr: "::1", BindPort: bindPort,
+		DashboardAddr: "127.0.0.1", DashboardPort: freePort(t),
+		DashboardUser: "admin", DashboardPwd: "admin",
+		Token: token, LogLevel: "error",
+		AllowPorts: strconv.Itoa(remotePort),
+	})
+	srv := server.New(srvStore)
+	go func() { _ = srv.Run() }()
+	t.Cleanup(srv.Close)
+	waitListenIPv6(t, bindPort)
+
+	cliStore := newCliStore(t, config.ClientConfig{
+		ServerAddr: "::1", ServerPort: bindPort, Token: token,
+		DashboardPort: freePort(t), DashboardUser: "admin",
+		DashboardPwd: "admin", LogLevel: "error",
+		Proxies: []*msg.ProxyConf{{
+			Name: "ipv6-udp", AppProtocol: "dns-udp", Type: "udp",
+			LocalIP: "::1", LocalPort: localPort,
+			RemotePort: remotePort, Enabled: true,
+		}},
+	})
+	cli := client.New(cliStore)
+	go cli.Run()
+	t.Cleanup(cli.Close)
+	waitStatus(t, cli, client.StatusOnline, 10*time.Second)
+	waitProxyOnline(t, cli, "ipv6-udp", 10*time.Second)
+
+	conn, err := net.Dial("udp6", net.JoinHostPort("::1", strconv.Itoa(remotePort)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	packets := [][]byte{
+		[]byte("ipv6-first"),
+		[]byte("ipv6-second-different-length"),
+	}
+	for i, want := range packets {
+		if _, err := conn.Write(want); err != nil {
+			t.Fatalf("发送 IPv6 UDP 数据报 %d 失败: %v", i, err)
+		}
+		got := make([]byte, msg.MaxDatagramPayload)
+		n, err := conn.Read(got)
+		if err != nil {
+			t.Fatalf("读取 IPv6 UDP 回包 %d 失败: %v", i, err)
+		}
+		if !bytes.Equal(got[:n], want) {
+			t.Fatalf("IPv6 UDP 数据报 %d 不一致: got=%q want=%q", i, got[:n], want)
+		}
+	}
+}
