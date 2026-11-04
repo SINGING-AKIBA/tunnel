@@ -28,12 +28,12 @@ jobs:
     timeout-minutes: 25
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
           cache: true
@@ -67,9 +67,12 @@ jobs:
       - name: Run unit and integration tests
         run: go test ./...
 
-      - name: Check data races
-        run: go test -race ./...
-
+      - name: Verify real WireGuard handshake through UDP tunnel
+        timeout-minutes: 5
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y wireguard-tools
+          sudo env PATH="$PATH" TUNNEL_REQUIRE_WIREGUARD=1 go test ./test/integration -run '^TestWireGuardHandshakeThroughUDPTunnel
       - name: Run go vet
         run: go vet ./...
 
@@ -77,7 +80,7 @@ jobs:
         run: go build ./...
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
 
@@ -127,10 +130,10 @@ jobs:
         goarch: [amd64, arm64]
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
           cache: true
@@ -155,10 +158,115 @@ jobs:
         goarch: [amd64, arm64]
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Cross compile all packages
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: 0
+        run: go build ./...
+ -count=1 -v
+
+      - name: Check data races
+        run: go test -race ./...
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Verify all packages build
+        run: go build ./...
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Build and verify standalone web panel
+        run: |
+          go run ./tools/webexport -out /tmp/tunnel-console.html
+          node tools/webexport/verify.js /tmp/tunnel-console.html
+
+      - name: Check deployment upstream consistency
+        run: |
+          grep -Fq '"vhostBindAddr": "127.0.0.1"' deploy/README.md
+          grep -Fq '"vhostHttpPort": 8090' deploy/README.md
+          grep -Fq 'proxy_pass http://127.0.0.1:8090;' tunnel.3cgroup.cn.conf
+          grep -Fq '"vhostHttpsPort": 8443' deploy/README.md
+          grep -Fq 'proxy_pass 127.0.0.1:8443;' deploy/nginx-tunnel-stream.conf
+
+      - name: Validate Nginx HTTP and HTTPS stream configuration
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nginx-full wireguard-tools iproute2 iputils-ping
+          cat > /tmp/tunnel-nginx.conf <<EOF
+          include /etc/nginx/modules-enabled/*.conf;
+          events {}
+          http {
+            include /etc/nginx/mime.types;
+            include $GITHUB_WORKSPACE/tunnel.3cgroup.cn.conf;
+          }
+          include $GITHUB_WORKSPACE/deploy/nginx-tunnel-stream.conf;
+          EOF
+          sudo nginx -t -c /tmp/tunnel-nginx.conf
+
+      - name: Load WireGuard kernel module
+        run: sudo modprobe wireguard || true
+
+      - name: Verify real WireGuard handshake over UDP tunnel
+        run: |
+          sudo env PATH="$PATH" TUNNEL_REQUIRE_WIREGUARD=1 \
+            go test ./test/integration -run '^TestWireGuardHandshakeThroughUDPTunnel
+  cross-build:
+    name: Build ${{ matrix.goos }} / ${{ matrix.goarch }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        goos: [linux, windows, darwin]
+        goarch: [amd64, arm64]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Cross compile all packages
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: 0
+        run: go build ./...
+ -count=1 -v
+
+  cross-build:
+    name: Build ${{ matrix.goos }} / ${{ matrix.goarch }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        goos: [linux, windows, darwin]
+        goarch: [amd64, arm64]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
           cache: true
