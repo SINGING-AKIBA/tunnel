@@ -50,12 +50,12 @@ func newCurlFTPServer(t *testing.T, controlPort, passiveStart, passiveEnd int, t
 func newCurlFTPServerWithControl(t *testing.T, control net.Listener, passiveStart, passiveEnd int, tlsConfig *tls.Config) *curlFTPServer {
 	t.Helper()
 	s := &curlFTPServer{
-		control: control,
-		passive: make(map[int]*net.TCPListener),
-		freePorts: make(chan int, passiveEnd-passiveStart+1),
-		tlsConfig: tlsConfig,
+		control:     control,
+		passive:     make(map[int]*net.TCPListener),
+		freePorts:   make(chan int, passiveEnd-passiveStart+1),
+		tlsConfig:   tlsConfig,
 		dataTimeout: 10 * time.Second,
-		files: map[string][]byte{"seed.txt": []byte("initial file\n")},
+		files:       map[string][]byte{"seed.txt": []byte("initial file\n")},
 		connections: make(map[net.Conn]struct{}),
 	}
 	for port := passiveStart; port <= passiveEnd; port++ {
