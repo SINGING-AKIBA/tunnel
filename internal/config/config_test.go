@@ -62,6 +62,30 @@ func TestClientConfigGetReturnsDeepSnapshot(t *testing.T) {
 	}
 }
 
+func TestStoreUpdateFailureDoesNotCommitMemory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "client.json")
+	store, err := NewStore(path, DefaultClientConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := store.Get()
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	err = store.Update(func(cfg *ClientConfig) {
+		cfg.ServerAddr = "changed.example.test"
+		cfg.ServerPort = 7001
+	})
+	if err == nil {
+		t.Fatal("目标路径无法替换为配置文件时，Update 必须返回持久化错误")
+	}
+	after := store.Get()
+	if after.ServerAddr != before.ServerAddr || after.ServerPort != before.ServerPort {
+		t.Fatalf("持久化失败后内存配置不应提交: before=%+v after=%+v", before, after)
+	}
+}
+
 func TestStoreSetFailureDoesNotCommitMemory(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
