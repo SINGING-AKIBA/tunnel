@@ -5,8 +5,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"strconv"
+		"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -42,6 +41,28 @@ func wireGuardKeyPair(t *testing.T) (string, string) {
 		t.Fatalf("wg pubkey failed: %v\n%s", err, output)
 	}
 	return privateKey, strings.TrimSpace(string(output))
+}
+
+func writeWireGuardKey(t *testing.T, key string) string {
+	t.Helper()
+	file, err := os.CreateTemp("", "tunnel-wireguard-*.key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := file.Name()
+	t.Cleanup(func() { _ = os.Remove(path) })
+	if err := file.Chmod(0o600); err != nil {
+		_ = file.Close()
+		t.Fatal(err)
+	}
+	if _, err := file.WriteString(key + "\n"); err != nil {
+		_ = file.Close()
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func wireGuardHandshakeAt(t *testing.T, iface string) (bool, string) {
@@ -93,19 +114,9 @@ func TestWireGuardHandshakeThroughUDPTunnel(t *testing.T) {
 
 	serverPrivate, serverPublic := wireGuardKeyPair(t)
 	clientPrivate, clientPublic := wireGuardKeyPair(t)
-	keyDir := t.TempDir()
-	// wg 子进程需要独立打开密钥文件；测试目录与临时密钥只在本次隔离 CI 作业中存在。
-	if err := os.Chmod(keyDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	serverKeyPath := filepath.Join(keyDir, "server.key")
-	clientKeyPath := filepath.Join(keyDir, "client.key")
-	if err := os.WriteFile(serverKeyPath, []byte(serverPrivate+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(clientKeyPath, []byte(clientPrivate+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	// 密钥文件直接创建在系统临时目录，限制为当前用户可读。
+	serverKeyPath := writeWireGuardKey(t, serverPrivate)
+	clientKeyPath := writeWireGuardKey(t, clientPrivate)
 
 	localPort := freeUDPRemotePort(t)
 	remotePort := freeUDPRemotePort(t)
