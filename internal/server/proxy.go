@@ -285,31 +285,52 @@ func (p *Proxy) acceptUDP(pc net.PacketConn) {
 				p.conns.Add(1)
 				p.udpMu.Unlock()
 				// 工作连接 -> 访客
-				go func(s *udpSession, remote net.Addr) {
+				go func(key string, s *udpSession, remote net.Addr) {
+					defer p.removeUDPSession(key, s)
 					for {
 						packet, err := msg.ReadDatagram(s.workConn)
 						if err != nil {
 							return
 						}
-						p.trafficOut.Add(uint64(len(packet)))
+						// 双向任一方向有数据都刷新空闲时间；若会话已被回收则丢弃迟到响应。
+						if !p.touchUDPSession(key, s, time.Now()) {
+							return
+						}
 						if _, err := pc.WriteTo(packet, remote); err != nil {
 							return
 						}
+						p.trafficOut.Add(uint64(len(packet)))
 					}
-				}(ns, remote)
+				}(key, ns, remote)
 			}
 			s = ns
 		}
 
 		if err := msg.WriteDatagram(s.workConn, buf[:n]); err != nil {
-			p.udpMu.Lock()
-			if p.udpSessions[key] == s {
-				delete(p.udpSessions, key)
-			}
-			p.udpMu.Unlock()
-			_ = s.workConn.Close()
+			p.removeUDPSession(key, s)
 		}
 	}
+}
+
+// touchUDPSession refreshes a session only while it is still the active map entry.
+func (p *Proxy) touchUDPSession(key string, session *udpSession, now time.Time) bool {
+	p.udpMu.Lock()
+	defer p.udpMu.Unlock()
+	if p.udpSessions[key] != session {
+		return false
+	}
+	session.lastUse = now
+	return true
+}
+
+// removeUDPSession removes and closes a session only if it is still the active entry.
+func (p *Proxy) removeUDPSession(key string, session *udpSession) {
+	p.udpMu.Lock()
+	if p.udpSessions[key] == session {
+		delete(p.udpSessions, key)
+	}
+	p.udpMu.Unlock()
+	_ = session.workConn.Close()
 }
 
 // reapUDPSessions 回收空闲超过 3 分钟的 UDP 访客会话，返回回收数量。
