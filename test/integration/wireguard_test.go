@@ -143,7 +143,9 @@ func TestWireGuardHandshakeThroughUDPTunnel(t *testing.T) {
 		DashboardPwd: "admin", LogLevel: "error",
 		Proxies: []*msg.ProxyConf{{
 			Name: "wireguard", AppProtocol: "wireguard", Type: "udp",
-			LocalIP: "127.0.0.2", LocalPort: localPort,
+			// 内核 WireGuard UDP socket 绑定到通配地址时，loopback 回包使用 127.0.0.1
+			// 作为源地址；测试目标必须匹配该地址，避免已连接的 UDP socket 丢弃回包。
+			LocalIP: "127.0.0.1", LocalPort: localPort,
 			RemotePort: remotePort, Enabled: true,
 		}},
 	})
