@@ -43,6 +43,41 @@ func TestExtractSNINoPanic(t *testing.T) {
 	}
 }
 
+// TestExtractSNICannotReadBeyondDeclaredExtension 拒绝伪造的 SNI：扩展长度为零时
+// 后面的字节即使长得像合法 SNI，也不能跨越该扩展的声明边界读取。
+func TestExtractSNICannotReadBeyondDeclaredExtension(t *testing.T) {
+	const host = "tunnel.example.test"
+	sniList := append([]byte{0, 0, byte(len(host))}, []byte(host)...)
+	sniPayload := append([]byte{0, byte(len(sniList))}, sniList...)
+
+	for _, tc := range []struct {
+		name   string
+		extLen int
+		want   string
+	}{
+		{name: "合法 SNI", extLen: len(sniPayload), want: host},
+		{name: "扩展长度为零", extLen: 0, want: ""},
+		{name: "扩展只容纳列表头", extLen: 2, want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			extension := []byte{0, 0, byte(tc.extLen >> 8), byte(tc.extLen)}
+			extension = append(extension, sniPayload...)
+
+			hello := make([]byte, 44)
+			hello[0] = 0x01 // TLS ClientHello
+			// 38: Session ID 长度；39-40: Cipher Suites 长度；41: Compression 长度
+			hello[42], hello[43] = byte(len(extension)>>8), byte(len(extension))
+			hello = append(hello, extension...)
+			wire := []byte{0x16, 0x03, 0x03, byte(len(hello) >> 8), byte(len(hello))}
+			wire = append(wire, hello...)
+
+			if got := extractSNI(wire); got != tc.want {
+				t.Fatalf("SNI 扩展长度 %d: got %q, want %q", tc.extLen, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestGuardConnRecovers 连接处理协程的 panic 兜底必须吞掉 panic。
 func TestGuardConnRecovers(t *testing.T) {
 	done := make(chan struct{})
