@@ -309,14 +309,14 @@ func (c *Control) addProxy(pc *msg.ProxyConf) error {
 
 	switch strings.ToLower(pc.Type) {
 	case "tcp":
-		port, err := c.server.reservePort(c.runID, pc.RemotePort)
+		port, err := c.server.reservePort(c.runID, pc.RemotePort, "tcp")
 		if err != nil {
 			return err
 		}
 		addr := net.JoinHostPort(c.server.Config().BindAddr, strconv.Itoa(port))
 		ln, err := net.Listen("tcp", addr)
 		if err != nil {
-			c.server.releasePort(c.runID, port)
+			c.server.releasePort(c.runID, port, "tcp")
 			return fmt.Errorf("监听远端端口 %d 失败: %w", port, err)
 		}
 		p.remotePort = port
@@ -325,14 +325,14 @@ func (c *Control) addProxy(pc *msg.ProxyConf) error {
 		go p.acceptTCP(ln)
 
 	case "udp":
-		port, err := c.server.reservePort(c.runID, pc.RemotePort)
+		port, err := c.server.reservePort(c.runID, pc.RemotePort, "udp")
 		if err != nil {
 			return err
 		}
 		addr := net.JoinHostPort(c.server.Config().BindAddr, strconv.Itoa(port))
 		pc2, err := net.ListenPacket("udp", addr)
 		if err != nil {
-			c.server.releasePort(c.runID, port)
+			c.server.releasePort(c.runID, port, "udp")
 			return fmt.Errorf("监听 UDP 端口 %d 失败: %w", port, err)
 		}
 		p.remotePort = port
