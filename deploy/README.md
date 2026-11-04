@@ -357,13 +357,16 @@ pasv_enable=YES
 pasv_min_port=50000
 pasv_max_port=50100
 pasv_address=<服务端公网 IPv4 地址>
+# 若使用域名：
+pasv_addr_resolve=YES
+pasv_address=ftp.example.com
 ```
 
 - PASV 响应中的公网地址由内网 FTP 服务端配置；Tunnel 不解析或改写 FTP 控制命令。
 - EPSV 不在响应中携带 IP，客户端使用控制连接的对端地址。
 - 被动端口必须固定且与 Tunnel 映射范围一致；动态随机端口、FTP 主动模式不在此适配范围。
 - FTPS 控制/数据 TLS 可通过 TCP 隧道透明传输，但 Tunnel 不终止 TLS，也无法修正加密控制流中的地址。
-- **显式 FTPS（AUTH TLS）与隐式 FTPS 的 TLS 控制连接和被动数据连接均已通过自动化端到端测试**；测试覆盖登录、目录列表、上传和下载。
+- **显式 FTPS（AUTH TLS）已通过 curl 真实客户端验证登录、目录列表、上传和下载；隐式 FTPS 已验证 TLS 控制/数据连接、登录和目录列表。** 具体覆盖范围见上方支持矩阵。
 - 显式 FTPS 通常使用控制端口 21；隐式 FTPS 常用 990，需要把模板控制端口改为 990。
 
 服务端 `allowPorts` 示例：
