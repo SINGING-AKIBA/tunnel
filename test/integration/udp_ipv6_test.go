@@ -41,7 +41,15 @@ func freeIPv6Port(t *testing.T, network string) int {
 	if err != nil {
 		t.Skipf("当前环境不支持 IPv6 loopback: %v", err)
 	}
-	return addr.(*net.TCPAddr).Port
+	switch value := addr.(type) {
+	case *net.TCPAddr:
+		return value.Port
+	case *net.UDPAddr:
+		return value.Port
+	default:
+		t.Fatalf("IPv6 端口地址类型异常: %T", addr)
+		return 0
+	}
 }
 
 func waitIPv6Listen(t *testing.T, port int) {
