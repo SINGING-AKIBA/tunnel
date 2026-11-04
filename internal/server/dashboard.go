@@ -420,12 +420,32 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 		// 请求体限长，避免超大 JSON 吃满内存
 		r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
 
-		var incoming config.ServerConfig
-		if err := json.NewDecoder(r.Body).Decode(&incoming); err != nil {
+		var raw json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "配置解析失败: " + err.Error()})
 			return
 		}
+		var request struct {
+			Baseline *config.ServerConfig `json:"baseline"`
+			Config   *config.ServerConfig `json:"config"`
+		}
+		if err := json.Unmarshal(raw, &request); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "配置解析失败: " + err.Error()})
+			return
+		}
+
 		cur := d.server.Config()
+		baseline := cur
+		var incoming config.ServerConfig
+		if request.Config != nil {
+			incoming = *request.Config
+			if request.Baseline != nil {
+				baseline = *request.Baseline
+			}
+		} else if err := json.Unmarshal(raw, &incoming); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "配置解析失败: " + err.Error()})
+			return
+		}
 		if incoming.BindPort <= 0 || incoming.BindPort > 65535 {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bindPort 非法"})
 			return
@@ -447,7 +467,7 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "allowPorts 非法: " + err.Error()})
 			return
 		}
-		needRestart, err := updateServerSettings(d.server.store, cur, incoming)
+		needRestart, err := updateServerSettings(d.server.store, baseline, incoming)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存失败: " + err.Error()})
 			return
