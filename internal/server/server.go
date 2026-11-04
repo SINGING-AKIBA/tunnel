@@ -35,6 +35,17 @@ func guardConn(where string) {
 	}
 }
 
+type portKey struct {
+	network string
+	port    int
+}
+
+// pendingWork 表示一次工作连接请求的接收方生命周期。
+type pendingWork struct {
+	conn chan net.Conn
+	done chan struct{}
+}
+
 // Server 服务端实例。
 type Server struct {
 	store *config.Store[config.ServerConfig]
@@ -45,13 +56,14 @@ type Server struct {
 
 	ctlHub *ControlHub
 
-	// 待匹配的工作连接：reqID -> 通道
+	// 待匹配的工作连接：reqID -> 一次性投递状态。
 	pendingMu   sync.Mutex
-	pendingWork map[string]chan net.Conn
+	pendingWork map[string]*pendingWork
 
-	// 远端端口占用登记：port -> 拥有者 runID
+	// 远端端口占用登记：传输协议 + 端口 -> 拥有者 runID。
+	// TCP 与 UDP 是不同的端口空间，允许同一数字端口分别承载两种协议。
 	portMu   sync.Mutex
-	portUsed map[int]string
+	portUsed map[portKey]string
 
 	// HTTP 域名路由表：host -> *Proxy
 	vhostMu      sync.RWMutex
@@ -71,8 +83,8 @@ func New(store *config.Store[config.ServerConfig]) *Server {
 	return &Server{
 		store:         store,
 		ctlHub:        newControlHub(),
-		pendingWork:   make(map[string]chan net.Conn),
-		portUsed:      make(map[int]string),
+		pendingWork:   make(map[string]*pendingWork),
+		portUsed:      make(map[portKey]string),
 		vhostHTTPmap:  make(map[string]*Proxy),
 		vhostHTTPSmap: make(map[string]*Proxy),
 		closeCh:       make(chan struct{}),
@@ -88,6 +100,10 @@ func (s *Server) Hub() *ControlHub { return s.ctlHub }
 // Run 启动所有监听并阻塞运行，直到出错或被 Close。
 func (s *Server) Run() error {
 	cfg := s.store.Get()
+	vhostBindAddr := strings.TrimSpace(cfg.VhostBindAddr)
+	if vhostBindAddr == "" {
+		vhostBindAddr = "127.0.0.1"
+	}
 
 	addr := net.JoinHostPort(cfg.BindAddr, strconv.Itoa(cfg.BindPort))
 	ln, err := net.Listen("tcp", addr)
@@ -99,7 +115,7 @@ func (s *Server) Run() error {
 
 	// HTTP 域名路由
 	if cfg.VhostHTTPPort > 0 {
-		if vl, err := net.Listen("tcp", net.JoinHostPort(cfg.BindAddr, strconv.Itoa(cfg.VhostHTTPPort))); err == nil {
+		if vl, err := net.Listen("tcp", net.JoinHostPort(vhostBindAddr, strconv.Itoa(cfg.VhostHTTPPort))); err == nil {
 			s.vhostHTTP = vl
 			go s.acceptVHostHTTP(vl)
 			log.Infof("HTTP 域名路由监听 :%d", cfg.VhostHTTPPort)
@@ -110,7 +126,7 @@ func (s *Server) Run() error {
 
 	// HTTPS 域名路由（TLS 透传，按 SNI 路由）
 	if cfg.VhostHTTPSPort > 0 {
-		if vl, err := net.Listen("tcp", net.JoinHostPort(cfg.BindAddr, strconv.Itoa(cfg.VhostHTTPSPort))); err == nil {
+		if vl, err := net.Listen("tcp", net.JoinHostPort(vhostBindAddr, strconv.Itoa(cfg.VhostHTTPSPort))); err == nil {
 			s.vhostHTTPS = vl
 			go s.acceptVHostHTTPS(vl)
 			log.Infof("HTTPS 域名路由监听 :%d", cfg.VhostHTTPSPort)
@@ -225,7 +241,7 @@ func (s *Server) handleWorkConn(conn net.Conn, m *msg.Message) {
 	}
 
 	s.pendingMu.Lock()
-	ch, ok := s.pendingWork[m.RunID] // 复用 RunID 字段承载 reqID
+	pending, ok := s.pendingWork[m.RunID] // 复用 RunID 字段承载 reqID
 	if ok {
 		delete(s.pendingWork, m.RunID)
 	}
@@ -237,9 +253,11 @@ func (s *Server) handleWorkConn(conn net.Conn, m *msg.Message) {
 		return
 	}
 
+	// 请求方退出（超时、取消或控制连接关闭）时 done 会立即关闭，
+	// 迟到的工作连接不再依赖固定等待时间，直接释放 fd。
 	select {
-	case ch <- conn:
-	default:
+	case pending.conn <- conn:
+	case <-pending.done:
 		_ = conn.Close()
 	}
 }
@@ -247,33 +265,82 @@ func (s *Server) handleWorkConn(conn net.Conn, m *msg.Message) {
 // GetWorkConn 向指定客户端请求一条工作连接，并等待其回连。
 // proxyName 用于客户端侧日志。超时未返回则报错。
 func (s *Server) GetWorkConn(ctl *Control, proxyName string, timeout time.Duration) (net.Conn, error) {
+	return s.GetWorkConnWithCancel(ctl, proxyName, timeout, nil)
+}
+
+// GetWorkConnWithCancel 请求工作连接，并在隧道关闭时取消等待。
+// 使用无缓冲投递 channel，确保超时与迟到连接竞争时无人接收的连接会被关闭。
+func (s *Server) GetWorkConnWithCancel(ctl *Control, proxyName string, timeout time.Duration, cancel <-chan struct{}) (net.Conn, error) {
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
 	reqID := util.RandomToken(8)
-	ch := make(chan net.Conn, 1)
+	pending := &pendingWork{
+		conn: make(chan net.Conn),
+		done: make(chan struct{}),
+	}
 
 	s.pendingMu.Lock()
-	s.pendingWork[reqID] = ch
+	s.pendingWork[reqID] = pending
 	s.pendingMu.Unlock()
 
 	defer func() {
+		close(pending.done)
 		s.pendingMu.Lock()
-		delete(s.pendingWork, reqID)
+		if s.pendingWork[reqID] == pending {
+			delete(s.pendingWork, reqID)
+		}
 		s.pendingMu.Unlock()
 	}()
+
+	// 提前创建定时器，连接投递与取消同时就绪时可以检查超时是否已生效。
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case <-cancel:
+		return nil, errors.New("隧道已关闭")
+	default:
+	}
+	select {
+	case <-ctl.closed:
+		return nil, errors.New("客户端连接已关闭")
+	default:
+	}
 
 	if err := ctl.SendMsg(&msg.Message{Type: msg.TypeReqWorkConn, RunID: reqID, ProxyName: proxyName}); err != nil {
 		return nil, fmt.Errorf("请求工作连接失败: %w", err)
 	}
 
 	select {
-	case conn := <-ch:
+	case conn := <-pending.conn:
+		// select 在多个 channel 同时就绪时会随机选择。连接接收成功后再次检查
+		// 取消、控制连接关闭和超时状态，确保已经取消的请求不会接管迟到连接。
+		select {
+		case <-cancel:
+			_ = conn.Close()
+			return nil, errors.New("隧道已关闭")
+		default:
+		}
+		select {
+		case <-ctl.closed:
+			_ = conn.Close()
+			return nil, errors.New("客户端连接已关闭")
+		default:
+		}
+		select {
+		case <-timer.C:
+			_ = conn.Close()
+			return nil, errors.New("等待客户端工作连接超时")
+		default:
+		}
 		return conn, nil
-	case <-time.After(timeout):
+	case <-timer.C:
 		return nil, errors.New("等待客户端工作连接超时")
 	case <-ctl.closed:
 		return nil, errors.New("客户端连接已关闭")
+	case <-cancel:
+		return nil, errors.New("隧道已关闭")
 	}
 }
 
@@ -336,7 +403,16 @@ func (s *Server) portAllowed(port int) bool {
 }
 
 // reservePort 为某客户端占用一个远端端口。port==0 时自动分配。
-func (s *Server) reservePort(runID string, port int) (int, error) {
+// network 默认为 tcp；udp 与 tcp 使用独立的端口占用空间。
+func (s *Server) reservePort(runID string, port int, network ...string) (int, error) {
+	protocol := "tcp"
+	if len(network) > 0 {
+		protocol = strings.ToLower(strings.TrimSpace(network[0]))
+	}
+	if protocol != "tcp" && protocol != "udp" {
+		return 0, fmt.Errorf("不支持的端口传输协议 %q", protocol)
+	}
+
 	s.portMu.Lock()
 	defer s.portMu.Unlock()
 
@@ -352,51 +428,77 @@ func (s *Server) reservePort(runID string, port int) (int, error) {
 		if !portInRanges(port, ranges) {
 			return 0, fmt.Errorf("端口 %d 不在服务端允许范围 %s 内", port, cfg.AllowPorts)
 		}
-		if owner, ok := s.portUsed[port]; ok && owner != runID {
-			return 0, fmt.Errorf("端口 %d 已被其他客户端占用", port)
+		key := portKey{network: protocol, port: port}
+		if _, ok := s.portUsed[key]; ok {
+			return 0, fmt.Errorf("%s 端口 %d 已被占用", strings.ToUpper(protocol), port)
 		}
-		s.portUsed[port] = runID
+		s.portUsed[key] = runID
 		return port, nil
 	}
 
-	// 自动分配：优先在 allowPorts 范围内找，否则在 10000-60000 找
+	// 自动分配：优先在 allowPorts 范围内找，否则在 10000-60000 找。
 	if ranges == nil {
 		ranges = []portRange{{10000, 60000}}
 	}
 	for _, r := range ranges {
 		for p := r.start; p <= r.end; p++ {
-			if _, used := s.portUsed[p]; used {
+			key := portKey{network: protocol, port: p}
+			if _, used := s.portUsed[key]; used {
 				continue
 			}
-			if !util.IsPortAvailable(p) {
+			if !s.portAvailable(cfg.BindAddr, protocol, p) {
 				continue
 			}
-			s.portUsed[p] = runID
+			s.portUsed[key] = runID
 			return p, nil
 		}
 	}
 	return 0, errors.New("无可用远端端口，请检查 allowPorts 配置")
 }
 
-// releasePort 释放某客户端占用的指定端口。
-func (s *Server) releasePort(runID string, port int) {
-	s.portMu.Lock()
-	defer s.portMu.Unlock()
+// portAvailable 按服务端实际绑定地址与传输协议检查端口是否可用。
+func (s *Server) portAvailable(bindAddr, network string, port int) bool {
+	addr := net.JoinHostPort(bindAddr, strconv.Itoa(port))
+	if network == "udp" {
+		pc, err := net.ListenPacket("udp", addr)
+		if err != nil {
+			return false
+		}
+		_ = pc.Close()
+		return true
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return false
+	}
+	_ = ln.Close()
+	return true
+}
+
+// releasePort 释放某客户端占用的指定端口。network 默认为 tcp。
+func (s *Server) releasePort(runID string, port int, network ...string) {
 	if port <= 0 {
 		return
 	}
-	if owner, ok := s.portUsed[port]; ok && owner == runID {
-		delete(s.portUsed, port)
+	protocol := "tcp"
+	if len(network) > 0 {
+		protocol = strings.ToLower(strings.TrimSpace(network[0]))
+	}
+	key := portKey{network: protocol, port: port}
+	s.portMu.Lock()
+	defer s.portMu.Unlock()
+	if owner, ok := s.portUsed[key]; ok && owner == runID {
+		delete(s.portUsed, key)
 	}
 }
 
-// releaseClientPorts 释放某客户端占用的所有端口。
+// releaseClientPorts 释放某客户端占用的所有 TCP/UDP 端口。
 func (s *Server) releaseClientPorts(runID string) {
 	s.portMu.Lock()
 	defer s.portMu.Unlock()
-	for p, owner := range s.portUsed {
+	for key, owner := range s.portUsed {
 		if owner == runID {
-			delete(s.portUsed, p)
+			delete(s.portUsed, key)
 		}
 	}
 }

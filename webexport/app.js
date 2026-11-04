@@ -34,8 +34,15 @@
       const d = await A.api(this.url('/proxy/list'));
       return (d && d.proxies) || [];
     },
+    async templates() {
+      const d = await A.api(this.url('/proxy/templates'));
+      return (d && d.templates) || [];
+    },
     async saveProxy(p, mode) {
       return A.api(this.url('/proxy/save?mode=' + mode), { method: 'POST', body: p });
+    },
+    async saveFTP(p, mode) {
+      return A.api(this.url('/proxy/save-ftp?mode=' + mode), { method: 'POST', body: p });
     },
     async deleteProxy(name) {
       return A.api(this.url('/proxy/delete?name=' + encodeURIComponent(name)), { method: 'POST' });
@@ -215,6 +222,30 @@
         await delay(260);
         return clone(proxies);
       },
+      async templates() {
+        await delay(100);
+        return [
+          {id:'ssh',name:'SSH / SFTP',type:'tcp',port:22,description:'SSH 与 SFTP 共用 TCP 22'},
+          {id:'ftp-control',name:'FTP / FTPS 被动模式',type:'tcp',port:21,description:'控制连接与被动数据端口组；服务端需配置 PASV 地址和范围'},
+          {id:'mysql',name:'MySQL',type:'tcp',port:3306,description:'MySQL 数据库'},
+          {id:'postgresql',name:'PostgreSQL',type:'tcp',port:5432,description:'PostgreSQL 数据库'},
+          {id:'redis',name:'Redis',type:'tcp',port:6379,description:'Redis 服务'},
+          {id:'mongodb',name:'MongoDB',type:'tcp',port:27017,description:'MongoDB 数据库'},
+          {id:'rdp',name:'RDP',type:'tcp',port:3389,description:'远程桌面'},
+          {id:'vnc',name:'VNC',type:'tcp',port:5900,description:'VNC 远程桌面'},
+          {id:'smtp-relay',name:'SMTP Relay',type:'tcp',port:25,description:'服务器间邮件传输'},
+          {id:'smtp',name:'SMTP Submission',type:'tcp',port:587,description:'客户端邮件提交'},
+          {id:'imap',name:'IMAP',type:'tcp',port:143,description:'IMAP 邮件访问'},
+          {id:'imaps',name:'IMAPS',type:'tcp',port:993,description:'TLS 加密 IMAP'},
+          {id:'mqtt',name:'MQTT',type:'tcp',port:1883,description:'MQTT 消息代理'},
+          {id:'mqtt-tls',name:'MQTT TLS',type:'tcp',port:8883,description:'TLS 加密 MQTT'},
+          {id:'minecraft-java',name:'Minecraft Java',type:'tcp',port:25565,description:'Minecraft Java Edition'},
+          {id:'dns-udp',name:'DNS UDP',type:'udp',port:53,description:'DNS UDP；TCP 53 另建 TCP 隧道'},
+          {id:'ntp',name:'NTP',type:'udp',port:123,description:'Network Time Protocol'},
+          {id:'syslog-udp',name:'Syslog UDP',type:'udp',port:514,description:'Syslog UDP'},
+          {id:'wireguard',name:'WireGuard',type:'udp',port:51820,description:'WireGuard 默认 UDP 端口'}
+        ];
+      },
 
       async saveProxy(p, mode) {
         await delay(420);
@@ -244,6 +275,34 @@
         logs.push({ time: Date.now(), level: 'INFO', msg: 'client · 隧道 ' + p.name + ' 配置已保存，正在应用到服务端' });
         if (merged.enabled) {
           logs.push({ time: Date.now() + 1, level: 'INFO', msg: 'client · 隧道 ' + p.name + ' 建立成功' });
+        }
+        return { ok: true };
+      },
+
+      async saveFTP(p, mode) {
+        await delay(420);
+        const existing = proxies.some(function (x) { return x.group === p.name || x.name === p.name; });
+        if (mode === 'add' && existing) {
+          const e = new Error('FTP 隧道组已存在，请换一个名称');
+          e.code = 409;
+          throw e;
+        }
+        proxies = proxies.filter(function (x) { return x.group !== p.name && x.name !== p.name; });
+        const group = p.name;
+        proxies.push({
+          name: group, group: group, appProtocol: 'ftp-control', type: 'tcp',
+          localIp: p.localIp, localPort: p.controlPort, remotePort: p.controlPort,
+          passivePortStart: p.passivePortStart, passivePortEnd: p.passivePortEnd,
+          enabled: p.enabled, online: !!p.enabled, customDomain: '', subDomain: '',
+          remoteAddr: p.enabled ? state.serverAddr.split(':')[0] + ':' + p.controlPort : ''
+        });
+        for (let port = p.passivePortStart; port <= p.passivePortEnd; port++) {
+          proxies.push({
+            name: group + '-pasv-' + port, group: group, appProtocol: 'ftp-passive',
+            type: 'tcp', localIp: p.localIp, localPort: port, remotePort: port,
+            enabled: p.enabled, online: !!p.enabled, customDomain: '', subDomain: '',
+            remoteAddr: p.enabled ? state.serverAddr.split(':')[0] + ':' + port : ''
+          });
         }
         return { ok: true };
       },
@@ -283,10 +342,16 @@
         return clone(cfg);
       },
 
-      async saveConfig(next) {
+      async saveConfig(request) {
         await delay(460);
+        const next = request && request.config ? request.config : request;
+        const baseline = request && request.config ? request.baseline : null;
         const needRestart = next.dashboardPort !== cfg.dashboardPort;
-        cfg = Object.assign({}, cfg, next);
+        const merged = Object.assign({}, cfg);
+        Object.keys(next).forEach(function (key) {
+          if (!baseline || next[key] !== baseline[key]) merged[key] = next[key];
+        });
+        cfg = merged;
         if (cfg.token === '********' || !cfg.token) cfg.token = '********';
         if (cfg.dashboardPwd === '********' || !cfg.dashboardPwd) cfg.dashboardPwd = '********';
         state.serverAddr = cfg.serverAddr + ':' + cfg.serverPort;
@@ -720,6 +785,9 @@
   /* ---------- 隧道编辑弹窗 ---------- */
   const proxyForm = document.getElementById('proxyForm');
   const pType = document.getElementById('pType');
+  const pTemplate = document.getElementById('pTemplate');
+  const ftpFields = document.getElementById('ftpFields');
+  let proxyTemplates = [];
   const portFields = document.getElementById('portFields');
   const domainFields = document.getElementById('domainFields');
 
@@ -727,6 +795,7 @@
     const isDomain = pType.value === 'http' || pType.value === 'https';
     portFields.classList.toggle('hidden', isDomain);
     domainFields.classList.toggle('hidden', !isDomain);
+    ftpFields.classList.toggle('hidden', pTemplate.value !== 'ftp-control');
   });
 
   function setProxyFieldError(id, msg) {
@@ -735,6 +804,34 @@
     if (msg) { f.classList.add('is-invalid'); const s = f.querySelector('.field__error span'); if (s) s.textContent = msg; }
     else f.classList.remove('is-invalid');
   }
+
+  async function loadProxyTemplates() {
+    try {
+      proxyTemplates = await DS.templates();
+      pTemplate.innerHTML = '<option value="">自定义 TCP / UDP / HTTP / HTTPS</option>' +
+        proxyTemplates.map(function (x) {
+          return '<option value="' + A.escapeHtml(x.id) + '">' +
+            A.escapeHtml(x.name) + ' · ' + x.type.toUpperCase() + ' ' + x.port + '</option>';
+        }).join('');
+    } catch (err) {
+      if (!handleAuthError(err)) A.toast('协议模板加载失败：' + err.message, 'warning');
+    }
+  }
+  loadProxyTemplates();
+
+  pTemplate.addEventListener('change', function () {
+    const template = proxyTemplates.find(function (x) { return x.id === pTemplate.value; });
+    if (!template) {
+      ftpFields.classList.add('hidden');
+      document.getElementById('pTemplateHint').textContent = '自定义传输类型与端口。';
+      return;
+    }
+    pType.value = template.type;
+    pType.dispatchEvent(new Event('change'));
+    document.getElementById('pLocalPort').value = template.port;
+    if (!document.getElementById('pName').value.trim()) document.getElementById('pName').value = template.id;
+    document.getElementById('pTemplateHint').textContent = template.description;
+  });
 
   function openProxyModal(mode, p) {
     document.getElementById('proxyMode').value = mode;
@@ -749,9 +846,18 @@
     nameEl.style.opacity = mode === 'edit' ? '.7' : '';
     pType.value = p.type || 'tcp';
     pType.dispatchEvent(new Event('change'));
+    pTemplate.value = p.appProtocol || '';
+    ftpFields.classList.toggle('hidden', pTemplate.value !== 'ftp-control');
+    pTemplate.value = p.appProtocol || '';
+    const selectedTemplate = proxyTemplates.find(function (x) { return x.id === pTemplate.value; });
+    document.getElementById('pTemplateHint').textContent = selectedTemplate
+      ? selectedTemplate.description
+      : '选择常见服务可自动填充传输类型与内网端口；模板不代表 Tunnel 实现了应用层协议。';
     document.getElementById('pLocalIP').value = p.localIp || '';
     document.getElementById('pLocalPort').value = p.localPort || '';
     document.getElementById('pRemotePort').value = p.remotePort || '';
+    document.getElementById('pFtpPassiveStart').value = p.passivePortStart || 50000;
+    document.getElementById('pFtpPassiveEnd').value = p.passivePortEnd || 50100;
     document.getElementById('pCustomDomain').value = p.customDomain || '';
     document.getElementById('pSubDomain').value = p.subDomain || '';
     document.getElementById('pEnabled').checked = p.enabled !== false;
@@ -800,6 +906,7 @@
     if (bad) return;
 
     const payload = {
+      appProtocol: pTemplate.value,
       name: name,
       type: type,
       localIp: document.getElementById('pLocalIP').value.trim() || '127.0.0.1',
@@ -813,7 +920,25 @@
     const btn = document.getElementById('proxySubmitBtn');
     A.btnLoading(btn, true);
     try {
-      await DS.saveProxy(payload, mode);
+      if (pTemplate.value === 'ftp-control') {
+        const passiveStart = +document.getElementById('pFtpPassiveStart').value;
+        const passiveEnd = +document.getElementById('pFtpPassiveEnd').value;
+        if (!(passiveStart >= 1024 && passiveEnd <= 65535 && passiveEnd >= passiveStart && passiveEnd - passiveStart < 128)) {
+          msgBox.innerHTML = A.inlineError('FTP 被动端口范围无效', '范围必须在 1024-65535，且最多包含 128 个端口。');
+          msgBox.classList.remove('hidden');
+          return;
+        }
+        await DS.saveFTP({
+          name: name,
+          localIp: payload.localIp,
+          controlPort: localPort,
+          passivePortStart: passiveStart,
+          passivePortEnd: passiveEnd,
+          enabled: payload.enabled
+        }, mode);
+      } else {
+        await DS.saveProxy(payload, mode);
+      }
       A.closeModal('proxyModal');
       A.toast(mode === 'add' ? '映射已添加并应用' : '映射已更新并应用', 'success');
       loadProxies();
@@ -835,12 +960,14 @@
   const configForm = document.getElementById('configForm');
   const configMsg = document.getElementById('configMsg');
   let configLoaded = false;
+  let configBaseline = null;
 
   async function loadConfig() {
     if (!configLoaded) A.progressStart();
     try {
       const c = await DS.getConfig();
       configLoaded = true;
+      configBaseline = Object.assign({}, c);
       document.getElementById('cfgServerAddr').value = c.serverAddr || '';
       document.getElementById('cfgServerPort').value = c.serverPort || '';
       document.getElementById('cfgToken').value = c.token || '';
@@ -898,7 +1025,11 @@
     const btn = document.getElementById('saveConfigBtn');
     A.btnLoading(btn, true);
     try {
-      const res = await DS.saveConfig(payload);
+      const res = await DS.saveConfig({
+        baseline: configBaseline || null,
+        config: payload,
+      });
+      configBaseline = Object.assign({}, configBaseline || null, payload);
       if (res && res.needRestart) {
         configMsg.innerHTML = '<div class="inline-error" style="background:var(--color-warning-bg);border-color:color-mix(in srgb,var(--color-warning) 30%,transparent)">' +
           '<span class="inline-error__icon" style="color:#B45309">' + A.svg('warn', 16) + '</span>' +

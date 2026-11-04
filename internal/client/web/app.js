@@ -331,6 +331,9 @@
   const proxyModal = document.getElementById('proxyModal');
   const proxyForm = document.getElementById('proxyForm');
   const pType = document.getElementById('pType');
+  const pTemplate = document.getElementById('pTemplate');
+  const ftpFields = document.getElementById('ftpFields');
+  let proxyTemplates = [];
   const portFields = document.getElementById('portFields');
   const domainFields = document.getElementById('domainFields');
 
@@ -339,6 +342,7 @@
     const isDomain = pType.value === 'http' || pType.value === 'https';
     portFields.classList.toggle('hidden', isDomain);
     domainFields.classList.toggle('hidden', !isDomain);
+    ftpFields.classList.toggle('hidden', pTemplate.value !== 'ftp-control');
   });
 
   function setProxyFieldError(id, msg) {
@@ -347,6 +351,34 @@
     if (msg) { f.classList.add('is-invalid'); const s = f.querySelector('.field__error span'); if (s) s.textContent = msg; }
     else f.classList.remove('is-invalid');
   }
+
+  async function loadProxyTemplates() {
+    try {
+      const data = await A.api('/api/proxy/templates');
+      proxyTemplates = data.templates || [];
+      pTemplate.innerHTML = '<option value="">自定义 TCP / UDP / HTTP / HTTPS</option>' +
+        proxyTemplates.map((x) => '<option value="' + A.escapeHtml(x.id) + '">' +
+          A.escapeHtml(x.name) + ' · ' + x.type.toUpperCase() + ' ' + x.port + '</option>').join('');
+    } catch (err) {
+      if (!handleAuthError(err)) A.toast('协议模板加载失败：' + err.message, 'warning');
+    }
+  }
+  loadProxyTemplates();
+
+  pTemplate.addEventListener('change', () => {
+    const template = proxyTemplates.find((x) => x.id === pTemplate.value);
+    if (!template) {
+      ftpFields.classList.add('hidden');
+      document.getElementById('pTemplateHint').textContent = '自定义传输类型与端口。';
+      return;
+    }
+    pType.value = template.type;
+    pType.dispatchEvent(new Event('change'));
+    ftpFields.classList.toggle('hidden', template.id !== 'ftp-control');
+    document.getElementById('pLocalPort').value = template.port;
+    if (!document.getElementById('pName').value.trim()) document.getElementById('pName').value = template.id;
+    document.getElementById('pTemplateHint').textContent = template.description;
+  });
 
   function openProxyModal(mode, p) {
     document.getElementById('proxyMode').value = mode;
@@ -360,9 +392,15 @@
     document.getElementById('pName').style.opacity = mode === 'edit' ? '.7' : '';
     pType.value = p.type || 'tcp';
     pType.dispatchEvent(new Event('change'));
+    pTemplate.value = p.appProtocol || '';
+    ftpFields.classList.toggle('hidden', pTemplate.value !== 'ftp-control');
+    const selectedTemplate = proxyTemplates.find((x) => x.id === pTemplate.value);
+    document.getElementById('pTemplateHint').textContent = selectedTemplate ? selectedTemplate.description : '选择常见服务可自动填充传输类型与内网端口；模板不代表 Tunnel 实现了应用层协议。';
     document.getElementById('pLocalIP').value = p.localIp || '';
     document.getElementById('pLocalPort').value = p.localPort || '';
     document.getElementById('pRemotePort').value = p.remotePort || '';
+    document.getElementById('pFtpPassiveStart').value = p.passivePortStart || 50000;
+    document.getElementById('pFtpPassiveEnd').value = p.passivePortEnd || 50100;
     document.getElementById('pCustomDomain').value = p.customDomain || '';
     document.getElementById('pSubDomain').value = p.subDomain || '';
     document.getElementById('pEnabled').checked = p.enabled !== false;
@@ -412,6 +450,7 @@
     if (bad) return;
 
     const payload = {
+      appProtocol: pTemplate.value,
       name,
       type,
       localIp: document.getElementById('pLocalIP').value.trim() || '127.0.0.1',
@@ -425,7 +464,22 @@
     const btn = document.getElementById('proxySubmitBtn');
     A.btnLoading(btn, true);
     try {
-      await A.api('/api/proxy/save?mode=' + mode, { method: 'POST', body: payload });
+      if (pTemplate.value === 'ftp-control') {
+        const passiveStart = +document.getElementById('pFtpPassiveStart').value;
+        const passiveEnd = +document.getElementById('pFtpPassiveEnd').value;
+        if (!(passiveStart >= 1024 && passiveEnd <= 65535 && passiveEnd >= passiveStart && passiveEnd - passiveStart < 128)) {
+          msgBox.innerHTML = A.inlineError('FTP 被动端口范围无效', '范围必须在 1024-65535，且最多包含 128 个端口。');
+          msgBox.classList.remove('hidden');
+          A.btnLoading(btn, false);
+          return;
+        }
+        await A.api('/api/proxy/save-ftp?mode=' + mode, {
+          method: 'POST',
+          body: { name, localIp: payload.localIp, controlPort: localPort, passivePortStart: passiveStart, passivePortEnd: passiveEnd, enabled: payload.enabled }
+        });
+      } else {
+        await A.api('/api/proxy/save?mode=' + mode, { method: 'POST', body: payload });
+      }
       A.btnLoading(btn, false);
       A.closeModal('proxyModal');
       A.toast(mode === 'add' ? '映射已添加并应用' : '映射已更新并应用', 'success');
@@ -448,12 +502,14 @@
   const configForm = document.getElementById('configForm');
   const configMsg = document.getElementById('configMsg');
   let configLoaded = false;
+  let configBaseline = null;
 
   async function loadConfig() {
     if (!configLoaded) A.progressStart();
     try {
       const c = await A.api('/api/config');
       configLoaded = true;
+      configBaseline = Object.assign({}, c);
       document.getElementById('cfgServerAddr').value = c.serverAddr || '';
       document.getElementById('cfgServerPort').value = c.serverPort || '';
       document.getElementById('cfgToken').value = c.token || '';
@@ -513,7 +569,11 @@
     const btn = document.getElementById('saveConfigBtn');
     A.btnLoading(btn, true);
     try {
-      const res = await A.api('/api/config', { method: 'POST', body: payload });
+      const res = await A.api('/api/config', {
+        method: 'POST',
+        body: { baseline: configBaseline || null, config: payload },
+      });
+      configBaseline = Object.assign({}, configBaseline || null, payload);
       A.btnLoading(btn, false);
       if (res.needRestart) {
         configMsg.innerHTML = '<div class="inline-error" style="background:var(--color-warning-bg);border-color:color-mix(in srgb,var(--color-warning) 30%,transparent)">' +

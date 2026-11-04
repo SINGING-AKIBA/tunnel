@@ -303,6 +303,7 @@
   const configForm = document.getElementById('configForm');
   const configMsg = document.getElementById('configMsg');
   let configLoaded = false;
+  let configBaseline = null;
 
   async function loadConfig() {
     const btn = document.getElementById('saveConfigBtn');
@@ -310,6 +311,7 @@
     try {
       const c = await A.api('/api/config');
       configLoaded = true;
+      configBaseline = Object.assign({}, c);
       document.getElementById('cfgBindAddr').value = c.bindAddr || '';
       document.getElementById('cfgBindPort').value = c.bindPort || '';
       document.getElementById('cfgDashboardPort').value = c.dashboardPort || '';
@@ -369,12 +371,19 @@
       allowPorts: document.getElementById('cfgAllowPorts').value.trim(),
       maxPortsPerClient: +document.getElementById('cfgMaxPorts').value || 0,
       logLevel: document.getElementById('cfgLogLevel').value,
+      // 这两个监听地址暂未提供表单控件，随基线原样回传，避免被空值覆盖。
+      dashboardAddr: configBaseline ? configBaseline.dashboardAddr : '127.0.0.1',
+      vhostBindAddr: configBaseline ? configBaseline.vhostBindAddr : '127.0.0.1',
     };
 
     const btn = document.getElementById('saveConfigBtn');
     A.btnLoading(btn, true);
     try {
-      const res = await A.api('/api/config', { method: 'POST', body: payload });
+      const res = await A.api('/api/config', {
+        method: 'POST',
+        body: { baseline: configBaseline || null, config: payload },
+      });
+      configBaseline = Object.assign({}, configBaseline || null, payload);
       A.btnLoading(btn, false);
       configMsg.innerHTML = '<div class="inline-error" style="background:var(--color-success-bg);border-color:color-mix(in srgb,var(--color-success) 25%,transparent)">' +
         '<span class="inline-error__icon" style="color:var(--color-success)">' + A.svg('check', 16) + '</span>' +

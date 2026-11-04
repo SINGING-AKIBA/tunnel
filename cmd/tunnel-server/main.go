@@ -32,14 +32,14 @@ import (
 
 func main() {
 	var (
-		configPath  = flag.String("c", "server.json", "配置文件路径")
-		genConfig   = flag.Bool("gen-config", false, "生成默认配置文件后退出")
-		bindPort    = flag.Int("port", 0, "客户端接入端口（覆盖配置文件）")
-		dashPort    = flag.Int("dashboard", 0, "面板端口（覆盖配置文件）")
-		dashUser    = flag.String("dashboard-user", "", "面板用户名（覆盖配置文件）")
-		dashPwd     = flag.String("dashboard-pwd", "", "面板密码（覆盖配置文件）")
-		token       = flag.String("token", "", "客户端接入令牌（覆盖配置文件）")
-		logLevel    = flag.String("log-level", "", "日志级别 debug/info/warn/error")
+		configPath = flag.String("c", "server.json", "配置文件路径")
+		genConfig  = flag.Bool("gen-config", false, "生成默认配置文件后退出")
+		bindPort   = flag.Int("port", 0, "客户端接入端口（覆盖配置文件）")
+		dashPort   = flag.Int("dashboard", 0, "面板端口（覆盖配置文件）")
+		dashUser   = flag.String("dashboard-user", "", "面板用户名（覆盖配置文件）")
+		dashPwd    = flag.String("dashboard-pwd", "", "面板密码（覆盖配置文件）")
+		token      = flag.String("token", "", "客户端接入令牌（覆盖配置文件）")
+		logLevel   = flag.String("log-level", "", "日志级别 debug/info/warn/error")
 	)
 	flag.Parse()
 

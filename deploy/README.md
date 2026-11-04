@@ -83,6 +83,7 @@ sudo -u tunnel ./tunnel-server -gen-config -c /opt/tunnel/server.json
   "bindAddr": "0.0.0.0",
   "bindPort": 7000,
   "dashboardAddr": "127.0.0.1",
+  "vhostBindAddr": "127.0.0.1",
   "dashboardPort": 7500,
   "dashboardUser": "admin",
   "dashboardPwd": "<随机生成>",
@@ -107,6 +108,7 @@ sudo -u tunnel ./tunnel-server -gen-config -c /opt/tunnel/server.json
 | `maxPortsPerClient` | `0` | 单客户端最大隧道数，0 不限 |
 | `subDomainHost` | 空 | 域名路由的根域，如 `example.com`。不用域名路由就留空 |
 | `vhostHttpPort` / `vhostHttpsPort` | `0`（关闭） | HTTP/HTTPS 域名路由监听端口，见第五节 |
+| `vhostBindAddr` | `127.0.0.1` | 域名路由监听地址；默认仅本机 Nginx 可访问 |
 
 ### 4. systemd 托管
 
@@ -151,16 +153,43 @@ ssh -L 7500:127.0.0.1:7500 user@your-server
 必须让面板直接对外时，改 `dashboardAddr` 为 `0.0.0.0`，**并且**在面板前面套一层
 带 TLS 和认证的反向代理。面板自身是明文 HTTP，直接暴露等于把管理后台挂在公网上。
 
-### 7. 监听 80/443（可选）
+### 7. Nginx 反向代理与 HTTPS SNI 透传（推荐）
 
-非 root 绑不上 1024 以下的端口。给二进制单独授权，比整个服务以 root 运行安全得多：
+公网 80/443 由 Nginx 监听，Tunnel 只监听内部高位端口，避免端口冲突：
 
-```bash
-sudo setcap cap_net_bind_service=+ep /opt/tunnel/tunnel-server
+- HTTP 域名路由：Tunnel `vhostHttpPort: 8090`，Nginx HTTP `proxy_pass http://127.0.0.1:8090`。
+- HTTPS 域名路由：Tunnel `vhostHttpsPort: 8443`，Nginx 使用 `stream` TCP 透传到 `127.0.0.1:8443`。
+- Tunnel 的 HTTPS 入口自行读取 TLS ClientHello 的 SNI 并路由，TLS 在内网服务终止；Nginx 不解密 TLS、不使用普通 HTTP `proxy_pass` 处理 HTTPS 隧道。
+
+服务端配置示例：
+
+```json
+{
+  "bindAddr": "0.0.0.0",
+  "vhostBindAddr": "127.0.0.1",
+  "vhostHttpPort": 8090,
+  "vhostHttpsPort": 8443
+}
 ```
 
-`tunnel-server.service` 里也留了对应的 `AmbientCapabilities` 两行，取消注释即可
-（二选一，不要同时用）。
+仓库中的 `tunnel.3cgroup.cn.conf` 是 HTTP 面板和 HTTP 隧道的 server 配置。
+将 `deploy/nginx-tunnel-stream.conf` 的 `stream {}` 配置放入 Nginx 主配置上下文
+（不能放在 `http {}` 内），并确认 Nginx 已安装 stream 模块。
+
+```nginx
+stream {
+    server {
+        listen 443;
+        proxy_connect_timeout 5s;
+        proxy_timeout 1h;
+        proxy_pass 127.0.0.1:8443;
+    }
+}
+```
+
+默认 `vhostBindAddr` 为 `127.0.0.1`，Nginx 可直接连接本机 8090/8443，公网无法绕过 Nginx 访问内部入口。
+防火墙只向公网放行 Nginx 的 80/443 和 Tunnel 客户端接入端口 7000。
+只有明确需要远程反向代理时才把 `vhostBindAddr` 改为其他地址；若设为 `0.0.0.0`，必须用防火墙/安全组限制 8090/8443。
 
 ---
 
@@ -276,6 +305,87 @@ Linux 用上面的 systemd 单元 + `systemctl enable`。
 
 隧道名在同一客户端内不能重复。`localIp` 留空默认 `127.0.0.1`。
 
+UDP 隧道使用 TCP 工作连接上的长度前缀封帧，最大单个 UDP payload 为 **65507 字节**；
+零长度数据报也会保留边界。该上限覆盖普通 IPv4 UDP 数据报，不支持 IPv6 jumbogram。
+实际可用负载还受网络 MTU、路径分片策略和内网服务限制影响，生产环境建议避免依赖大报文分片。
+UDP 会话按访客源地址隔离，单隧道最多 4096 个活动会话，空闲 3 分钟回收。
+
+### 常见应用协议模板
+
+客户端面板中的模板只负责预填应用名称、底层传输类型和默认本地端口；Tunnel 仍只实现通用 TCP/UDP 转发，不会解析或实现这些应用协议。模板端口可按实际部署修改。
+
+| 模板 | 底层传输 | 默认端口 | 说明 |
+| --- | --- | ---: | --- |
+| SSH / SFTP | TCP | 22 | SSH 与 SFTP 共用 TCP |
+| FTP / FTPS 被动模式 | TCP 端口组 | 21 + 被动范围 | 21 只是控制连接；必须配置被动端口组，详见下节 |
+| MySQL | TCP | 3306 | 数据库协议由内网 MySQL 服务处理 |
+| PostgreSQL | TCP | 5432 | 数据库协议由内网 PostgreSQL 服务处理 |
+| Redis | TCP | 6379 | Redis 服务 |
+| MongoDB | TCP | 27017 | MongoDB 服务 |
+| RDP | TCP | 3389 | Windows 远程桌面 |
+| VNC | TCP | 5900 | VNC 远程桌面 |
+| SMTP Relay | TCP | 25 | 服务器间邮件传输 |
+| SMTP Submission | TCP | 587 | 客户端邮件提交 |
+| IMAP / IMAPS | TCP | 143 / 993 | 普通与 TLS 加密 IMAP |
+| MQTT / MQTT TLS | TCP | 1883 / 8883 | 普通与 TLS 加密 MQTT |
+| Minecraft Java | TCP | 25565 | Java Edition |
+| DNS UDP | UDP | 53 | DNS TCP 53 需另建 TCP 隧道 |
+| NTP | UDP | 123 | Network Time Protocol |
+| Syslog UDP | UDP | 514 | TCP Syslog 需另建 TCP 隧道 |
+| WireGuard | UDP | 51820 | 仅转发 WireGuard UDP 数据，不实现 VPN 协议栈 |
+
+### FTP / FTPS 被动模式
+
+**FTP/FTPS 支持矩阵：**
+
+| 模式 | 支持状态 | 已验证路径 |
+| --- | --- | --- |
+| FTP 主动模式（PORT/EPRT） | 不支持 | 需要服务端反向连接访客，不属于本适配模型 |
+| FTP 被动 PASV | 支持 | curl 真实客户端登录、列目录、上传、下载、重命名、删除 |
+| FTP 被动 EPSV | 支持 | curl 真实客户端列目录与数据连接 |
+| 显式 FTPS（AUTH TLS） | 支持被动模式 | curl `--ssl-reqd`，TLS 控制/数据连接、登录、列目录、上传、下载；默认 EPSV 路径 |
+| 隐式 FTPS | 支持被动 PASV | TLS 控制/数据连接、登录、列目录 |
+
+客户端面板选择 **FTP 控制连接** 模板，填写控制端口（通常 21）和被动端口范围（例如 50000-50100）。
+保存后 Tunnel 会创建一条控制 TCP 隧道和每个被动端口对应的一条 TCP 隧道；整个端口组可一起启用、停用和删除。
+每个组最多允许 128 个被动端口。
+
+必须同时配置内网 FTP 服务使用完全相同的被动端口范围，并让服务端 allowPorts 与防火墙放行控制端口和被动端口。例如 vsftpd：
+
+```ini
+pasv_enable=YES
+pasv_min_port=50000
+pasv_max_port=50100
+pasv_address=<服务端公网 IPv4 地址>
+# 若使用域名：
+pasv_addr_resolve=YES
+pasv_address=ftp.example.com
+```
+
+- PASV 响应中的公网地址由内网 FTP 服务端配置；Tunnel 不解析或改写 FTP 控制命令。
+- EPSV 不在响应中携带 IP，客户端使用控制连接的对端地址。
+- 被动端口必须固定且与 Tunnel 映射范围一致；动态随机端口、FTP 主动模式不在此适配范围。
+- FTPS 控制/数据 TLS 可通过 TCP 隧道透明传输，但 Tunnel 不终止 TLS，也无法修正加密控制流中的地址。
+- **显式 FTPS（AUTH TLS）已通过 curl 真实客户端验证登录、目录列表、上传和下载；隐式 FTPS 已验证 TLS 控制/数据连接、登录和目录列表。** 具体覆盖范围见上方支持矩阵。
+- 显式 FTPS 通常使用控制端口 21；隐式 FTPS 常用 990，需要把模板控制端口改为 990。
+
+服务端 `allowPorts` 示例：
+
+```json
+{
+  "allowPorts": "21,50000-50100"
+}
+```
+
+若使用隐式 FTPS，应将控制端口 990 也加入 allowPorts。公网防火墙/安全组同样需要开放对应 TCP 端口范围。
+FTP 服务端应限制被动端口范围，不要把整个高位端口段无差别开放。
+
+应用协议模板（SSH、数据库、DNS、NTP、WireGuard 等）只预设传输类型和默认端口，
+Tunnel 不解析这些应用协议。DNS 的 UDP 53 与 TCP 53 是两条独立隧道；
+Syslog UDP 514 与 TCP Syslog 同理。WireGuard 使用 UDP 模板，不代表 Tunnel 实现 VPN 协议栈。
+
+
+
 ---
 
 ## 五、域名路由（可选）
@@ -287,8 +397,9 @@ HTTP/HTTPS 类型不走远端端口，而是共用服务端的 80/443，按域�
 ```json
 {
   "subDomainHost": "example.com",
-  "vhostHttpPort": 80,
-  "vhostHttpsPort": 443
+  "vhostBindAddr": "127.0.0.1",
+  "vhostHttpPort": 8090,
+  "vhostHttpsPort": 8443
 }
 ```
 
