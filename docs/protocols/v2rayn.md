@@ -56,7 +56,9 @@ Xray / sing-box inbound
 4. 保存后会自动生成订阅 URL。将 URL 添加到 v2rayN 的订阅分组并更新，即可导入启用的 VLESS 节点；也可以复制单节点 `vless://` 分享链接。
 5. 删除最后一个节点会撤销订阅令牌；点击“轮换订阅令牌”会立即使旧订阅 URL 失效。
 
-订阅端点为 `GET /sub/vless/{token}`，返回标准 Base64 编码的换行分隔 VLESS 分享链接。订阅令牌使用 256-bit 随机值，订阅响应设置 `Cache-Control: no-store`。**订阅 URL 等同于访问凭据**，请仅通过 HTTPS 反向代理公开服务端面板，并避免把链接发给不可信的人。服务端面板默认只监听 `127.0.0.1`；可沿用已有 Nginx 面板反向代理路径，并确保代理设置 `Host` 与 `X-Forwarded-Proto` 请求头。
+订阅端点为 `GET /sub/vless/{token}`，返回标准 Base64 编码的换行分隔 VLESS 分享链接。订阅令牌使用 256-bit 随机值，订阅响应设置 `Cache-Control: no-store`。**订阅 URL 等同于访问凭据**，请仅通过 HTTPS 反向代理公开服务端面板，并避免把链接发给不可信的人。
+
+服务端面板默认只监听 `127.0.0.1:7500`。可将 `deploy/nginx-tunnel-dashboard.conf` 复制到 Nginx 的 `http` 配置目录，按实际域名和证书修改后加载。该示例默认使用 `8444/tcp`，避免与 Tunnel 的 `443/tcp` HTTPS stream 入口冲突；因此请从 `https://panel.example.com:8444` 登录并复制订阅 URL。Nginx 必须转发原始 `Host`（包括非标准端口）和 `X-Forwarded-Proto`，服务端才能生成可由外部 v2rayN 访问的 HTTPS 订阅地址，并为登录 Cookie 设置 `Secure`。不要直接把面板的 7500 端口暴露到公网。
 
 VLESS 节点 UUID 与 REALITY 参数保存在服务端 `server.json`（配置文件原子写入权限为 0600）。通用 `/api/config` 不返回节点凭据；节点管理 API 需要服务端面板登录。订阅节点仅允许关联当前在线、使用 VLESS + REALITY TCP 模板且配置固定远端端口的隧道。
 
