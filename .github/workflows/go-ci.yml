@@ -97,7 +97,7 @@ jobs:
       - name: Validate Nginx HTTP and HTTPS stream configuration
         run: |
           sudo apt-get update
-          sudo apt-get install -y nginx-full
+          sudo apt-get install -y nginx-full wireguard-tools iproute2 iputils-ping
           cat > /tmp/tunnel-nginx.conf <<EOF
           include /etc/nginx/modules-enabled/*.conf;
           events {}
@@ -108,6 +108,41 @@ jobs:
           include $GITHUB_WORKSPACE/deploy/nginx-tunnel-stream.conf;
           EOF
           sudo nginx -t -c /tmp/tunnel-nginx.conf
+
+      - name: Load WireGuard kernel module
+        run: sudo modprobe wireguard || true
+
+      - name: Verify real WireGuard handshake over UDP tunnel
+        run: |
+          sudo env PATH="$PATH" TUNNEL_REQUIRE_WIREGUARD=1 \
+            go test ./test/integration -run '^TestWireGuardHandshakeThroughUDPTunnel
+  cross-build:
+    name: Build ${{ matrix.goos }} / ${{ matrix.goarch }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        goos: [linux, windows, darwin]
+        goarch: [amd64, arm64]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Cross compile all packages
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: 0
+        run: go build ./...
+ -count=1 -v
 
   cross-build:
     name: Build ${{ matrix.goos }} / ${{ matrix.goarch }}
