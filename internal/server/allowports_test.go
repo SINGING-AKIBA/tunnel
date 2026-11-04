@@ -475,7 +475,6 @@ func TestControlRejectsProxyRegistrationAfterClose(t *testing.T) {
 	if ctl.ProxyCount() != 0 {
 		t.Fatalf("关闭后的控制连接不应保留隧道，当前数量 %d", ctl.ProxyCount())
 	}
-	_ = listener.SetDeadline(time.Now().Add(100 * time.Millisecond))
 	if _, err := listener.Accept(); err == nil {
 		t.Fatal("拒绝登记时必须关闭已经创建的监听器")
 	}
