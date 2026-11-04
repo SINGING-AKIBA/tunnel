@@ -387,11 +387,15 @@ func TestGetWorkConnClosesConnectionRacingCancellationAfterDispatch(t *testing.T
 	defer ctl.conn.Close()
 	defer peer.Close()
 
+	type result struct {
+		conn net.Conn
+		err  error
+	}
 	cancel := make(chan struct{})
-	errResult := make(chan error, 1)
+	resultCh := make(chan result, 1)
 	go func() {
-		_, err := s.GetWorkConnWithCancel(ctl, "test", time.Hour, cancel)
-		errResult <- err
+		conn, err := s.GetWorkConnWithCancel(ctl, "test", time.Hour, cancel)
+		resultCh <- result{conn: conn, err: err}
 	}()
 
 	request, err := msg.ReadMsg(peer)
@@ -406,8 +410,8 @@ func TestGetWorkConnClosesConnectionRacingCancellationAfterDispatch(t *testing.T
 		close(handlerDone)
 	}()
 
-	// 等待 handleWorkConn 已经取走 pending 项，此时投递方持有接收状态，
-	// 再取消请求，稳定覆盖「回连已到达与取消同时发生」的竞态窗口。
+	// 回连取走 pending 项后，连接交付与取消可能同时就绪。
+	// 两种结果都合法：交付先完成时由调用方负责关闭；取消先完成时服务端负责关闭。
 	deadline := time.Now().Add(time.Second)
 	for {
 		s.pendingMu.Lock()
@@ -425,9 +429,15 @@ func TestGetWorkConnClosesConnectionRacingCancellationAfterDispatch(t *testing.T
 
 	close(cancel)
 	select {
-	case err := <-errResult:
-		if err == nil {
-			t.Fatal("取消工作连接请求应返回错误")
+	case got := <-resultCh:
+		if got.err == nil {
+			if got.conn == nil {
+				t.Fatal("成功交付工作连接时不能返回 nil")
+			}
+			_ = got.conn.Close()
+		} else if got.conn != nil {
+			_ = got.conn.Close()
+			t.Fatalf("工作连接请求失败时不应返回连接: %v", got.err)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("取消工作连接请求未及时返回")
@@ -435,9 +445,9 @@ func TestGetWorkConnClosesConnectionRacingCancellationAfterDispatch(t *testing.T
 
 	_ = workClient.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
 	if _, err := workClient.Read(make([]byte, 1)); err == nil {
-		t.Fatal("与取消竞态的迟到工作连接必须关闭")
+		t.Fatal("交付/取消竞态结束后，工作连接必须由所有者关闭")
 	} else if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
-		t.Fatalf("迟到工作连接未及时释放: %v", err)
+		t.Fatalf("竞态工作连接未及时释放: %v", err)
 	}
 
 	select {
@@ -448,6 +458,41 @@ func TestGetWorkConnClosesConnectionRacingCancellationAfterDispatch(t *testing.T
 	_ = workClient.Close()
 }
 
+func TestGetWorkConnClosesConnectionArrivingAfterTimeout(t *testing.T) {
+	s := newWorkConnTestServer(t)
+	ctl, peer := newWorkConnTestControl(s)
+	defer ctl.conn.Close()
+	defer peer.Close()
+
+	resultCh := make(chan error, 1)
+	go func() {
+		_, err := s.GetWorkConnWithCancel(ctl, "test", 20*time.Millisecond, nil)
+		resultCh <- err
+	}()
+
+	request, err := msg.ReadMsg(peer)
+	if err != nil {
+		t.Fatalf("读取工作连接请求失败: %v", err)
+	}
+	select {
+	case err := <-resultCh:
+		if err == nil || !strings.Contains(err.Error(), "超时") {
+			t.Fatalf("等待工作连接应以超时结束，得到 %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("工作连接请求没有按时超时")
+	}
+
+	workServer, workClient := net.Pipe()
+	defer workClient.Close()
+	s.handleWorkConn(workServer, &msg.Message{RunID: request.RunID})
+	_ = workClient.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+	if _, err := workClient.Read(make([]byte, 1)); err == nil {
+		t.Fatal("超时后到达的工作连接必须立即关闭")
+	} else if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+		t.Fatalf("超时后的迟到工作连接没有及时释放: %v", err)
+	}
+}
 func TestControlRejectsProxyRegistrationAfterClose(t *testing.T) {
 	s := newWorkConnTestServer(t)
 	ctl, peer := newWorkConnTestControl(s)
