@@ -189,14 +189,6 @@
       </div>
       <div class="card">
         <form id="configForm" novalidate>
-          <div class="field">
-          <label class="field__label" for="pTemplate">应用协议模板</label>
-          <select class="select" id="pTemplate">
-            <option value="">自定义 TCP / UDP / HTTP / HTTPS</option>
-          </select>
-          <div class="field__hint" id="pTemplateHint">选择常见服务可自动填充传输类型与内网端口；模板不代表 Tunnel 实现了应用层协议。</div>
-        </div>
-
         <div class="form-grid">
             <div class="field">
               <label class="field__label" for="cfgServerAddr">服务端地址<span class="req">*</span></label>
@@ -287,6 +279,14 @@
     <form id="proxyForm" novalidate>
       <div class="modal__body">
         <input type="hidden" id="proxyMode" value="add">
+
+        <div class="field">
+          <label class="field__label" for="pTemplate">应用协议模板</label>
+          <select class="select" id="pTemplate">
+            <option value="">自定义 TCP / UDP / HTTP / HTTPS</option>
+          </select>
+          <div class="field__hint" id="pTemplateHint">选择常见服务可自动填充传输类型与内网端口；模板不代表 Tunnel 实现了应用层协议。</div>
+        </div>
 
         <div class="form-grid">
           <div class="field">
