@@ -94,12 +94,16 @@ func TestWireGuardHandshakeThroughUDPTunnel(t *testing.T) {
 	serverPrivate, serverPublic := wireGuardKeyPair(t)
 	clientPrivate, clientPublic := wireGuardKeyPair(t)
 	keyDir := t.TempDir()
-	serverKeyPath := filepath.Join(keyDir, "server.key")
-	clientKeyPath := filepath.Join(keyDir, "client.key")
-	if err := os.WriteFile(serverKeyPath, []byte(serverPrivate+"\n"), 0o600); err != nil {
+	// wg 子进程需要独立打开密钥文件；测试目录与临时密钥只在本次隔离 CI 作业中存在。
+	if err := os.Chmod(keyDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(clientKeyPath, []byte(clientPrivate+"\n"), 0o600); err != nil {
+	serverKeyPath := filepath.Join(keyDir, "server.key")
+	clientKeyPath := filepath.Join(keyDir, "client.key")
+	if err := os.WriteFile(serverKeyPath, []byte(serverPrivate+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(clientKeyPath, []byte(clientPrivate+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
