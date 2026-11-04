@@ -164,13 +164,9 @@ sudo nginx -t && sudo systemctl reload nginx
 ```
 
 配置默认使用独立的 `8444/tcp`，避免与下方 `deploy/nginx-tunnel-stream.conf` 占用的
-`443/tcp` 冲突。它使用 `$http_host` 保留非标准端口，服务端生成的订阅 URL 会包含
-`:8444`。如果 443 未被 Tunnel stream 使用，可以将配置中的监听端口改成 443。
-
-面板的 `/sub/vless/{token}` 订阅路径会随根路径一起代理到本机面板。该示例使用独立的
-`8444/tcp`，避免与 `deploy/nginx-tunnel-stream.conf` 占用的 `443/tcp` 冲突；请通过
+`443/tcp` 冲突。它使用 `$http_host` 保留非标准端口；请通过
 `https://panel.example.com:8444` 打开面板并复制订阅 URL。如果 443 未被 Tunnel stream 使用，
-可以把示例端口改成 443 并相应省略 URL 端口；如果通过 SSH 隧道访问，
+可以将配置中的监听端口改成 443，并使用不带端口的 HTTPS URL。通过 SSH 隧道访问时，
 面板会按浏览器请求的 Host 生成 localhost 地址，不适合外部 v2rayN 使用。
 
 必须让面板直接对外监听时，才考虑把 `dashboardAddr` 改为 `0.0.0.0`，**并且**
