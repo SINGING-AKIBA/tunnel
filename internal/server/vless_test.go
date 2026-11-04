@@ -202,7 +202,6 @@ func TestVLESSConfigAPIDoesNotExposeNodeSecrets(t *testing.T) {
 	}
 }
 
-
 func TestVLESSNodeValidationRejectsMalformedParameters(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -317,7 +316,6 @@ func TestVLESSUUIDEndpointGeneratesVersionFourUUID(t *testing.T) {
 		t.Fatalf("生成的 UUID 不是 RFC 4122 v4: %q", response.UUID)
 	}
 }
-
 
 func TestLoginCookieSecureWhenBehindHTTPSReverseProxy(t *testing.T) {
 	cfg := config.DefaultServerConfig()

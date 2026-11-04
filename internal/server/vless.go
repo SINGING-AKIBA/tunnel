@@ -470,7 +470,6 @@ func validRealityPublicKey(value string) bool {
 	return err == nil && len(decoded) == 32
 }
 
-
 // requestUsesHTTPS recognizes direct TLS and a trusted reverse proxy's forwarded scheme.
 func requestUsesHTTPS(r *http.Request) bool {
 	if r.TLS != nil {

@@ -128,7 +128,6 @@ func TestLegacyServerConfigWithoutVhostBindAddrRemainsCompatible(t *testing.T) {
 	}
 }
 
-
 // TestServerConfigGetReturnsDeepSnapshot 确保 VLESS 节点切片不会通过配置快照泄漏可变引用。
 func TestServerConfigGetReturnsDeepSnapshot(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "server.json")
