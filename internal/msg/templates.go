@@ -13,7 +13,7 @@ type ProxyTemplate struct {
 func ProxyTemplates() []ProxyTemplate {
 	return []ProxyTemplate{
 		{ID: "ssh", Name: "SSH / SFTP", Type: "tcp", Port: 22, Description: "SSH 远程终端与 SFTP 文件传输，共用 TCP 22"},
-		{ID: "ftp-control", Name: "FTP / FTPS 被动模式", Type: "tcp", Port: 21, Description: "控制连接与被动数据端口组；FTP 服务端仍需配置 PASV 地址和范围，FTPS 需单独验证"},
+		{ID: "ftp-control", Name: "FTP / FTPS 被动模式", Type: "tcp", Port: 21, Description: "控制连接与被动数据端口组；FTP 服务端需配置 PASV 地址和范围，主动模式不支持"},
 		{ID: "mysql", Name: "MySQL", Type: "tcp", Port: 3306, Description: "MySQL 数据库"},
 		{ID: "postgresql", Name: "PostgreSQL", Type: "tcp", Port: 5432, Description: "PostgreSQL 数据库"},
 		{ID: "redis", Name: "Redis", Type: "tcp", Port: 6379, Description: "Redis 服务"},
