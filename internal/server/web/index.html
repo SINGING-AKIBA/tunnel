@@ -34,6 +34,9 @@
       </button>
 
       <div class="nav__group">管理</div>
+      <button class="nav__item" data-view="vless">
+        <span data-icon="link"></span>VLESS 订阅
+      </button>
       <button class="nav__item" data-view="config">
         <span data-icon="settings"></span>服务端配置
       </button>
@@ -136,6 +139,128 @@
       </div>
       <div class="card" style="padding:0;overflow:hidden">
         <div id="proxiesBody"></div>
+      </div>
+    </section>
+
+    <!-- ---------- VLESS 订阅 ---------- -->
+    <section class="view hidden" data-view-panel="vless">
+      <div class="topbar">
+        <div>
+          <div class="topbar__title">VLESS + REALITY 订阅</div>
+          <div class="topbar__sub">配置节点后生成 v2rayN 可直接导入的 Base64 订阅</div>
+        </div>
+        <div class="topbar__spacer"></div>
+        <button class="btn btn--secondary btn--sm" data-refresh="vless"><span data-icon="refresh"></span>刷新</button>
+      </div>
+
+      <div class="card">
+        <div class="card__head">
+          <div>
+            <div class="card__title">v2rayN 订阅地址</div>
+            <div class="card__sub">只返回启用的 VLESS 节点；令牌可轮换，旧链接会立即失效</div>
+          </div>
+        </div>
+        <div class="field">
+          <label class="field__label" for="vlessSubscriptionURL">订阅 URL</label>
+          <div class="row">
+            <input class="input input--mono" id="vlessSubscriptionURL" readonly placeholder="保存第一个节点后自动生成" style="flex:1;min-width:0">
+            <button class="btn btn--secondary" type="button" id="copyVlessSubscriptionBtn" disabled><span data-icon="copy"></span>复制</button>
+          </div>
+          <div class="field__hint">建议通过 HTTPS 反向代理访问服务端面板；订阅 URL 是访问凭据，不要公开分享。</div>
+        </div>
+        <div class="row" style="margin-top:var(--space-3)">
+          <button class="btn btn--secondary btn--sm" type="button" id="rotateVlessSubscriptionBtn" disabled>轮换订阅令牌</button>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:var(--space-4)">
+        <div class="card__head">
+          <div>
+            <div class="card__title" id="vlessFormTitle">添加 VLESS + REALITY 节点</div>
+            <div class="card__sub">先在客户端面板建立 VLESS + REALITY (TCP) 固定端口映射，再在这里填写 Xray 入站参数</div>
+          </div>
+        </div>
+        <form id="vlessNodeForm" novalidate>
+          <input type="hidden" id="vlessOriginalName">
+          <div class="form-grid">
+            <div class="field">
+              <label class="field__label" for="vlessName">节点名称<span class="req">*</span></label>
+              <input class="input" id="vlessName" maxlength="64" required placeholder="例如：东京入口">
+            </div>
+            <div class="field">
+              <label class="field__label" for="vlessServerAddress">公网地址<span class="req">*</span></label>
+              <input class="input input--mono" id="vlessServerAddress" required placeholder="proxy.example.com">
+              <div class="field__hint">v2rayN 连接的 Tunnel Server 公网 IP 或域名，不含端口</div>
+            </div>
+            <div class="field">
+              <label class="field__label" for="vlessRemotePort">VLESS TCP 隧道<span class="req">*</span></label>
+              <select class="select" id="vlessRemotePort" required></select>
+              <div class="field__hint">只显示在线且使用固定远端端口的 VLESS + REALITY 模板</div>
+            </div>
+            <div class="field">
+              <label class="field__label" for="vlessUUID">UUID<span class="req">*</span></label>
+              <div class="row">
+                <input class="input input--mono" id="vlessUUID" required placeholder="xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx" style="flex:1;min-width:0">
+                <button class="btn btn--secondary btn--sm" type="button" id="generateVlessUUIDBtn">生成</button>
+              </div>
+            </div>
+            <div class="field">
+              <label class="field__label" for="vlessFlow">Flow</label>
+              <select class="select" id="vlessFlow">
+                <option value="xtls-rprx-vision">xtls-rprx-vision</option>
+                <option value="">无</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="field__label" for="vlessServerName">REALITY SNI<span class="req">*</span></label>
+              <input class="input input--mono" id="vlessServerName" required placeholder="www.example.com">
+            </div>
+            <div class="field">
+              <label class="field__label" for="vlessPublicKey">REALITY Public Key<span class="req">*</span></label>
+              <input class="input input--mono" id="vlessPublicKey" required placeholder="Xray REALITY publicKey">
+            </div>
+            <div class="field">
+              <label class="field__label" for="vlessShortID">REALITY Short ID</label>
+              <input class="input input--mono" id="vlessShortID" placeholder="例如：0123456789abcdef" maxlength="16">
+            </div>
+            <div class="field">
+              <label class="field__label" for="vlessFingerprint">Fingerprint</label>
+              <select class="select" id="vlessFingerprint">
+                <option value="chrome">chrome</option>
+                <option value="firefox">firefox</option>
+                <option value="safari">safari</option>
+                <option value="edge">edge</option>
+                <option value="randomized">randomized</option>
+                <option value="ios">ios</option>
+                <option value="android">android</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="field__label" for="vlessSpiderX">SpiderX</label>
+              <input class="input input--mono" id="vlessSpiderX" placeholder="/">
+            </div>
+            <div class="field">
+              <label class="checkbox-row" style="margin-top:28px">
+                <input type="checkbox" id="vlessEnabled" checked><span>加入订阅</span>
+              </label>
+            </div>
+          </div>
+          <div id="vlessFormMsg" class="hidden" style="margin:var(--space-4) 0"></div>
+          <div class="row" style="margin-top:var(--space-3)">
+            <button class="btn btn--primary" id="saveVlessNodeBtn" type="submit"><span data-icon="check"></span>保存节点</button>
+            <button class="btn btn--secondary" id="resetVlessNodeBtn" type="button">新建节点</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="card" style="margin-top:var(--space-4);padding:0;overflow:hidden">
+        <div class="card__head" style="padding:var(--space-4)">
+          <div>
+            <div class="card__title">已配置节点</div>
+            <div class="card__sub">节点凭据保存在服务端配置文件中，不会通过 Tunnel 客户端控制连接传输</div>
+          </div>
+        </div>
+        <div id="vlessNodesBody"></div>
       </div>
     </section>
 

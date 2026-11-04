@@ -2,9 +2,9 @@
 
 ## 支持边界
 
-Tunnel 是透明 TCP/UDP 端口映射工具，不实现 VLESS、VMess、Trojan 或 Shadowsocks 协议栈。第一阶段通过通用 TCP 隧道承载代理服务端的 TCP 入站；认证、加密、路由和代理协议解析仍由 Xray、sing-box 或其他代理服务端负责。
+Tunnel 是透明 TCP/UDP 端口映射工具，不实现 VLESS、VMess、Trojan 或 Shadowsocks 协议栈。通用 TCP 隧道承载代理服务端的 TCP 入站；认证、加密、路由和代理协议解析仍由 Xray、sing-box 或其他代理服务端负责。
 
-TLS 与 REALITY 字节流会原样转发。Tunnel 不持有 UUID、密码、REALITY private key/public key、short ID，也不终止 TLS。
+VLESS + REALITY 订阅管理只负责保存节点分享所需的 UUID、REALITY public key 等参数并生成 v2rayN 分享链接，不实现代理协议，也不接触 REALITY private key。节点凭据保存在服务端配置文件（权限 0600），不会通过 Tunnel 客户端控制连接传输。TLS 与 REALITY 字节流仍由 Tunnel 原样透传，不终止 TLS。
 
 ## 拓扑
 
@@ -47,6 +47,18 @@ Xray / sing-box inbound
 4. 远端端口建议手动指定为固定端口，并确认该端口在服务端 `allowPorts` 范围内且没有被占用。若使用自动分配，必须从面板读取最终分配端口。
 5. 在公网 Tunnel Server 所在主机和云防火墙中放行该远端 TCP 端口。
 6. 在 v2rayN 节点配置中，将服务器地址改为 Tunnel Server 的公网 IP/域名，将端口改为 Tunnel 远端端口。UUID、密码、加密方式、flow、SNI、REALITY public key、short ID 等参数保持与代理服务端配置一致。
+
+## VLESS + REALITY 节点与 v2rayN 订阅
+
+1. 在客户端面板新增 **V2RayN · VLESS + REALITY (TCP)** 映射，建议设置固定远端 TCP 端口（不要使用自动分配端口）。
+2. 确认服务端 `allowPorts` 和防火墙已放行该远端 TCP 端口。
+3. 打开服务端管理面板的 **VLESS 订阅** 页面，选择对应的在线 VLESS 隧道，填写公网地址、UUID、REALITY SNI、Public Key、Short ID、Flow 和 Fingerprint。
+4. 保存后会自动生成订阅 URL。将 URL 添加到 v2rayN 的订阅分组并更新，即可导入启用的 VLESS 节点；也可以复制单节点 `vless://` 分享链接。
+5. 删除最后一个节点会撤销订阅令牌；点击“轮换订阅令牌”会立即使旧订阅 URL 失效。
+
+订阅端点为 `GET /sub/vless/{token}`，返回标准 Base64 编码的换行分隔 VLESS 分享链接。订阅令牌使用 256-bit 随机值，订阅响应设置 `Cache-Control: no-store`。**订阅 URL 等同于访问凭据**，请仅通过 HTTPS 反向代理公开服务端面板，并避免把链接发给不可信的人。服务端面板默认只监听 `127.0.0.1`；可沿用已有 Nginx 面板反向代理路径，并确保代理设置 `Host` 与 `X-Forwarded-Proto` 请求头。
+
+VLESS 节点 UUID 与 REALITY 参数保存在服务端 `server.json`（配置文件原子写入权限为 0600）。通用 `/api/config` 不返回节点凭据；节点管理 API 需要服务端面板登录。订阅节点仅允许关联当前在线、使用 VLESS + REALITY TCP 模板且配置固定远端端口的隧道。
 
 ## 协议注意事项
 
