@@ -342,10 +342,16 @@
         return clone(cfg);
       },
 
-      async saveConfig(next) {
+      async saveConfig(request) {
         await delay(460);
+        const next = request && request.config ? request.config : request;
+        const baseline = request && request.config ? request.baseline : null;
         const needRestart = next.dashboardPort !== cfg.dashboardPort;
-        cfg = Object.assign({}, cfg, next);
+        const merged = Object.assign({}, cfg);
+        Object.keys(next).forEach(function (key) {
+          if (!baseline || next[key] !== baseline[key]) merged[key] = next[key];
+        });
+        cfg = merged;
         if (cfg.token === '********' || !cfg.token) cfg.token = '********';
         if (cfg.dashboardPwd === '********' || !cfg.dashboardPwd) cfg.dashboardPwd = '********';
         state.serverAddr = cfg.serverAddr + ':' + cfg.serverPort;
@@ -954,12 +960,14 @@
   const configForm = document.getElementById('configForm');
   const configMsg = document.getElementById('configMsg');
   let configLoaded = false;
+  let configBaseline = null;
 
   async function loadConfig() {
     if (!configLoaded) A.progressStart();
     try {
       const c = await DS.getConfig();
       configLoaded = true;
+      configBaseline = Object.assign({}, c);
       document.getElementById('cfgServerAddr').value = c.serverAddr || '';
       document.getElementById('cfgServerPort').value = c.serverPort || '';
       document.getElementById('cfgToken').value = c.token || '';
@@ -1017,7 +1025,11 @@
     const btn = document.getElementById('saveConfigBtn');
     A.btnLoading(btn, true);
     try {
-      const res = await DS.saveConfig(payload);
+      const res = await DS.saveConfig({
+        baseline: configBaseline || {},
+        config: payload,
+      });
+      configBaseline = Object.assign({}, configBaseline || {}, payload);
       if (res && res.needRestart) {
         configMsg.innerHTML = '<div class="inline-error" style="background:var(--color-warning-bg);border-color:color-mix(in srgb,var(--color-warning) 30%,transparent)">' +
           '<span class="inline-error__icon" style="color:#B45309">' + A.svg('warn', 16) + '</span>' +
