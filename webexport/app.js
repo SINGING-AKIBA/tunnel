@@ -1026,10 +1026,10 @@
     A.btnLoading(btn, true);
     try {
       const res = await DS.saveConfig({
-        baseline: configBaseline || {},
+        baseline: configBaseline || null,
         config: payload,
       });
-      configBaseline = Object.assign({}, configBaseline || {}, payload);
+      configBaseline = Object.assign({}, configBaseline || null, payload);
       if (res && res.needRestart) {
         configMsg.innerHTML = '<div class="inline-error" style="background:var(--color-warning-bg);border-color:color-mix(in srgb,var(--color-warning) 30%,transparent)">' +
           '<span class="inline-error__icon" style="color:#B45309">' + A.svg('warn', 16) + '</span>' +
