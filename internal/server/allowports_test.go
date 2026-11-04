@@ -480,3 +480,61 @@ func TestControlRejectsProxyRegistrationAfterClose(t *testing.T) {
 		t.Fatal("拒绝登记时必须关闭已经创建的监听器")
 	}
 }
+
+func TestUpdateServerSettingsMergesChangesAgainstBaseline(t *testing.T) {
+	store, err := config.NewStore(filepath.Join(t.TempDir(), "server.json"), config.DefaultServerConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := store.Get()
+
+	// 模拟另一个管理请求先更新了端口策略。
+	if err := store.Update(func(cfg *config.ServerConfig) {
+		cfg.AllowPorts = "20000-20100"
+		cfg.MaxPortsPerClient = 12
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	incoming := baseline
+	incoming.BindPort = 7123
+	incoming.DashboardPwd = "********"
+	incoming.Token = "********"
+	needRestart, err := updateServerSettings(store, baseline, incoming)
+	if err != nil {
+		t.Fatalf("合并服务端设置失败: %v", err)
+	}
+	if !needRestart {
+		t.Fatal("修改 bindPort 应提示需要重启")
+	}
+
+	got := store.Get()
+	if got.BindPort != 7123 {
+		t.Fatalf("未应用页面修改的 bindPort: %d", got.BindPort)
+	}
+	if got.AllowPorts != "20000-20100" || got.MaxPortsPerClient != 12 {
+		t.Fatalf("旧页面快照覆盖了并发更新的端口策略: %+v", got)
+	}
+	if got.Token != baseline.Token || got.DashboardPwd != baseline.DashboardPwd {
+		t.Fatal("密码占位符不应覆盖当前凭据")
+	}
+}
+
+func TestUpdateServerSettingsRequiresRestartForBindAddresses(t *testing.T) {
+	store, err := config.NewStore(filepath.Join(t.TempDir(), "server.json"), config.DefaultServerConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseline := store.Get()
+	incoming := baseline
+	incoming.BindAddr = "127.0.0.1"
+	incoming.DashboardAddr = "0.0.0.0"
+
+	needRestart, err := updateServerSettings(store, baseline, incoming)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !needRestart {
+		t.Fatal("修改 bindAddr 或 dashboardAddr 应提示需要重启")
+	}
+}
