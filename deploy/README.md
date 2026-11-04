@@ -83,6 +83,7 @@ sudo -u tunnel ./tunnel-server -gen-config -c /opt/tunnel/server.json
   "bindAddr": "0.0.0.0",
   "bindPort": 7000,
   "dashboardAddr": "127.0.0.1",
+  "vhostBindAddr": "127.0.0.1",
   "dashboardPort": 7500,
   "dashboardUser": "admin",
   "dashboardPwd": "<随机生成>",
