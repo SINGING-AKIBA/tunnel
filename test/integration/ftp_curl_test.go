@@ -43,6 +43,12 @@ func newCurlFTPServer(t *testing.T, controlPort, passiveStart, passiveEnd int, t
 	if err != nil {
 		t.Fatalf("启动测试 FTP 控制服务失败: %v", err)
 	}
+	return newCurlFTPServerWithControl(t, control, passiveStart, passiveEnd, tlsConfig)
+}
+
+// newCurlFTPServerWithControl 允许测试显式 FTPS 与隐式 FTPS 两种控制连接入口。
+func newCurlFTPServerWithControl(t *testing.T, control net.Listener, passiveStart, passiveEnd int, tlsConfig *tls.Config) *curlFTPServer {
+	t.Helper()
 	s := &curlFTPServer{
 		control: control,
 		passive: make(map[int]*net.TCPListener),
@@ -666,6 +672,45 @@ func TestFTPRealClientPASVEPSVFileOperationsAndConcurrentSessions(t *testing.T) 
 	}
 	_ = second.Close()
 	_ = third.Close()
+}
+
+func TestImplicitFTPSCurlThroughTunnel(t *testing.T) {
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("当前环境未安装 curl，跳过隐式 FTPS 客户端集成测试")
+	}
+	passivePort := freeLoopbackPairPort(t)
+	controlPort := freeLoopbackPairPort(t)
+	for controlPort == passivePort {
+		controlPort = freeLoopbackPairPort(t)
+	}
+	tlsConfig := testFTPSConfig(t)
+	control, err := tls.Listen("tcp", net.JoinHostPort("127.0.0.2", strconv.Itoa(controlPort)), tlsConfig)
+	if err != nil {
+		t.Fatalf("启动隐式 FTPS 控制服务失败: %v", err)
+	}
+	newCurlFTPServerWithControl(t, control, passivePort, passivePort, tlsConfig)
+	startFTPCurlTunnel(t, "ftps-implicit-curl", controlPort, passivePort, passivePort)
+
+	baseURL := fmt.Sprintf("ftps://127.0.0.1:%d/", controlPort)
+	listing := runCurlFTP(t, "--insecure", "--list-only", baseURL)
+	if !strings.Contains(string(listing), "seed.txt") {
+		t.Fatalf("隐式 FTPS 目录列表缺少预置文件: %s", listing)
+	}
+	source := filepath.Join(t.TempDir(), "implicit-secure.txt")
+	want := []byte("implicit FTPS control and data TLS\n")
+	if err := os.WriteFile(source, want, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runCurlFTP(t, "--insecure", "--upload-file", source, baseURL+"implicit-secure.txt")
+	download := filepath.Join(t.TempDir(), "implicit-secure-download.txt")
+	runCurlFTP(t, "--insecure", "--output", download, baseURL+"implicit-secure.txt")
+	got, err := os.ReadFile(download)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(want) {
+		t.Fatalf("隐式 FTPS 下载内容不一致: got=%q want=%q", got, want)
+	}
 }
 
 func TestExplicitFTPSCurlThroughTunnel(t *testing.T) {
