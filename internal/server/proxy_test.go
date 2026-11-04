@@ -288,3 +288,58 @@ func TestAcceptVHostHTTPBoundsIdleHandshakes(t *testing.T) {
 		t.Fatal("关闭监听器后 HTTP accept 循环未退出")
 	}
 }
+
+func TestProxyUDPSessionRefreshAndRemoval(t *testing.T) {
+	workConn, peer := net.Pipe()
+	defer peer.Close()
+	session := &udpSession{workConn: workConn, lastUse: time.Now().Add(-2 * time.Minute)}
+	proxy := &Proxy{
+		closeCh:     make(chan struct{}),
+		udpSessions: map[string]*udpSession{"visitor": session},
+	}
+
+	now := time.Now()
+	if !proxy.touchUDPSession("visitor", session, now) {
+		t.Fatal("当前 UDP 会话应允许刷新活动时间")
+	}
+	if !session.lastUse.Equal(now) {
+		t.Fatalf("UDP 会话活动时间未刷新: got=%s want=%s", session.lastUse, now)
+	}
+
+	proxy.removeUDPSession("visitor", session)
+	if _, ok := proxy.udpSessions["visitor"]; ok {
+		t.Fatal("工作连接结束后应立即从会话表移除")
+	}
+	_ = peer.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := peer.Read(make([]byte, 1)); err == nil {
+		t.Fatal("移除 UDP 会话时应关闭对应工作连接")
+	}
+}
+
+func TestProxyUDPSessionRefreshRejectsReplacedSession(t *testing.T) {
+	oldWork, oldPeer := net.Pipe()
+	newWork, newPeer := net.Pipe()
+	defer oldPeer.Close()
+	defer newPeer.Close()
+	oldSession := &udpSession{workConn: oldWork, lastUse: time.Now()}
+	newSession := &udpSession{workConn: newWork, lastUse: time.Now()}
+	proxy := &Proxy{
+		closeCh:     make(chan struct{}),
+		udpSessions: map[string]*udpSession{"visitor": newSession},
+	}
+
+	if proxy.touchUDPSession("visitor", oldSession, time.Now()) {
+		t.Fatal("已被替换的旧会话不能刷新新会话状态")
+	}
+	proxy.removeUDPSession("visitor", oldSession)
+	if proxy.udpSessions["visitor"] != newSession {
+		t.Fatal("清理旧会话不能删除同源地址的新会话")
+	}
+	_ = newPeer.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
+	if _, err := newPeer.Read(make([]byte, 1)); err == nil {
+		t.Fatal("清理旧会话不能关闭新会话工作连接")
+	} else if netErr, ok := err.(net.Error); !ok || !netErr.Timeout() {
+		t.Fatalf("新会话工作连接应保持打开，得到 %v", err)
+	}
+	proxy.Close()
+}
