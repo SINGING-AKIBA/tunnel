@@ -333,6 +333,76 @@ func (d *Dashboard) handleLogs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"logs": log.Entries(n)})
 }
 
+// updateServerSettings 将面板提交的完整配置快照合并到最新 Store 状态。
+//
+// baseline 是页面读取配置时的快照；只应用相对 baseline 真正修改过的字段，
+// 避免两个管理请求同时保存不同字段时，后提交的旧快照覆盖先提交的新值。
+func updateServerSettings(store *config.Store[config.ServerConfig], baseline, incoming config.ServerConfig) (bool, error) {
+	needRestart := false
+	err := store.Update(func(cfg *config.ServerConfig) {
+		before := *cfg
+		if incoming.BindAddr != baseline.BindAddr {
+			cfg.BindAddr = incoming.BindAddr
+		}
+		if incoming.BindPort != baseline.BindPort {
+			cfg.BindPort = incoming.BindPort
+		}
+		if incoming.DashboardPort != baseline.DashboardPort {
+			cfg.DashboardPort = incoming.DashboardPort
+		}
+		if incoming.DashboardUser != baseline.DashboardUser {
+			cfg.DashboardUser = incoming.DashboardUser
+		}
+		if incoming.DashboardPwd != "" && incoming.DashboardPwd != "********" && incoming.DashboardPwd != baseline.DashboardPwd {
+			cfg.DashboardPwd = incoming.DashboardPwd
+		}
+		if incoming.Token != "" && incoming.Token != "********" && incoming.Token != baseline.Token {
+			cfg.Token = incoming.Token
+		}
+		if incoming.SubDomainHost != baseline.SubDomainHost {
+			cfg.SubDomainHost = incoming.SubDomainHost
+		}
+		if incoming.AllowPorts != baseline.AllowPorts {
+			cfg.AllowPorts = incoming.AllowPorts
+		}
+		if incoming.MaxPortsPerClient != baseline.MaxPortsPerClient {
+			cfg.MaxPortsPerClient = incoming.MaxPortsPerClient
+		}
+		if incoming.LogLevel != baseline.LogLevel {
+			cfg.LogLevel = incoming.LogLevel
+		}
+		if incoming.DashboardAddr != baseline.DashboardAddr {
+			cfg.DashboardAddr = incoming.DashboardAddr
+		}
+
+		vhostBindAddr := incoming.VhostBindAddr
+		if vhostBindAddr == "" {
+			vhostBindAddr = baseline.VhostBindAddr
+			if vhostBindAddr == "" {
+				vhostBindAddr = "127.0.0.1"
+			}
+		}
+		if vhostBindAddr != baseline.VhostBindAddr {
+			cfg.VhostBindAddr = vhostBindAddr
+		}
+		if incoming.VhostHTTPPort != baseline.VhostHTTPPort {
+			cfg.VhostHTTPPort = incoming.VhostHTTPPort
+		}
+		if incoming.VhostHTTPSPort != baseline.VhostHTTPSPort {
+			cfg.VhostHTTPSPort = incoming.VhostHTTPSPort
+		}
+
+		needRestart = cfg.BindAddr != before.BindAddr ||
+			cfg.BindPort != before.BindPort ||
+			cfg.DashboardAddr != before.DashboardAddr ||
+			cfg.DashboardPort != before.DashboardPort ||
+			cfg.VhostBindAddr != before.VhostBindAddr ||
+			cfg.VhostHTTPPort != before.VhostHTTPPort ||
+			cfg.VhostHTTPSPort != before.VhostHTTPSPort
+	})
+	return needRestart, err
+}
+
 func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -356,13 +426,6 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cur := d.server.Config()
-		// 占位符表示前端未修改，保留原值
-		if incoming.DashboardPwd == "********" || incoming.DashboardPwd == "" {
-			incoming.DashboardPwd = cur.DashboardPwd
-		}
-		if incoming.Token == "********" || incoming.Token == "" {
-			incoming.Token = cur.Token
-		}
 		if incoming.BindPort <= 0 || incoming.BindPort > 65535 {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bindPort 非法"})
 			return
@@ -376,12 +439,6 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "vhostHttpPort 非法"})
 			return
 		}
-		if incoming.VhostBindAddr == "" {
-			incoming.VhostBindAddr = cur.VhostBindAddr
-			if incoming.VhostBindAddr == "" {
-				incoming.VhostBindAddr = "127.0.0.1"
-			}
-		}
 		if incoming.VhostHTTPSPort < 0 || incoming.VhostHTTPSPort > 65535 {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "vhostHttpsPort 非法"})
 			return
@@ -390,19 +447,15 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "allowPorts 非法: " + err.Error()})
 			return
 		}
-		if err := d.server.store.Set(incoming); err != nil {
+		needRestart, err := updateServerSettings(d.server.store, cur, incoming)
+		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存失败: " + err.Error()})
 			return
 		}
-		log.SetLevel(log.ParseLevel(incoming.LogLevel))
+		log.SetLevel(log.ParseLevel(d.server.Config().LogLevel))
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok": true,
-			"needRestart": incoming.BindPort != cur.BindPort ||
-				incoming.DashboardPort != cur.DashboardPort ||
-				// vhost 监听只在 Server.Run() 里起一次，改端口必须重启
-				incoming.VhostHTTPPort != cur.VhostHTTPPort ||
-				incoming.VhostHTTPSPort != cur.VhostHTTPSPort ||
-				incoming.VhostBindAddr != cur.VhostBindAddr,
+			"ok":          true,
+			"needRestart": needRestart,
 		})
 	default:
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
