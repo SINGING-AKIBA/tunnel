@@ -312,7 +312,7 @@ func (p *Proxy) acceptUDP(pc net.PacketConn) {
 	}
 }
 
-// touchUDPSession refreshes a session only while it is still the active map entry.
+// touchUDPSession 仅在会话仍是当前映射项时刷新活动时间。
 func (p *Proxy) touchUDPSession(key string, session *udpSession, now time.Time) bool {
 	p.udpMu.Lock()
 	defer p.udpMu.Unlock()
@@ -323,7 +323,7 @@ func (p *Proxy) touchUDPSession(key string, session *udpSession, now time.Time) 
 	return true
 }
 
-// removeUDPSession removes and closes a session only if it is still the active entry.
+// removeUDPSession 仅移除当前映射项，并关闭对应工作连接。
 func (p *Proxy) removeUDPSession(key string, session *udpSession) {
 	p.udpMu.Lock()
 	if p.udpSessions[key] == session {
