@@ -286,6 +286,12 @@ func (c *Control) addProxy(pc *msg.ProxyConf) error {
 	}
 
 	c.proxyMu.Lock()
+	select {
+	case <-c.closed:
+		c.proxyMu.Unlock()
+		return fmt.Errorf("客户端控制连接已关闭")
+	default:
+	}
 	if _, exists := c.proxies[name]; exists {
 		c.proxyMu.Unlock()
 		return fmt.Errorf("隧道名 %s 已存在", name)
@@ -378,12 +384,35 @@ func (c *Control) addProxy(pc *msg.ProxyConf) error {
 		return fmt.Errorf("不支持的隧道类型 %q", pc.Type)
 	}
 
-	c.proxyMu.Lock()
-	c.proxies[name] = p
-	c.proxyMu.Unlock()
+	if err := c.registerProxy(name, p); err != nil {
+		return err
+	}
 
 	log.Infof("客户端 %s 建立隧道: %s(%s) %s -> %s:%d",
 		c.runID, name, pc.Type, p.remoteAddr, pc.LocalIP, pc.LocalPort)
+	return nil
+}
+
+// registerProxy 在控制连接生命周期内登记隧道。
+//
+// addProxy 创建监听器期间可能与 Control.Close 并发；最终登记时必须再次检查
+// closed，避免控制连接已关闭后仍把新 Proxy 留在 map 中而泄漏监听端口。
+func (c *Control) registerProxy(name string, p *Proxy) error {
+	c.proxyMu.Lock()
+	select {
+	case <-c.closed:
+		c.proxyMu.Unlock()
+		p.Close()
+		return fmt.Errorf("客户端控制连接已关闭")
+	default:
+	}
+	if _, exists := c.proxies[name]; exists {
+		c.proxyMu.Unlock()
+		p.Close()
+		return fmt.Errorf("隧道名 %s 已存在", name)
+	}
+	c.proxies[name] = p
+	c.proxyMu.Unlock()
 	return nil
 }
 
