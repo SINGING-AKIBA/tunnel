@@ -137,6 +137,8 @@ sudo ufw allow 10000:10010/tcp
 sudo ufw allow 10000:10010/udp    # 有 UDP 隧道时
 
 # 面板端口不要对公网开放
+# 若使用下方独立 HTTPS 面板入口，额外放行 8444/tcp
+sudo ufw allow 8444/tcp
 ```
 
 用 firewalld 或云厂商安全组时同理。**忘了放行远端端口是最常见的「隧道显示在线但连不上」原因。**
@@ -155,7 +157,8 @@ ssh -L 7500:127.0.0.1:7500 user@your-server
 
 ```nginx
 server {
-    listen 443 ssl;
+    # 443 可能已由 stream 透传给 Tunnel HTTPS；面板单独使用 8444。
+    listen 8444 ssl;
     server_name panel.example.com;
     ssl_certificate     /etc/letsencrypt/live/panel.example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/panel.example.com/privkey.pem;
@@ -163,7 +166,8 @@ server {
     location / {
         proxy_pass http://127.0.0.1:7500;
         proxy_http_version 1.1;
-        proxy_set_header Host $host;
+        # 保留非标准 HTTPS 端口，生成的订阅 URL 才会包含 :8444。
+        proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_cache off;
@@ -171,8 +175,10 @@ server {
 }
 ```
 
-面板的 `/sub/vless/{token}` 订阅路径会随根路径一起代理到本机面板。请通过
-`https://panel.example.com` 打开面板并复制订阅 URL；如果通过 SSH 隧道访问，
+面板的 `/sub/vless/{token}` 订阅路径会随根路径一起代理到本机面板。该示例使用独立的
+`8444/tcp`，避免与 `deploy/nginx-tunnel-stream.conf` 占用的 `443/tcp` 冲突；请通过
+`https://panel.example.com:8444` 打开面板并复制订阅 URL。如果 443 未被 Tunnel stream 使用，
+可以把示例端口改成 443 并相应省略 URL 端口；如果通过 SSH 隧道访问，
 面板会按浏览器请求的 Host 生成 localhost 地址，不适合外部 v2rayN 使用。
 
 必须让面板直接对外监听时，才考虑把 `dashboardAddr` 改为 `0.0.0.0`，**并且**
