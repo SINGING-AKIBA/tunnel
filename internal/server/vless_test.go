@@ -335,3 +335,28 @@ func TestLoginCookieSecureWhenBehindHTTPSReverseProxy(t *testing.T) {
 		t.Fatalf("HTTPS 反向代理下会话 Cookie 应同时设置 Secure 和 HttpOnly: %+v", cookies)
 	}
 }
+
+
+func TestVLESSManagementEndpointsRequireDashboardSession(t *testing.T) {
+	d, _ := newDashTest(t, config.DefaultServerConfig())
+	cases := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/vless/nodes"},
+		{http.MethodPost, "/api/vless/nodes/save"},
+		{http.MethodPost, "/api/vless/nodes/delete?name=primary"},
+		{http.MethodPost, "/api/vless/subscription/rotate"},
+		{http.MethodPost, "/api/vless/uuid"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.path, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			w := httptest.NewRecorder()
+			d.Handler().ServeHTTP(w, req)
+			if w.Code != http.StatusUnauthorized {
+				t.Fatalf("未登录的 VLESS 管理请求应返回 401，得到 %d: %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
