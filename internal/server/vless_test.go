@@ -94,7 +94,7 @@ func TestVLESSNodeSaveAndSubscription(t *testing.T) {
 		t.Fatalf("订阅令牌应有 256 bit 随机熵（64 位十六进制），得到长度 %d", len(cfg.VLESSSubscriptionToken))
 	}
 
-	listReq := vlessAuthenticatedRequest(http.MethodGet, "https://panel.example.test/api/vless/nodes", nil)
+	listReq := vlessAuthenticatedRequest(http.MethodGet, "https://panel.example.test:8444/api/vless/nodes", nil)
 	listReq.Header.Set("X-Forwarded-Proto", "https")
 	listW := httptest.NewRecorder()
 	d.Handler().ServeHTTP(listW, listReq)
@@ -110,7 +110,7 @@ func TestVLESSNodeSaveAndSubscription(t *testing.T) {
 	if err := json.Unmarshal(listW.Body.Bytes(), &list); err != nil {
 		t.Fatal(err)
 	}
-	wantURL := "https://panel.example.test/sub/vless/" + cfg.VLESSSubscriptionToken
+	wantURL := "https://panel.example.test:8444/sub/vless/" + cfg.VLESSSubscriptionToken
 	if list.SubscriptionURL != wantURL {
 		t.Fatalf("订阅 URL 不正确: got=%q want=%q", list.SubscriptionURL, wantURL)
 	}

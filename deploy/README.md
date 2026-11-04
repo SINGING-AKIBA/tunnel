@@ -155,25 +155,17 @@ ssh -L 7500:127.0.0.1:7500 user@your-server
 **VLESS + REALITY 订阅需要外部客户端可访问的 HTTPS URL。** 推荐保持 `dashboardAddr: 127.0.0.1`，
 由同机 Nginx 终止 TLS 并反向代理到面板；不要为了订阅把 7500 直接暴露到公网：
 
-```nginx
-server {
-    # 443 可能已由 stream 透传给 Tunnel HTTPS；面板单独使用 8444。
-    listen 8444 ssl;
-    server_name panel.example.com;
-    ssl_certificate     /etc/letsencrypt/live/panel.example.com/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/panel.example.com/privkey.pem;
+将 `deploy/nginx-tunnel-dashboard.conf` 复制到 Nginx 的 `http` 上下文配置目录
+（常见为 `/etc/nginx/conf.d/tunnel-dashboard.conf`），修改 `server_name` 和证书路径：
 
-    location / {
-        proxy_pass http://127.0.0.1:7500;
-        proxy_http_version 1.1;
-        # 保留非标准 HTTPS 端口，生成的订阅 URL 才会包含 :8444。
-        proxy_set_header Host $http_host;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_cache off;
-    }
-}
+```bash
+sudo cp deploy/nginx-tunnel-dashboard.conf /etc/nginx/conf.d/tunnel-dashboard.conf
+sudo nginx -t && sudo systemctl reload nginx
 ```
+
+配置默认使用独立的 `8444/tcp`，避免与下方 `deploy/nginx-tunnel-stream.conf` 占用的
+`443/tcp` 冲突。它使用 `$http_host` 保留非标准端口，服务端生成的订阅 URL 会包含
+`:8444`。如果 443 未被 Tunnel stream 使用，可以将配置中的监听端口改成 443。
 
 面板的 `/sub/vless/{token}` 订阅路径会随根路径一起代理到本机面板。该示例使用独立的
 `8444/tcp`，避免与 `deploy/nginx-tunnel-stream.conf` 占用的 `443/tcp` 冲突；请通过
