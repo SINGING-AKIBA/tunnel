@@ -59,7 +59,6 @@ func wireGuardKeyPair(t *testing.T) (string, string) {
 	return privateKey, strings.TrimSpace(string(output))
 }
 
-
 func wireGuardHandshakeAt(t *testing.T, iface string) (bool, string) {
 	t.Helper()
 	output, err := runWireGuardCommand("wg", "show", iface, "latest-handshakes")
