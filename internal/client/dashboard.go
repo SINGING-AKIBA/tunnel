@@ -573,23 +573,34 @@ type clientSettingsInput struct {
 }
 
 // updateClientSettings 仅更新连接与面板设置，保留并发更新的隧道配置。
-func updateClientSettings(store *config.Store[config.ClientConfig], incoming clientSettingsInput) (bool, error) {
+func updateClientSettings(store *config.Store[config.ClientConfig], baseline, incoming clientSettingsInput) (bool, error) {
 	needRestart := false
 	err := store.Update(func(cfg *config.ClientConfig) {
-		needRestart = incoming.DashboardPort != cfg.DashboardPort
-		if serverAddr := strings.TrimSpace(incoming.ServerAddr); serverAddr != "" {
-			cfg.ServerAddr = serverAddr
+		before := *cfg
+		if incoming.ServerAddr != baseline.ServerAddr {
+			if serverAddr := strings.TrimSpace(incoming.ServerAddr); serverAddr != "" {
+				cfg.ServerAddr = serverAddr
+			}
 		}
-		cfg.ServerPort = incoming.ServerPort
-		if incoming.Token != "********" && incoming.Token != "" {
+		if incoming.ServerPort != baseline.ServerPort {
+			cfg.ServerPort = incoming.ServerPort
+		}
+		if incoming.Token != baseline.Token && incoming.Token != "********" && incoming.Token != "" {
 			cfg.Token = incoming.Token
 		}
-		cfg.DashboardPort = incoming.DashboardPort
-		cfg.DashboardUser = strings.TrimSpace(incoming.DashboardUser)
-		if incoming.DashboardPwd != "********" && incoming.DashboardPwd != "" {
+		if incoming.DashboardPort != baseline.DashboardPort {
+			cfg.DashboardPort = incoming.DashboardPort
+		}
+		if incoming.DashboardUser != baseline.DashboardUser {
+			cfg.DashboardUser = strings.TrimSpace(incoming.DashboardUser)
+		}
+		if incoming.DashboardPwd != baseline.DashboardPwd && incoming.DashboardPwd != "********" && incoming.DashboardPwd != "" {
 			cfg.DashboardPwd = incoming.DashboardPwd
 		}
-		cfg.LogLevel = incoming.LogLevel
+		if incoming.LogLevel != baseline.LogLevel {
+			cfg.LogLevel = incoming.LogLevel
+		}
+		needRestart = cfg.DashboardPort != before.DashboardPort
 	})
 	return needRestart, err
 }
@@ -611,8 +622,33 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, view)
 
 	case http.MethodPost:
+		var raw json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "配置解析失败: " + err.Error()})
+			return
+		}
+		var request struct {
+			Baseline *clientSettingsInput `json:"baseline"`
+			Config   *clientSettingsInput `json:"config"`
+		}
+		if err := json.Unmarshal(raw, &request); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "配置解析失败: " + err.Error()})
+			return
+		}
+		current := d.client.Config()
+		baseline := clientSettingsInput{
+			ServerAddr: current.ServerAddr, ServerPort: current.ServerPort,
+			Token: current.Token, DashboardPort: current.DashboardPort,
+			DashboardUser: current.DashboardUser, DashboardPwd: current.DashboardPwd,
+			LogLevel: current.LogLevel,
+		}
 		var incoming clientSettingsInput
-		if err := json.NewDecoder(r.Body).Decode(&incoming); err != nil {
+		if request.Config != nil {
+			incoming = *request.Config
+			if request.Baseline != nil {
+				baseline = *request.Baseline
+			}
+		} else if err := json.Unmarshal(raw, &incoming); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "配置解析失败: " + err.Error()})
 			return
 		}
@@ -627,7 +663,7 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 
 		// 只更新面板管理的连接设置，不把快照中的 Proxies 整体 Set 回去。
 		// 这样并发保存隧道时，配置更新不会覆盖刚写入的隧道列表。
-		needRestart, err := updateClientSettings(d.client.store, incoming)
+		needRestart, err := updateClientSettings(d.client.store, baseline, incoming)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存失败: " + err.Error()})
 			return
