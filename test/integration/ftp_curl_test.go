@@ -28,6 +28,7 @@ type curlFTPServer struct {
 	passive      map[int]*net.TCPListener
 	freePorts    chan int
 	tlsConfig    *tls.Config
+	dataTimeout  time.Duration
 	filesMu      sync.Mutex
 	files        map[string][]byte
 	connectionsMu sync.Mutex
@@ -47,6 +48,7 @@ func newCurlFTPServer(t *testing.T, controlPort, passiveStart, passiveEnd int, t
 		passive: make(map[int]*net.TCPListener),
 		freePorts: make(chan int, passiveEnd-passiveStart+1),
 		tlsConfig: tlsConfig,
+		dataTimeout: 10 * time.Second,
 		files: map[string][]byte{"seed.txt": []byte("initial file\n")},
 		connections: make(map[net.Conn]struct{}),
 	}
@@ -326,7 +328,11 @@ func (s *curlFTPServer) releasePassive(port int) {
 
 func (s *curlFTPServer) acceptData(port int, secure bool) (net.Conn, error) {
 	listener := s.passive[port]
-	_ = listener.SetDeadline(time.Now().Add(10 * time.Second))
+	timeout := s.dataTimeout
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	_ = listener.SetDeadline(time.Now().Add(timeout))
 	conn, err := listener.Accept()
 	if err != nil {
 		return nil, err
@@ -539,6 +545,62 @@ func TestFTPRealClientPASVEPSVFileOperationsAndConcurrentSessions(t *testing.T) 
 	if stillExists {
 		t.Fatal("FTP DELE 后文件仍存在")
 	}
+
+	// PASV 地址必须是服务端对外地址，不能把内网 FTP 服务地址泄露给访客。
+	pasvConn, pasvReader := openRawFTPControl(t, controlPort)
+	if _, err := fmt.Fprint(pasvConn, "PASV\\r\\n"); err != nil {
+		t.Fatal(err)
+	}
+	pasvLine, err := pasvReader.ReadString('\\n')
+	if err != nil || !strings.HasPrefix(pasvLine, "227") {
+		t.Fatalf("读取 PASV 响应失败: line=%q err=%v", pasvLine, err)
+	}
+	start, end := strings.Index(pasvLine, "("), strings.Index(pasvLine, ")")
+	if start < 0 || end <= start {
+		t.Fatalf("PASV 响应格式错误: %s", pasvLine)
+	}
+	pasvFields := strings.Split(pasvLine[start+1:end], ",")
+	if len(pasvFields) != 6 {
+		t.Fatalf("PASV 地址字段数量错误: %s", pasvLine)
+	}
+	pasvHost := strings.Join(pasvFields[:4], ".")
+	if pasvHost == "127.0.0.2" {
+		t.Fatalf("PASV 响应泄露了内网地址: %s", pasvLine)
+	}
+	if pasvHost != "127.0.0.1" {
+		t.Fatalf("PASV 响应未使用配置的对外地址: got=%s", pasvHost)
+	}
+	_ = pasvConn.Close()
+
+	// 被动数据端口无人连接时应超时并释放端口，不能长期占用端口池。
+	ftp.dataTimeout = 200 * time.Millisecond
+	timeoutConn, timeoutReader := openRawFTPControl(t, controlPort)
+	if _, err := fmt.Fprint(timeoutConn, "EPSV\\r\\n"); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := timeoutReader.ReadString('\\n'); err != nil || !strings.HasPrefix(line, "229") {
+		t.Fatalf("预留被动端口失败: line=%q err=%v", line, err)
+	}
+	if _, err := fmt.Fprint(timeoutConn, "LIST\\r\\n"); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := timeoutReader.ReadString('\\n'); err != nil || !strings.HasPrefix(line, "150") {
+		t.Fatalf("开始被动传输失败: line=%q err=%v", line, err)
+	}
+	timeoutStarted := time.Now()
+	if line, err := timeoutReader.ReadString('\\n'); err != nil || !strings.HasPrefix(line, "425") {
+		t.Fatalf("未连接数据端口时应返回 425: line=%q err=%v", line, err)
+	}
+	if time.Since(timeoutStarted) > 2*time.Second {
+		t.Fatalf("被动数据连接超时回收过慢: %s", time.Since(timeoutStarted))
+	}
+	if _, err := fmt.Fprint(timeoutConn, "EPSV\\r\\n"); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := timeoutReader.ReadString('\\n'); err != nil || !strings.HasPrefix(line, "229") {
+		t.Fatalf("数据连接超时后应释放端口池: line=%q err=%v", line, err)
+	}
+	_ = timeoutConn.Close()
 
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
