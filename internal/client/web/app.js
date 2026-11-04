@@ -502,12 +502,14 @@
   const configForm = document.getElementById('configForm');
   const configMsg = document.getElementById('configMsg');
   let configLoaded = false;
+  let configBaseline = null;
 
   async function loadConfig() {
     if (!configLoaded) A.progressStart();
     try {
       const c = await A.api('/api/config');
       configLoaded = true;
+      configBaseline = Object.assign({}, c);
       document.getElementById('cfgServerAddr').value = c.serverAddr || '';
       document.getElementById('cfgServerPort').value = c.serverPort || '';
       document.getElementById('cfgToken').value = c.token || '';
@@ -567,7 +569,11 @@
     const btn = document.getElementById('saveConfigBtn');
     A.btnLoading(btn, true);
     try {
-      const res = await A.api('/api/config', { method: 'POST', body: payload });
+      const res = await A.api('/api/config', {
+        method: 'POST',
+        body: { baseline: configBaseline || {}, config: payload },
+      });
+      configBaseline = Object.assign({}, configBaseline || {}, payload);
       A.btnLoading(btn, false);
       if (res.needRestart) {
         configMsg.innerHTML = '<div class="inline-error" style="background:var(--color-warning-bg);border-color:color-mix(in srgb,var(--color-warning) 30%,transparent)">' +
