@@ -122,7 +122,7 @@ type Message struct {
 
 // ProxyConf 描述一条端口映射（隧道）。
 type ProxyConf struct {
-	AppProtocol      string `json:"appProtocol,omitempty"` // 应用协议模板标识；常规模板仅用于展示，FTP 用于关联端口组
+	AppProtocol      string `json:"appProtocol,omitempty"` // 应用协议模板标识；用于面板预设和管理侧关联，不参与应用层协议协商
 	Group            string `json:"group,omitempty"`       // 关联隧道组，例如 FTP 控制连接与被动数据端口
 	PassivePortStart int    `json:"passivePortStart,omitempty"`
 	PassivePortEnd   int    `json:"passivePortEnd,omitempty"`

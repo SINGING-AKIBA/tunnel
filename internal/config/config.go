@@ -44,6 +44,27 @@ type ServerConfig struct {
 	// VhostHTTPSPort HTTPS 域名路由监听端口；0 表示不启用。
 	// 按 TLS ClientHello 的 SNI 路由，密文原样透传给内网服务（服务端不终止 TLS）。
 	VhostHTTPSPort int `json:"vhostHttpsPort"`
+
+	// VLESSNodes 保存由服务端管理的 VLESS + REALITY 订阅节点。
+	// UUID 等订阅凭据只保存在服务端配置文件，不通过客户端控制连接传输。
+	VLESSNodes []VLESSNode `json:"vlessNodes,omitempty"`
+	// VLESSSubscriptionToken 是公开订阅 URL 的高熵访问令牌。
+	VLESSSubscriptionToken string `json:"vlessSubscriptionToken,omitempty"`
+}
+
+// VLESSNode 是服务端生成 v2rayN VLESS + REALITY 分享链接所需的节点参数。
+type VLESSNode struct {
+	Name          string `json:"name"`
+	ServerAddress string `json:"serverAddress"`
+	RemotePort    int    `json:"remotePort"`
+	UUID          string `json:"uuid"`
+	Flow          string `json:"flow,omitempty"`
+	ServerName    string `json:"serverName"`
+	PublicKey     string `json:"publicKey"`
+	ShortID       string `json:"shortId,omitempty"`
+	Fingerprint   string `json:"fingerprint"`
+	SpiderX       string `json:"spiderX,omitempty"`
+	Enabled       bool   `json:"enabled"`
 }
 
 // DefaultServerConfig 返回带默认值的服务端配置。
@@ -155,6 +176,10 @@ func (s *Store[T]) Load() error {
 // cloneConfig 为包含切片/指针的客户端配置创建隔离快照。
 func cloneConfig[T any](cfg T) T {
 	switch value := any(cfg).(type) {
+	case ServerConfig:
+		clone := value
+		clone.VLESSNodes = append([]VLESSNode(nil), value.VLESSNodes...)
+		return any(clone).(T)
 	case ClientConfig:
 		clone := value
 		clone.Proxies = make([]*msg.ProxyConf, len(value.Proxies))

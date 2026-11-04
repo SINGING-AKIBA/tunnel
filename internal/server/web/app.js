@@ -39,6 +39,7 @@
     if (name === 'overview') loadOverview();
     if (name === 'clients') loadClients();
     if (name === 'proxies') loadProxies();
+    if (name === 'vless') loadVLESS();
     if (name === 'config') loadConfig();
     if (name === 'logs') loadLogs();
   }
@@ -298,6 +299,220 @@
   }
 
   /* ============================================================
+     VLESS + REALITY 订阅
+     ============================================================ */
+  const vlessNodesBody = document.getElementById('vlessNodesBody');
+  const vlessNodeForm = document.getElementById('vlessNodeForm');
+  const vlessFormMsg = document.getElementById('vlessFormMsg');
+  let vlessNodes = [];
+  let vlessProxies = [];
+  let vlessLoaded = false;
+
+  function renderVLESSProxyOptions(selectedPort) {
+    const select = document.getElementById('vlessRemotePort');
+    const selected = String(selectedPort || '');
+    let options = vlessProxies.map((p) =>
+      '<option value="' + p.remotePort + '">' +
+      A.escapeHtml(p.name) + ' · ' + A.escapeHtml(p.clientHost || '-') +
+      ' · ' + A.escapeHtml(p.remoteAddr || ('TCP ' + p.remotePort)) + '</option>'
+    ).join('');
+    if (selected && !vlessProxies.some((p) => String(p.remotePort) === selected)) {
+      options = '<option value="' + A.escapeHtml(selected) + '">TCP ' + A.escapeHtml(selected) + '（当前不可用）</option>' + options;
+    }
+    if (!options) options = '<option value="">暂无在线 VLESS + REALITY 固定端口隧道</option>';
+    select.innerHTML = options;
+    select.value = selected || (vlessProxies.length ? String(vlessProxies[0].remotePort) : '');
+  }
+
+  function resetVLESSForm() {
+    vlessNodeForm.reset();
+    document.getElementById('vlessOriginalName').value = '';
+    document.getElementById('vlessFormTitle').textContent = '添加 VLESS + REALITY 节点';
+    document.getElementById('vlessServerAddress').value = window.location.hostname || '';
+    document.getElementById('vlessFlow').value = 'xtls-rprx-vision';
+    document.getElementById('vlessFingerprint').value = 'chrome';
+    document.getElementById('vlessSpiderX').value = '/';
+    document.getElementById('vlessEnabled').checked = true;
+    vlessFormMsg.classList.add('hidden');
+    renderVLESSProxyOptions('');
+  }
+
+  function renderVLESSNodes(list) {
+    if (!list.length) {
+      vlessNodesBody.innerHTML = A.emptyState({
+        icon: 'link',
+        title: '还没有 VLESS 订阅节点',
+        desc: '先在客户端面板添加 VLESS + REALITY (TCP) 固定端口映射，再填写 UUID、SNI 和 Public Key。',
+      });
+      return;
+    }
+    const rows = list.map((node) => {
+      const status = node.enabled
+        ? '<span class="badge badge--success">订阅启用</span>'
+        : '<span class="badge badge--neutral">未加入订阅</span>';
+      return '<tr>' +
+        '<td><div class="strong">' + A.escapeHtml(node.name) + '</div><div class="muted mono" style="font-size:11px">' + A.escapeHtml(node.serverAddress) + ':' + node.remotePort + '</div></td>' +
+        '<td><span class="mono">' + A.escapeHtml(node.serverName) + '</span></td>' +
+        '<td>' + status + '</td>' +
+        '<td style="white-space:nowrap">' +
+        '<button class="btn btn--tertiary btn--sm" data-vless-copy="' + A.escapeHtml(node.shareLink || '') + '">复制分享链接</button> ' +
+        '<button class="btn btn--secondary btn--sm" data-vless-edit="' + A.escapeHtml(node.name) + '">编辑</button> ' +
+        '<button class="btn btn--ghost-danger btn--sm" data-vless-delete="' + A.escapeHtml(node.name) + '">删除</button>' +
+        '</td></tr>';
+    }).join('');
+    vlessNodesBody.innerHTML =
+      '<div class="table-wrap"><table class="ui-table"><thead><tr>' +
+      '<th>节点</th><th>REALITY SNI</th><th>订阅状态</th><th>操作</th>' +
+      '</tr></thead><tbody>' + rows + '</tbody></table></div>';
+
+    vlessNodesBody.querySelectorAll('[data-vless-copy]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (btn.dataset.vlessCopy) A.copyText(btn.dataset.vlessCopy);
+      });
+    });
+    vlessNodesBody.querySelectorAll('[data-vless-edit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const node = vlessNodes.find((item) => item.name === btn.dataset.vlessEdit);
+        if (!node) return;
+        document.getElementById('vlessOriginalName').value = node.name;
+        document.getElementById('vlessFormTitle').textContent = '编辑 VLESS + REALITY 节点';
+        document.getElementById('vlessName').value = node.name || '';
+        document.getElementById('vlessServerAddress').value = node.serverAddress || '';
+        renderVLESSProxyOptions(node.remotePort);
+        document.getElementById('vlessUUID').value = node.uuid || '';
+        document.getElementById('vlessFlow').value = node.flow || '';
+        document.getElementById('vlessServerName').value = node.serverName || '';
+        document.getElementById('vlessPublicKey').value = node.publicKey || '';
+        document.getElementById('vlessShortID').value = node.shortId || '';
+        document.getElementById('vlessFingerprint').value = node.fingerprint || 'chrome';
+        document.getElementById('vlessSpiderX').value = node.spiderX || '';
+        document.getElementById('vlessEnabled').checked = node.enabled !== false;
+        vlessFormMsg.classList.add('hidden');
+        document.getElementById('vlessName').focus();
+      });
+    });
+    vlessNodesBody.querySelectorAll('[data-vless-delete]').forEach((btn) => {
+      btn.addEventListener('click', () => deleteVLESSNode(btn.dataset.vlessDelete, btn));
+    });
+  }
+
+  async function loadVLESS() {
+    if (!vlessLoaded) vlessNodesBody.innerHTML = '<div class="table-wrap">' + A.skeletonRows(2) + '</div>';
+    else A.progressStart();
+    try {
+      const data = await A.api('/api/vless/nodes');
+      vlessLoaded = true;
+      vlessNodes = data.nodes || [];
+      vlessProxies = data.proxies || [];
+      document.getElementById('vlessSubscriptionURL').value = data.subscriptionUrl || '';
+      document.getElementById('copyVlessSubscriptionBtn').disabled = !data.subscriptionUrl;
+      document.getElementById('rotateVlessSubscriptionBtn').disabled = !data.subscriptionUrl;
+      renderVLESSProxyOptions(document.getElementById('vlessRemotePort').value);
+      renderVLESSNodes(vlessNodes);
+    } catch (err) {
+      vlessLoaded = true;
+      if (handleAuthError(err)) return;
+      vlessNodesBody.innerHTML = A.errorState({
+        title: 'VLESS 订阅加载失败',
+        desc: '无法读取节点和订阅配置',
+        code: 'HTTP ' + (err.code || 'ERR') + ' · ' + err.message,
+      });
+      const retry = vlessNodesBody.querySelector('[data-retry]');
+      if (retry) retry.addEventListener('click', loadVLESS);
+    } finally {
+      A.progressEnd();
+    }
+  }
+
+  vlessNodeForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    vlessFormMsg.classList.add('hidden');
+    const node = {
+      name: document.getElementById('vlessName').value.trim(),
+      serverAddress: document.getElementById('vlessServerAddress').value.trim(),
+      remotePort: +document.getElementById('vlessRemotePort').value,
+      uuid: document.getElementById('vlessUUID').value.trim(),
+      flow: document.getElementById('vlessFlow').value,
+      serverName: document.getElementById('vlessServerName').value.trim(),
+      publicKey: document.getElementById('vlessPublicKey').value.trim(),
+      shortId: document.getElementById('vlessShortID').value.trim(),
+      fingerprint: document.getElementById('vlessFingerprint').value,
+      spiderX: document.getElementById('vlessSpiderX').value.trim(),
+      enabled: document.getElementById('vlessEnabled').checked,
+    };
+    const btn = document.getElementById('saveVlessNodeBtn');
+    A.btnLoading(btn, true);
+    try {
+      await A.api('/api/vless/nodes/save', {
+        method: 'POST',
+        body: { originalName: document.getElementById('vlessOriginalName').value, node },
+      });
+      A.btnLoading(btn, false);
+      A.toast('VLESS 节点已保存', 'success');
+      resetVLESSForm();
+      await loadVLESS();
+    } catch (err) {
+      A.btnLoading(btn, false);
+      if (handleAuthError(err)) return;
+      vlessFormMsg.innerHTML = A.inlineError('保存失败', err.message);
+      vlessFormMsg.classList.remove('hidden');
+      A.toast('保存失败：' + err.message, 'error');
+    }
+  });
+
+  async function deleteVLESSNode(name, btn) {
+    if (!confirm('确定删除 VLESS 节点「' + name + '」吗？' +
+      '\n如果这是最后一个节点，原订阅链接也会同时失效。')) return;
+    A.btnLoading(btn, true);
+    try {
+      await A.api('/api/vless/nodes/delete?name=' + encodeURIComponent(name), { method: 'POST' });
+      A.toast('VLESS 节点已删除', 'success');
+      resetVLESSForm();
+      await loadVLESS();
+    } catch (err) {
+      A.btnLoading(btn, false);
+      if (handleAuthError(err)) return;
+      A.toast('删除失败：' + err.message, 'error');
+    }
+  }
+
+  document.getElementById('generateVlessUUIDBtn').addEventListener('click', async () => {
+    const btn = document.getElementById('generateVlessUUIDBtn');
+    A.btnLoading(btn, true);
+    try {
+      const data = await A.api('/api/vless/uuid', { method: 'POST' });
+      document.getElementById('vlessUUID').value = data.uuid;
+    } catch (err) {
+      if (!handleAuthError(err)) A.toast('UUID 生成失败：' + err.message, 'error');
+    } finally {
+      A.btnLoading(btn, false);
+    }
+  });
+
+  document.getElementById('copyVlessSubscriptionBtn').addEventListener('click', () => {
+    const value = document.getElementById('vlessSubscriptionURL').value;
+    if (value) A.copyText(value);
+  });
+
+  document.getElementById('rotateVlessSubscriptionBtn').addEventListener('click', async () => {
+    if (!confirm('轮换后旧订阅链接立即失效，确定继续吗？')) return;
+    const btn = document.getElementById('rotateVlessSubscriptionBtn');
+    A.btnLoading(btn, true);
+    try {
+      await A.api('/api/vless/subscription/rotate', { method: 'POST' });
+      A.toast('订阅令牌已轮换，旧链接已失效', 'success');
+      await loadVLESS();
+    } catch (err) {
+      if (!handleAuthError(err)) A.toast('令牌轮换失败：' + err.message, 'error');
+    } finally {
+      A.btnLoading(btn, false);
+    }
+  });
+
+  document.getElementById('resetVlessNodeBtn').addEventListener('click', resetVLESSForm);
+  resetVLESSForm();
+
+  /* ============================================================
      配置
      ============================================================ */
   const configForm = document.getElementById('configForm');
@@ -457,6 +672,7 @@
     if (currentView === 'overview') loadOverview();
     else if (currentView === 'clients' && document.getElementById('autoRefreshClients').checked) loadClients();
     else if (currentView === 'proxies') loadProxies();
+    else if (currentView === 'vless') loadVLESS();
     else if (currentView === 'logs') loadLogs();
   }, 5000);
 

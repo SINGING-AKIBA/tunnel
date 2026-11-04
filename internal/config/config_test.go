@@ -127,3 +127,25 @@ func TestLegacyServerConfigWithoutVhostBindAddrRemainsCompatible(t *testing.T) {
 		t.Fatalf("旧配置未提供的 vhostBindAddr 应保持空值供运行时安全回退，得到 %q", cfg.VhostBindAddr)
 	}
 }
+
+// TestServerConfigGetReturnsDeepSnapshot 确保 VLESS 节点切片不会通过配置快照泄漏可变引用。
+func TestServerConfigGetReturnsDeepSnapshot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.json")
+	store, err := NewStore(path, DefaultServerConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Set(ServerConfig{VLESSNodes: []VLESSNode{{Name: "primary", UUID: "00000000-0000-4000-8000-000000000001"}}}); err != nil {
+		t.Fatal(err)
+	}
+
+	snapshot := store.Get()
+	snapshot.VLESSNodes[0].Name = "mutated"
+	snapshot.VLESSNodes[0].UUID = "changed"
+
+	got := store.Get()
+	if len(got.VLESSNodes) != 1 || got.VLESSNodes[0].Name != "primary" ||
+		got.VLESSNodes[0].UUID != "00000000-0000-4000-8000-000000000001" {
+		t.Fatalf("修改配置快照不应影响 Store: %+v", got.VLESSNodes)
+	}
+}
