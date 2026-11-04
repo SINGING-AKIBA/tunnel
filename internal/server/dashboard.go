@@ -162,6 +162,7 @@ func (d *Dashboard) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
+		Secure:   requestUsesHTTPS(r),
 		// SameSite=Lax：挡掉第三方页面发起的 CSRF（顶层导航仍会带 Cookie）
 		SameSite: http.SameSiteLaxMode,
 		Expires:  time.Now().Add(12 * time.Hour),

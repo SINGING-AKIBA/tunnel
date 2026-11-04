@@ -317,3 +317,23 @@ func TestVLESSUUIDEndpointGeneratesVersionFourUUID(t *testing.T) {
 		t.Fatalf("生成的 UUID 不是 RFC 4122 v4: %q", response.UUID)
 	}
 }
+
+
+func TestLoginCookieSecureWhenBehindHTTPSReverseProxy(t *testing.T) {
+	cfg := config.DefaultServerConfig()
+	cfg.DashboardUser = "admin"
+	cfg.DashboardPwd = "password"
+	d, _ := newDashTest(t, cfg)
+	body := []byte(`{"user":"admin","pwd":"password"}`)
+	req := httptest.NewRequest(http.MethodPost, "http://panel.example.test/api/login", bytes.NewReader(body))
+	req.Header.Set("X-Forwarded-Proto", "https")
+	w := httptest.NewRecorder()
+	d.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("登录失败: %d %s", w.Code, w.Body.String())
+	}
+	cookies := w.Result().Cookies()
+	if len(cookies) != 1 || !cookies[0].Secure || !cookies[0].HttpOnly {
+		t.Fatalf("HTTPS 反向代理下会话 Cookie 应同时设置 Secure 和 HttpOnly: %+v", cookies)
+	}
+}

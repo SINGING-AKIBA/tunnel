@@ -150,8 +150,33 @@ ssh -L 7500:127.0.0.1:7500 user@your-server
 # 然后本地浏览器打开 http://127.0.0.1:7500
 ```
 
-必须让面板直接对外时，改 `dashboardAddr` 为 `0.0.0.0`，**并且**在面板前面套一层
-带 TLS 和认证的反向代理。面板自身是明文 HTTP，直接暴露等于把管理后台挂在公网上。
+**VLESS + REALITY 订阅需要外部客户端可访问的 HTTPS URL。** 推荐保持 `dashboardAddr: 127.0.0.1`，
+由同机 Nginx 终止 TLS 并反向代理到面板；不要为了订阅把 7500 直接暴露到公网：
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name panel.example.com;
+    ssl_certificate     /etc/letsencrypt/live/panel.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/panel.example.com/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:7500;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_cache off;
+    }
+}
+```
+
+面板的 `/sub/vless/{token}` 订阅路径会随根路径一起代理到本机面板。请通过
+`https://panel.example.com` 打开面板并复制订阅 URL；如果通过 SSH 隧道访问，
+面板会按浏览器请求的 Host 生成 localhost 地址，不适合外部 v2rayN 使用。
+
+必须让面板直接对外监听时，才考虑把 `dashboardAddr` 改为 `0.0.0.0`，**并且**
+仍需在面板前面套一层带 TLS 和认证的反向代理。面板自身是明文 HTTP，直接暴露等于把管理后台挂在公网上。
 
 ### 7. Nginx 反向代理与 HTTPS SNI 透传（推荐）
 

@@ -344,10 +344,9 @@ func buildVLESSSubscriptionURL(r *http.Request, token string) string {
 		return ""
 	}
 	scheme := "http"
-	if r.TLS != nil {
+	if requestUsesHTTPS(r) {
 		scheme = "https"
-	}
-	if proto := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])); proto == "http" || proto == "https" {
+	} else if proto := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])); proto == "http" {
 		scheme = proto
 	}
 	return scheme + "://" + host + "/sub/vless/" + url.PathEscape(token)
@@ -469,4 +468,14 @@ func validRealityPublicKey(value string) bool {
 		decoded, err = base64.URLEncoding.DecodeString(value)
 	}
 	return err == nil && len(decoded) == 32
+}
+
+
+// requestUsesHTTPS recognizes direct TLS and a trusted reverse proxy's forwarded scheme.
+func requestUsesHTTPS(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	proto := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])
+	return strings.EqualFold(proto, "https")
 }
