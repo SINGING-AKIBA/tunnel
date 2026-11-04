@@ -758,13 +758,19 @@ func extractSNI(raw []byte) string {
 		extType := int(data[offset])<<8 | int(data[offset+1])
 		extLen := int(data[offset+2])<<8 | int(data[offset+3])
 		offset += 4
+		// 每个扩展必须严格落在声明的扩展列表内，SNI 名称也只能从该扩展
+		// 自己的数据区域读取，不能越界借用后续扩展伪造主机名。
+		if extLen > end-offset {
+			return ""
+		}
+		extEnd := offset + extLen
 
 		if extType == 0x0000 { // SNI 扩展
-			if offset+2 > end {
+			if offset+2 > extEnd {
 				return ""
 			}
 			sniListLen := int(data[offset])<<8 | int(data[offset+1])
-			if offset+2+sniListLen > end {
+			if offset+2+sniListLen > extEnd {
 				return ""
 			}
 
