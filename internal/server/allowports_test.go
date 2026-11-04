@@ -380,3 +380,103 @@ func TestFTPGroupRegistrationCreatesAndReleasesAllPorts(t *testing.T) {
 		t.Fatalf("关闭 FTP 端口组后仍有 %d 个远端端口未释放", remaining)
 	}
 }
+
+func TestGetWorkConnClosesConnectionRacingCancellationAfterDispatch(t *testing.T) {
+	s := newWorkConnTestServer(t)
+	ctl, peer := newWorkConnTestControl(s)
+	defer ctl.conn.Close()
+	defer peer.Close()
+
+	cancel := make(chan struct{})
+	errResult := make(chan error, 1)
+	go func() {
+		_, err := s.GetWorkConnWithCancel(ctl, "test", time.Hour, cancel)
+		errResult <- err
+	}()
+
+	request, err := msg.ReadMsg(peer)
+	if err != nil {
+		t.Fatalf("读取工作连接请求失败: %v", err)
+	}
+
+	workServer, workClient := net.Pipe()
+	handlerDone := make(chan struct{})
+	go func() {
+		s.handleWorkConn(workServer, &msg.Message{RunID: request.RunID})
+		close(handlerDone)
+	}()
+
+	// 等待 handleWorkConn 已经取走 pending 项，此时投递方持有接收状态，
+	// 再取消请求，稳定覆盖「回连已到达与取消同时发生」的竞态窗口。
+	deadline := time.Now().Add(time.Second)
+	for {
+		s.pendingMu.Lock()
+		_, stillPending := s.pendingWork[request.RunID]
+		s.pendingMu.Unlock()
+		if !stillPending {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = workClient.Close()
+			t.Fatal("工作连接没有进入待投递状态")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	close(cancel)
+	select {
+	case err := <-errResult:
+		if err == nil {
+			t.Fatal("取消工作连接请求应返回错误")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("取消工作连接请求未及时返回")
+	}
+
+	_ = workClient.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+	if _, err := workClient.Read(make([]byte, 1)); err == nil {
+		t.Fatal("与取消竞态的迟到工作连接必须关闭")
+	} else if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+		t.Fatalf("迟到工作连接未及时释放: %v", err)
+	}
+
+	select {
+	case <-handlerDone:
+	case <-time.After(time.Second):
+		t.Fatal("工作连接投递协程在请求取消后仍被阻塞")
+	}
+	_ = workClient.Close()
+}
+
+func TestControlRejectsProxyRegistrationAfterClose(t *testing.T) {
+	s := newWorkConnTestServer(t)
+	ctl, peer := newWorkConnTestControl(s)
+	defer peer.Close()
+	defer ctl.conn.Close()
+
+	ctl.Close()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	proxy := &Proxy{
+		ctl:         ctl,
+		name:        "late-proxy",
+		remotePort:  port,
+		listener:    listener,
+		closeCh:     make(chan struct{}),
+		activeConns: make(map[net.Conn]struct{}),
+	}
+	if err := ctl.registerProxy("late-proxy", proxy); err == nil {
+		t.Fatal("控制连接关闭后不应再登记新隧道")
+	}
+	if ctl.ProxyCount() != 0 {
+		t.Fatalf("关闭后的控制连接不应保留隧道，当前数量 %d", ctl.ProxyCount())
+	}
+	_ = listener.SetDeadline(time.Now().Add(100 * time.Millisecond))
+	if _, err := listener.Accept(); err == nil {
+		t.Fatal("拒绝登记时必须关闭已经创建的监听器")
+	}
+}
