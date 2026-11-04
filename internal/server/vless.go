@@ -21,7 +21,7 @@ import (
 
 type vlessNodeSaveRequest struct {
 	OriginalName string           `json:"originalName"`
-	Node          config.VLESSNode `json:"node"`
+	Node         config.VLESSNode `json:"node"`
 }
 
 type vlessNodeView struct {
