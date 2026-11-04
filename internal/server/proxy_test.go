@@ -201,3 +201,40 @@ func TestHandleHTTPEnforcesPerProxyConcurrentLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestProxyReapsIdleUDPSessions(t *testing.T) {
+	idleWork, idlePeer := net.Pipe()
+	activeWork, activePeer := net.Pipe()
+	defer idlePeer.Close()
+	defer activePeer.Close()
+
+	now := time.Now()
+	proxy := &Proxy{
+		closeCh: make(chan struct{}),
+		udpSessions: map[string]*udpSession{
+			"idle":   {workConn: idleWork, lastUse: now.Add(-4 * time.Minute)},
+			"active": {workConn: activeWork, lastUse: now.Add(-2 * time.Minute)},
+		},
+	}
+	if got := proxy.reapUDPSessions(now); got != 1 {
+		t.Fatalf("应回收 1 条空闲会话，实际回收 %d 条", got)
+	}
+	if len(proxy.udpSessions) != 1 {
+		t.Fatalf("空闲会话回收后应保留活动会话，剩余 %d 条", len(proxy.udpSessions))
+	}
+	_ = idlePeer.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := idlePeer.Read(make([]byte, 1)); err == nil {
+		t.Fatal("空闲会话的工作连接应被关闭")
+	}
+	_ = activePeer.SetReadDeadline(time.Now().Add(20 * time.Millisecond))
+	if _, err := activePeer.Read(make([]byte, 1)); err == nil {
+		t.Fatal("活动会话不应被提前关闭")
+	} else if netErr, ok := err.(net.Error); !ok || !netErr.Timeout() {
+		t.Fatalf("活动会话应保持打开，得到意外错误: %v", err)
+	}
+	proxy.Close()
+	_ = activePeer.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := activePeer.Read(make([]byte, 1)); err == nil {
+		t.Fatal("关闭隧道时应回收剩余 UDP 会话")
+	}
+}
