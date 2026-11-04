@@ -218,15 +218,7 @@ func (p *Proxy) acceptUDP(pc net.PacketConn) {
 			case <-p.closeCh:
 				return
 			case <-t.C:
-				p.udpMu.Lock()
-				now := time.Now()
-				for k, s := range p.udpSessions {
-					if now.Sub(s.lastUse) > 3*time.Minute {
-						_ = s.workConn.Close()
-						delete(p.udpSessions, k)
-					}
-				}
-				p.udpMu.Unlock()
+				p.reapUDPSessions(time.Now())
 			}
 		}
 	}()
@@ -318,6 +310,21 @@ func (p *Proxy) acceptUDP(pc net.PacketConn) {
 			_ = s.workConn.Close()
 		}
 	}
+}
+
+// reapUDPSessions 回收空闲超过 3 分钟的 UDP 访客会话，返回回收数量。
+func (p *Proxy) reapUDPSessions(now time.Time) int {
+	p.udpMu.Lock()
+	defer p.udpMu.Unlock()
+	reaped := 0
+	for key, session := range p.udpSessions {
+		if now.Sub(session.lastUse) > 3*time.Minute {
+			_ = session.workConn.Close()
+			delete(p.udpSessions, key)
+			reaped++
+		}
+	}
+	return reaped
 }
 
 // HandleHTTP 处理通过域名路由进来的 HTTP 请求。
