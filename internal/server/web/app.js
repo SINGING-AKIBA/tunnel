@@ -381,9 +381,9 @@
     try {
       const res = await A.api('/api/config', {
         method: 'POST',
-        body: { baseline: configBaseline || {}, config: payload },
+        body: { baseline: configBaseline || null, config: payload },
       });
-      configBaseline = Object.assign({}, configBaseline || {}, payload);
+      configBaseline = Object.assign({}, configBaseline || null, payload);
       A.btnLoading(btn, false);
       configMsg.innerHTML = '<div class="inline-error" style="background:var(--color-success-bg);border-color:color-mix(in srgb,var(--color-success) 25%,transparent)">' +
         '<span class="inline-error__icon" style="color:var(--color-success)">' + A.svg('check', 16) + '</span>' +
