@@ -147,4 +147,16 @@ func TestUDPTunnelPreservesDatagramsOverIPv6(t *testing.T) {
 			t.Fatalf("IPv6 数据报 %d 内容或边界错误: got=%d bytes want=%d bytes", i, n, len(want))
 		}
 	}
+
+	// IPv6 普通 UDP payload 可超过本隧道统一上限；超限数据报必须丢弃，不能截断。
+	oversized := make([]byte, msg.MaxDatagramPayload+1)
+	if _, err := conn.Write(oversized); err != nil {
+		t.Fatalf("发送超限 IPv6 数据报失败: %v", err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+	if n, err := conn.Read(make([]byte, msg.MaxDatagramPayload)); err == nil {
+		t.Fatalf("超限 IPv6 数据报不应被转发，意外收到 %d 字节", n)
+	} else if netErr, ok := err.(net.Error); !ok || !netErr.Timeout() {
+		t.Fatalf("超限 IPv6 数据报应被静默丢弃，得到 %v", err)
+	}
 }
