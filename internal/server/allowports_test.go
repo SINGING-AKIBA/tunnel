@@ -538,3 +538,46 @@ func TestUpdateServerSettingsRequiresRestartForBindAddresses(t *testing.T) {
 		t.Fatal("修改 bindAddr 或 dashboardAddr 应提示需要重启")
 	}
 }
+
+func TestReservePortSeparatesTCPAndUDPNamespaces(t *testing.T) {
+	const port = 12345
+	s := newPortTestServer(t, "12345")
+
+	if got, err := s.reservePort("tcp-run", port, "tcp"); err != nil || got != port {
+		t.Fatalf("TCP 应能占用端口 %d，got=%d err=%v", port, got, err)
+	}
+	if got, err := s.reservePort("udp-run", port, "udp"); err != nil || got != port {
+		t.Fatalf("UDP 应能同时占用同数字端口 %d，got=%d err=%v", port, got, err)
+	}
+	if _, err := s.reservePort("tcp-run", port, "tcp"); err == nil {
+		t.Fatal("同一传输协议内，端口已占用时即使 owner 相同也必须拒绝重复登记")
+	}
+
+	s.releasePort("tcp-run", port, "tcp")
+	if got, err := s.reservePort("tcp-run-2", port, "tcp"); err != nil || got != port {
+		t.Fatalf("释放 TCP 端口后应允许重新分配，got=%d err=%v", got, err)
+	}
+	if _, err := s.reservePort("udp-run-2", port, "udp"); err == nil {
+		t.Fatal("释放 TCP 端口不能释放仍被占用的 UDP 端口")
+	}
+	s.releasePort("tcp-run-2", port, "tcp")
+	s.releasePort("udp-run", port, "udp")
+}
+
+func TestReserveUDPPortDoesNotDependOnTCPAvailability(t *testing.T) {
+	port := freeTCPTestPort(t)
+	tcpListener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcpListener.Close()
+
+	s := newPortTestServer(t, fmt.Sprintf("%d", port))
+	got, err := s.reservePort("udp-run", 0, "udp")
+	if err != nil {
+		t.Fatalf("TCP 已监听同数字端口时，UDP 仍应可分配: %v", err)
+	}
+	if got != port {
+		t.Fatalf("UDP 应分配指定范围内的空闲 UDP 端口 %d，得到 %d", port, got)
+	}
+}
