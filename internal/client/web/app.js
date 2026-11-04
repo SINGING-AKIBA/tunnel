@@ -571,9 +571,9 @@
     try {
       const res = await A.api('/api/config', {
         method: 'POST',
-        body: { baseline: configBaseline || {}, config: payload },
+        body: { baseline: configBaseline || null, config: payload },
       });
-      configBaseline = Object.assign({}, configBaseline || {}, payload);
+      configBaseline = Object.assign({}, configBaseline || null, payload);
       A.btnLoading(btn, false);
       if (res.needRestart) {
         configMsg.innerHTML = '<div class="inline-error" style="background:var(--color-warning-bg);border-color:color-mix(in srgb,var(--color-warning) 30%,transparent)">' +
