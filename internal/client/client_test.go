@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"tunnel/internal/config"
+	"tunnel/internal/msg"
 )
 
 func newClientForLifecycleTest(t *testing.T) *Client {
@@ -141,5 +142,40 @@ func TestClientSessionCancellationClosesActiveUDPWork(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("会话取消后，UDP 工作连接没有及时关闭")
+	}
+}
+
+func TestReportProxiesNormalizesOnlyItsSnapshot(t *testing.T) {
+	cli := newClientForLifecycleTest(t)
+	if err := cli.store.Set(config.ClientConfig{
+		Proxies: []*msg.ProxyConf{{
+			Type: "tcp", LocalPort: 22, Enabled: true,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	clientConn, peer := net.Pipe()
+	defer clientConn.Close()
+	defer peer.Close()
+	cli.mu.Lock()
+	cli.conn = clientConn
+	cli.mu.Unlock()
+
+	result := make(chan error, 1)
+	go func() { result <- cli.reportProxies() }()
+	report, err := msg.ReadMsg(peer)
+	if err != nil {
+		t.Fatalf("读取隧道上报消息失败: %v", err)
+	}
+	if err := <-result; err != nil {
+		t.Fatalf("上报隧道失败: %v", err)
+	}
+	if len(report.Proxies) != 1 || report.Proxies[0].LocalIP != "127.0.0.1" || report.Proxies[0].Name == "" {
+		t.Fatalf("上报副本应补齐默认本地地址和名称: %+v", report.Proxies)
+	}
+
+	stored := cli.store.Get()
+	if len(stored.Proxies) != 1 || stored.Proxies[0].LocalIP != "" || stored.Proxies[0].Name != "" {
+		t.Fatalf("reportProxies 不应修改 Store 中的配置对象: %+v", stored.Proxies)
 	}
 }
