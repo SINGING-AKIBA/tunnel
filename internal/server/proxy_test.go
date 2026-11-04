@@ -238,3 +238,53 @@ func TestProxyReapsIdleUDPSessions(t *testing.T) {
 		t.Fatal("关闭隧道时应回收剩余 UDP 会话")
 	}
 }
+
+func TestAcceptVHostHTTPBoundsIdleHandshakes(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{}
+	acceptDone := make(chan struct{})
+	go func() {
+		srv.acceptVHostHTTP(listener)
+		close(acceptDone)
+	}()
+
+	clients := make([]net.Conn, maxVHostHandshakes+1)
+	for i := range clients {
+		conn, err := net.DialTimeout("tcp", listener.Addr().String(), 2*time.Second)
+		if err != nil {
+			t.Fatalf("建立第 %d 条空闲 HTTP 连接失败: %v", i+1, err)
+		}
+		clients[i] = conn
+	}
+	defer func() {
+		for _, conn := range clients {
+			if conn != nil {
+				_ = conn.Close()
+			}
+		}
+	}()
+
+	extra := clients[len(clients)-1]
+	_ = extra.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := extra.Read(make([]byte, 1)); err == nil {
+		t.Fatal("超过 HTTP 握手并发上限的连接应被立即关闭")
+	} else if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+		t.Fatalf("超限连接没有被及时关闭: %v", err)
+	}
+
+	srv.closeMu.Lock()
+	srv.closed = true
+	srv.closeMu.Unlock()
+	_ = listener.Close()
+	for _, conn := range clients[:maxVHostHandshakes] {
+		_ = conn.Close()
+	}
+	select {
+	case <-acceptDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("关闭监听器后 HTTP accept 循环未退出")
+	}
+}
