@@ -22,6 +22,22 @@ func runWireGuardCommand(name string, args ...string) (string, error) {
 	return strings.TrimSpace(string(output)), err
 }
 
+func runWireGuardCommandWithInput(input, name string, args ...string) (string, error) {
+	cmd := exec.Command(name, args...)
+	cmd.Stdin = strings.NewReader(input)
+	output, err := cmd.CombinedOutput()
+	return strings.TrimSpace(string(output)), err
+}
+
+func requireWireGuardCommandWithInput(t *testing.T, input, name string, args ...string) string {
+	t.Helper()
+	output, err := runWireGuardCommandWithInput(input, name, args...)
+	if err != nil {
+		t.Fatalf("%s %v failed: %v\n%s", name, args, err, output)
+	}
+	return output
+}
+
 func requireWireGuardCommand(t *testing.T, name string, args ...string) string {
 	t.Helper()
 	output, err := runWireGuardCommand(name, args...)
@@ -43,27 +59,6 @@ func wireGuardKeyPair(t *testing.T) (string, string) {
 	return privateKey, strings.TrimSpace(string(output))
 }
 
-func writeWireGuardKey(t *testing.T, key string) string {
-	t.Helper()
-	file, err := os.CreateTemp("", "tunnel-wireguard-*.key")
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := file.Name()
-	t.Cleanup(func() { _ = os.Remove(path) })
-	if err := file.Chmod(0o600); err != nil {
-		_ = file.Close()
-		t.Fatal(err)
-	}
-	if _, err := file.WriteString(key + "\n"); err != nil {
-		_ = file.Close()
-		t.Fatal(err)
-	}
-	if err := file.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
 
 func wireGuardHandshakeAt(t *testing.T, iface string) (bool, string) {
 	t.Helper()
@@ -114,17 +109,13 @@ func TestWireGuardHandshakeThroughUDPTunnel(t *testing.T) {
 
 	serverPrivate, serverPublic := wireGuardKeyPair(t)
 	clientPrivate, clientPublic := wireGuardKeyPair(t)
-	// 密钥文件直接创建在系统临时目录，限制为当前用户可读。
-	serverKeyPath := writeWireGuardKey(t, serverPrivate)
-	clientKeyPath := writeWireGuardKey(t, clientPrivate)
-
 	localPort := freeUDPRemotePort(t)
 	remotePort := freeUDPRemotePort(t)
 	for remotePort == localPort {
 		remotePort = freeUDPRemotePort(t)
 	}
-	if output, err := runWireGuardCommand("wg", "set", serverInterface,
-		"private-key", serverKeyPath,
+	if output, err := runWireGuardCommandWithInput(serverPrivate+"\n", "wg", "set", serverInterface,
+		"private-key", "/dev/stdin",
 		"listen-port", strconv.Itoa(localPort),
 		"peer", clientPublic,
 		"allowed-ips", "10.250.0.2/32"); err != nil {
@@ -163,8 +154,8 @@ func TestWireGuardHandshakeThroughUDPTunnel(t *testing.T) {
 	waitStatus(t, cli, client.StatusOnline, 10*time.Second)
 	waitProxyOnline(t, cli, "wireguard", 10*time.Second)
 
-	requireWireGuardCommand(t, "wg", "set", clientInterface,
-		"private-key", clientKeyPath,
+	requireWireGuardCommandWithInput(t, clientPrivate+"\n", "wg", "set", clientInterface,
+		"private-key", "/dev/stdin",
 		"peer", serverPublic,
 		"endpoint", net.JoinHostPort("127.0.0.1", strconv.Itoa(remotePort)),
 		"allowed-ips", "10.250.0.1/32",
