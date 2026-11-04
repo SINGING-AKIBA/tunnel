@@ -321,7 +321,7 @@
     }
     if (!options) options = '<option value="">暂无在线 VLESS + REALITY 固定端口隧道</option>';
     select.innerHTML = options;
-    select.value = selected;
+    select.value = selected || (vlessProxies.length ? String(vlessProxies[0].remotePort) : '');
   }
 
   function resetVLESSForm() {

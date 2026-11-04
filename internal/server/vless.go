@@ -16,7 +16,6 @@ import (
 
 	"tunnel/internal/config"
 	"tunnel/internal/log"
-	"tunnel/internal/msg"
 	"tunnel/internal/util"
 )
 
@@ -247,20 +246,25 @@ func (d *Dashboard) handleVLESSSubscriptionRotate(w http.ResponseWriter, r *http
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
 		return
 	}
-	if len(d.server.Config().VLESSNodes) == 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请先添加至少一个 VLESS 节点"})
-		return
-	}
 	token, err := util.SecureRandomToken(32)
 	if err != nil {
 		log.Errorf("轮换 VLESS 订阅令牌失败: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "生成订阅令牌失败"})
 		return
 	}
+	updated := false
 	if err := d.server.store.Update(func(cfg *config.ServerConfig) {
+		if len(cfg.VLESSNodes) == 0 {
+			return
+		}
 		cfg.VLESSSubscriptionToken = token
+		updated = true
 	}); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存订阅令牌失败: " + err.Error()})
+		return
+	}
+	if !updated {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请先添加至少一个 VLESS 节点"})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -431,12 +435,15 @@ func validVLESSUUID(value string) bool {
 }
 
 func validVLESSHost(value string) bool {
-	if value == "" || len(value) > 253 || strings.TrimSpace(value) != value ||
-		strings.ContainsAny(value, "/?#@:\\ \t\r\n") {
+	if value == "" || len(value) > 253 || strings.TrimSpace(value) != value {
 		return false
 	}
+	// IPv6 地址包含冒号，必须在域名字符校验前识别。
 	if net.ParseIP(value) != nil {
 		return true
+	}
+	if strings.ContainsAny(value, "/?#@:\\\\ \\t\\r\\n") {
+		return false
 	}
 	value = strings.TrimSuffix(value, ".")
 	if value == "" {

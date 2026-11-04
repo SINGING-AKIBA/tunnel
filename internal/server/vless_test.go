@@ -201,3 +201,119 @@ func TestVLESSConfigAPIDoesNotExposeNodeSecrets(t *testing.T) {
 		t.Fatalf("通用配置接口不应包含 VLESS 订阅字段: %s", body)
 	}
 }
+
+
+func TestVLESSNodeValidationRejectsMalformedParameters(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*config.VLESSNode)
+	}{
+		{"UUID", func(n *config.VLESSNode) { n.UUID = "not-a-uuid" }},
+		{"公网地址带端口", func(n *config.VLESSNode) { n.ServerAddress = "proxy.example.com:443" }},
+		{"REALITY 公钥", func(n *config.VLESSNode) { n.PublicKey = "invalid" }},
+		{"Short ID", func(n *config.VLESSNode) { n.ShortID = "xyz" }},
+		{"Flow", func(n *config.VLESSNode) { n.Flow = "unsupported-flow" }},
+		{"Fingerprint", func(n *config.VLESSNode) { n.Fingerprint = "unknown" }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			node := testVLESSNode()
+			tc.mutate(&node)
+			if err := validateVLESSNode(node); err == nil {
+				t.Fatalf("非法 %s 应被拒绝", tc.name)
+			}
+		})
+	}
+}
+
+func TestVLESSShareLinkSupportsIPv6ServerAddress(t *testing.T) {
+	node := testVLESSNode()
+	node.ServerAddress = "2001:db8::1"
+	link, err := buildVLESSShareLink(node)
+	if err != nil {
+		t.Fatalf("IPv6 地址应支持: %v", err)
+	}
+	if !strings.Contains(link, "@[2001:db8::1]:14443") {
+		t.Fatalf("IPv6 节点地址未正确加方括号: %s", link)
+	}
+}
+
+func TestVLESSSubscriptionRotateInvalidatesPreviousURL(t *testing.T) {
+	cfg := config.DefaultServerConfig()
+	cfg.VLESSNodes = []config.VLESSNode{testVLESSNode()}
+	cfg.VLESSSubscriptionToken = strings.Repeat("a", 64)
+	d, store := newDashTest(t, cfg)
+	addDashboardSession(d)
+
+	req := vlessAuthenticatedRequest(http.MethodPost, "https://panel.example.test/api/vless/subscription/rotate", nil)
+	req.Header.Set("X-Forwarded-Proto", "https")
+	w := httptest.NewRecorder()
+	d.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("轮换订阅令牌失败: %d %s", w.Code, w.Body.String())
+	}
+	var response struct {
+		SubscriptionURL string `json:"subscriptionUrl"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	rotated := store.Get().VLESSSubscriptionToken
+	if rotated == cfg.VLESSSubscriptionToken || len(rotated) != 64 {
+		t.Fatalf("订阅令牌没有正确轮换: %q", rotated)
+	}
+	if response.SubscriptionURL != "https://panel.example.test/sub/vless/"+rotated {
+		t.Fatalf("新订阅 URL 不正确: %q", response.SubscriptionURL)
+	}
+
+	oldResponse := httptest.NewRecorder()
+	d.Handler().ServeHTTP(oldResponse, httptest.NewRequest(http.MethodGet, "/sub/vless/"+cfg.VLESSSubscriptionToken, nil))
+	if oldResponse.Code != http.StatusNotFound {
+		t.Fatalf("旧令牌应立即失效，得到 %d", oldResponse.Code)
+	}
+	newResponse := httptest.NewRecorder()
+	d.Handler().ServeHTTP(newResponse, httptest.NewRequest(http.MethodGet, "/sub/vless/"+rotated, nil))
+	if newResponse.Code != http.StatusOK {
+		t.Fatalf("新令牌应可拉取订阅，得到 %d: %s", newResponse.Code, newResponse.Body.String())
+	}
+}
+
+func TestDeletingLastVLESSNodeRevokesSubscription(t *testing.T) {
+	cfg := config.DefaultServerConfig()
+	cfg.VLESSNodes = []config.VLESSNode{testVLESSNode()}
+	cfg.VLESSSubscriptionToken = strings.Repeat("c", 64)
+	d, store := newDashTest(t, cfg)
+	addDashboardSession(d)
+
+	req := vlessAuthenticatedRequest(http.MethodPost, "/api/vless/nodes/delete?name=primary", nil)
+	w := httptest.NewRecorder()
+	d.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("删除节点失败: %d %s", w.Code, w.Body.String())
+	}
+	got := store.Get()
+	if len(got.VLESSNodes) != 0 || got.VLESSSubscriptionToken != "" {
+		t.Fatalf("删除最后一个节点后应清空节点和令牌: %+v", got)
+	}
+}
+
+func TestVLESSUUIDEndpointGeneratesVersionFourUUID(t *testing.T) {
+	d, _ := newDashTest(t, config.DefaultServerConfig())
+	addDashboardSession(d)
+	req := vlessAuthenticatedRequest(http.MethodPost, "/api/vless/uuid", nil)
+	w := httptest.NewRecorder()
+	d.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("生成 UUID 失败: %d %s", w.Code, w.Body.String())
+	}
+	var response struct {
+		UUID string `json:"uuid"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if !validVLESSUUID(response.UUID) || response.UUID[14] != '4' ||
+		!strings.ContainsRune("89ab", rune(response.UUID[19])) {
+		t.Fatalf("生成的 UUID 不是 RFC 4122 v4: %q", response.UUID)
+	}
+}
