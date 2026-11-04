@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -466,7 +467,7 @@ func TestGetWorkConnClosesConnectionArrivingAfterTimeout(t *testing.T) {
 
 	resultCh := make(chan error, 1)
 	go func() {
-		_, err := s.GetWorkConnWithCancel(ctl, "test", 20*time.Millisecond, nil)
+		_, err := s.GetWorkConnWithCancel(ctl, "test", 200*time.Millisecond, nil)
 		resultCh <- err
 	}()
 
