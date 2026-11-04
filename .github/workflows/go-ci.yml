@@ -61,6 +61,12 @@ jobs:
           if [[ -n "$files" ]]; then
             echo "以下本次变更的 Go 文件未经过 gofmt:"
             echo "$files"
+            while IFS= read -r file; do
+              [[ -z "$file" ]] && continue
+              echo "::group::gofmt diff: $file"
+              gofmt -d "$file"
+              echo "::endgroup::"
+            done <<< "$files"
             exit 1
           fi
 
