@@ -163,7 +163,7 @@ func TestWireGuardHandshakeThroughUDPTunnel(t *testing.T) {
 	requireWireGuardCommand(t, "ip", "addr", "add", "10.250.0.2/32", "dev", clientInterface)
 	requireWireGuardCommand(t, "ip", "route", "add", "10.250.0.1/32", "dev", clientInterface)
 	// 发送一个普通内层 IP 包触发 Noise 握手；目标无需回包，握手时间戳即可证明双向密钥协商成功。
-	_, _ = runWireGuardCommand("ping", "-I", clientInterface, "-c", "1", "-W", "2", "10.250.0.1")
+	pingResult, pingErr := runWireGuardCommand("ping", "-I", clientInterface, "-c", "1", "-W", "2", "10.250.0.1")
 
 	deadline := time.Now().Add(15 * time.Second)
 	var clientState, serverState string
@@ -176,5 +176,10 @@ func TestWireGuardHandshakeThroughUDPTunnel(t *testing.T) {
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
-	t.Fatalf("WireGuard 握手未能通过 UDP 隧道完成；client=%q server=%q", clientState, serverState)
+	clientDetails, _ := runWireGuardCommand("wg", "show", clientInterface)
+	serverDetails, _ := runWireGuardCommand("wg", "show", serverInterface)
+	route, _ := runWireGuardCommand("ip", "-4", "route", "get", "10.250.0.1")
+	udpSockets, _ := runWireGuardCommand("ss", "-unap")
+	t.Fatalf("WireGuard 握手未能通过 UDP 隧道完成；client=%q server=%q; ping=%q pingErr=%v; route=%q; clientInfo=%q; serverInfo=%q; udpSockets=%q; tunnelProxies=%+v",
+		clientState, serverState, pingResult, pingErr, route, clientDetails, serverDetails, udpSockets, cli.ProxyStatuses())
 }
