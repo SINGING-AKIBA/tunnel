@@ -41,7 +41,7 @@ func buildFTPProxies(name, localIP string, controlPort, passiveStart, passiveEnd
 	})
 	for port := passiveStart; port <= passiveEnd; port++ {
 		proxies = append(proxies, &msg.ProxyConf{
-			Name: fmt.Sprintf("%s-pasv-%d", name, port),
+			Name:  fmt.Sprintf("%s-pasv-%d", name, port),
 			Group: name, AppProtocol: "ftp-passive",
 			Type: "tcp", LocalIP: localIP, LocalPort: port,
 			RemotePort: port, Enabled: enabled,

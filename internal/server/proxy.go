@@ -36,7 +36,7 @@ type Proxy struct {
 	udpMu       sync.Mutex
 	udpSessions map[string]*udpSession
 
-	activeMu   sync.Mutex
+	activeMu    sync.Mutex
 	activeConns map[net.Conn]struct{}
 
 	trafficIn  atomic.Uint64
@@ -767,7 +767,7 @@ func extractSNI(raw []byte) string {
 			if offset+2+sniListLen > end {
 				return ""
 			}
-			
+
 			// 遍历 SNI 列表
 			sniOffset := offset + 2
 			sniEnd := offset + 2 + sniListLen
@@ -775,11 +775,11 @@ func extractSNI(raw []byte) string {
 				nameType := data[sniOffset]
 				nameLen := int(data[sniOffset+1])<<8 | int(data[sniOffset+2])
 				sniOffset += 3
-				
+
 				if sniOffset+nameLen > sniEnd {
 					return ""
 				}
-				
+
 				if nameType == 0x00 { // hostname
 					return string(data[sniOffset : sniOffset+nameLen])
 				}

@@ -2,8 +2,8 @@ package server
 
 import (
 	"crypto/subtle"
-	"encoding/json"
 	"embed"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net"
@@ -275,17 +275,17 @@ func (d *Dashboard) handleStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":     Version,
-		"bindAddr":    fmt.Sprintf("%s:%d", cfg.BindAddr, cfg.BindPort),
-		"uptime":      util.FormatDuration(time.Since(d.server.Hub().StartTime())),
-		"uptimeSec":   int64(time.Since(d.server.Hub().StartTime()).Seconds()),
-		"clients":     len(clients),
-		"proxies":     proxyCount,
-		"trafficIn":   totalIn,
-		"trafficOut":  totalOut,
+		"version":       Version,
+		"bindAddr":      fmt.Sprintf("%s:%d", cfg.BindAddr, cfg.BindPort),
+		"uptime":        util.FormatDuration(time.Since(d.server.Hub().StartTime())),
+		"uptimeSec":     int64(time.Since(d.server.Hub().StartTime()).Seconds()),
+		"clients":       len(clients),
+		"proxies":       proxyCount,
+		"trafficIn":     totalIn,
+		"trafficOut":    totalOut,
 		"trafficInFmt":  util.FormatBytes(totalIn),
 		"trafficOutFmt": util.FormatBytes(totalOut),
-		"conns":       totalConn,
+		"conns":         totalConn,
 	})
 }
 

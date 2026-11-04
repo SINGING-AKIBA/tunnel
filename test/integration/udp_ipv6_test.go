@@ -107,7 +107,7 @@ func TestUDPTunnelPreservesDatagramsOverIPv6(t *testing.T) {
 		DashboardPwd: "admin", LogLevel: "error",
 		Proxies: []*msg.ProxyConf{{
 			Name: "udp-ipv6", Type: "udp", LocalIP: "::1",
-			LocalPort: inner.LocalAddr().(*net.UDPAddr).Port,
+			LocalPort:  inner.LocalAddr().(*net.UDPAddr).Port,
 			RemotePort: remotePort, Enabled: true,
 		}},
 	})

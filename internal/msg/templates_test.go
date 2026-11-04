@@ -8,10 +8,10 @@ func TestProxyTemplatesHaveUniqueValidDefaults(t *testing.T) {
 		transport string
 		port      int
 	}{
-		"ssh":           {"tcp", 22},
-		"ftp-control":   {"tcp", 21},
-		"mysql":         {"tcp", 3306},
-		"postgresql":    {"tcp", 5432},
+		"ssh":            {"tcp", 22},
+		"ftp-control":    {"tcp", 21},
+		"mysql":          {"tcp", 3306},
+		"postgresql":     {"tcp", 5432},
 		"redis":          {"tcp", 6379},
 		"mongodb":        {"tcp", 27017},
 		"rdp":            {"tcp", 3389},

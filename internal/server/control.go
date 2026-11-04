@@ -17,10 +17,10 @@ import (
 
 // Control 代表一个已登录客户端的控制连接。
 type Control struct {
-	server  *Server
-	runID   string
-	conn    net.Conn
-	info    *msg.Message // 登录信息（hostname/os/arch/version）
+	server *Server
+	runID  string
+	conn   net.Conn
+	info   *msg.Message // 登录信息（hostname/os/arch/version）
 
 	loginTime time.Time
 	lastPong  atomic.Int64
@@ -28,8 +28,8 @@ type Control struct {
 	proxyMu sync.RWMutex
 	proxies map[string]*Proxy // proxyName -> proxy
 
-	writeMu sync.Mutex // 串行化控制连接写入
-	closed  chan struct{}
+	writeMu   sync.Mutex // 串行化控制连接写入
+	closed    chan struct{}
 	closeOnce sync.Once
 }
 
@@ -499,19 +499,19 @@ func (c *Control) Info() ClientInfo {
 		totalConn += p.ConnCount()
 	}
 	return ClientInfo{
-		RunID:     c.runID,
-		Hostname:  hostname,
-		OS:        c.info.OS,
-		Arch:      c.info.Arch,
-		Version:   c.info.Version,
-		IP:        c.ClientIP(),
-		Addr:      c.RemoteAddr(),
-		LoginTime: c.loginTime,
-		OnlineDur: util.FormatDuration(time.Since(c.loginTime)),
-		Proxies:   c.ProxyCount(),
-		TrafficIn: totalIn,
+		RunID:      c.runID,
+		Hostname:   hostname,
+		OS:         c.info.OS,
+		Arch:       c.info.Arch,
+		Version:    c.info.Version,
+		IP:         c.ClientIP(),
+		Addr:       c.RemoteAddr(),
+		LoginTime:  c.loginTime,
+		OnlineDur:  util.FormatDuration(time.Since(c.loginTime)),
+		Proxies:    c.ProxyCount(),
+		TrafficIn:  totalIn,
 		TrafficOut: totalOut,
-		Conns:     totalConn,
+		Conns:      totalConn,
 	}
 }
 

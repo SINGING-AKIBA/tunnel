@@ -7,8 +7,8 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 
-	"tunnel/internal/msg"
 	"testing"
+	"tunnel/internal/msg"
 
 	"tunnel/internal/config"
 )
@@ -38,7 +38,7 @@ func TestBuildFTPProxies(t *testing.T) {
 
 func TestBuildFTPProxiesRejectsUnsafeRanges(t *testing.T) {
 	tests := []struct {
-		name string
+		name                string
 		control, start, end int
 	}{
 		{name: "empty range", control: 21, start: 0, end: 0},

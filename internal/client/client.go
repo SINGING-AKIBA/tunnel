@@ -59,12 +59,12 @@ type Client struct {
 	reloadCh chan struct{}
 
 	// 工作连接处理。workerMu 串行化 WaitGroup.Add 与 Close/Wait。
-	workerMu     sync.Mutex
-	closing      bool
-	sessionCtx   context.Context
+	workerMu      sync.Mutex
+	closing       bool
+	sessionCtx    context.Context
 	sessionCancel context.CancelFunc
-	sessionWg    sync.WaitGroup
-	workerWg  sync.WaitGroup
+	sessionWg     sync.WaitGroup
+	workerWg      sync.WaitGroup
 
 	closeCh   chan struct{}
 	closeOnce sync.Once

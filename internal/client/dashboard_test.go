@@ -70,7 +70,7 @@ func TestUpdateClientSettingsPreservesConcurrentStoreChanges(t *testing.T) {
 		Token: "existing-token", DashboardPort: 7400,
 		DashboardUser: "admin", DashboardPwd: "existing-password",
 		LogLevel: "info",
-		Proxies: []*msg.ProxyConf{{Name: "existing", Type: "tcp", LocalPort: 22}},
+		Proxies:  []*msg.ProxyConf{{Name: "existing", Type: "tcp", LocalPort: 22}},
 	}); err != nil {
 		t.Fatal(err)
 	}

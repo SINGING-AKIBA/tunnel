@@ -24,17 +24,17 @@ import (
 )
 
 type curlFTPServer struct {
-	control      net.Listener
-	passive      map[int]*net.TCPListener
-	freePorts    chan int
-	tlsConfig    *tls.Config
-	dataTimeout  time.Duration
-	filesMu      sync.Mutex
-	files        map[string][]byte
+	control       net.Listener
+	passive       map[int]*net.TCPListener
+	freePorts     chan int
+	tlsConfig     *tls.Config
+	dataTimeout   time.Duration
+	filesMu       sync.Mutex
+	files         map[string][]byte
 	connectionsMu sync.Mutex
-	connections  map[net.Conn]struct{}
-	wg           sync.WaitGroup
-	closeOnce    sync.Once
+	connections   map[net.Conn]struct{}
+	wg            sync.WaitGroup
+	closeOnce     sync.Once
 }
 
 func newCurlFTPServer(t *testing.T, controlPort, passiveStart, passiveEnd int, tlsConfig *tls.Config) *curlFTPServer {
@@ -143,25 +143,43 @@ func (s *curlFTPServer) serve(rawConn net.Conn) {
 
 		switch command {
 		case "USER":
-			if !reply("331 password required\r\n") { return }
+			if !reply("331 password required\r\n") {
+				return
+			}
 		case "PASS":
-			if !reply("230 logged in\r\n") { return }
+			if !reply("230 logged in\r\n") {
+				return
+			}
 		case "SYST":
-			if !reply("215 UNIX Type: L8\r\n") { return }
+			if !reply("215 UNIX Type: L8\r\n") {
+				return
+			}
 		case "FEAT":
-			if !reply("211-Features\r\n EPSV\r\n PASV\r\n UTF8\r\n SIZE\r\n211 End\r\n") { return }
+			if !reply("211-Features\r\n EPSV\r\n PASV\r\n UTF8\r\n SIZE\r\n211 End\r\n") {
+				return
+			}
 		case "OPTS", "TYPE", "NOOP", "PBSZ", "REST", "CDUP":
-			if !reply("200 command okay\r\n") { return }
+			if !reply("200 command okay\r\n") {
+				return
+			}
 		case "PWD":
-			if !reply("257 \"/\" is current directory\r\n") { return }
+			if !reply("257 \"/\" is current directory\r\n") {
+				return
+			}
 		case "CWD":
-			if !reply("250 directory changed\r\n") { return }
+			if !reply("250 directory changed\r\n") {
+				return
+			}
 		case "AUTH":
 			if strings.EqualFold(argument, "TLS") && s.tlsConfig != nil {
-				if !reply("234 proceed with TLS\r\n") { return }
+				if !reply("234 proceed with TLS\r\n") {
+					return
+				}
 				tlsConn := tls.Server(conn, s.tlsConfig.Clone())
 				_ = tlsConn.SetDeadline(time.Now().Add(10 * time.Second))
-				if err := tlsConn.Handshake(); err != nil { return }
+				if err := tlsConn.Handshake(); err != nil {
+					return
+				}
 				conn = tlsConn
 				reader = bufio.NewReader(conn)
 			} else if !reply("502 TLS not available\r\n") {
@@ -170,14 +188,20 @@ func (s *curlFTPServer) serve(rawConn net.Conn) {
 		case "PROT":
 			if strings.EqualFold(argument, "P") && s.tlsConfig != nil {
 				secureData = true
-				if !reply("200 private data protection enabled\r\n") { return }
+				if !reply("200 private data protection enabled\r\n") {
+					return
+				}
 			} else {
 				secureData = false
-				if !reply("200 clear data protection enabled\r\n") { return }
+				if !reply("200 clear data protection enabled\r\n") {
+					return
+				}
 			}
 		case "EPSV", "PASV":
 			if command == "EPSV" && strings.EqualFold(argument, "ALL") {
-				if !reply("200 EPSV ALL accepted\r\n") { return }
+				if !reply("200 EPSV ALL accepted\r\n") {
+					return
+				}
 				continue
 			}
 			if reservedPort != 0 {
@@ -187,17 +211,25 @@ func (s *curlFTPServer) serve(rawConn net.Conn) {
 			select {
 			case reservedPort = <-s.freePorts:
 			case <-time.After(500 * time.Millisecond):
-				if !reply("425 no passive data ports available\r\n") { return }
+				if !reply("425 no passive data ports available\r\n") {
+					return
+				}
 				continue
 			}
 			if command == "EPSV" {
-				if !reply("229 Entering Extended Passive Mode (|||%d|)\r\n", reservedPort) { return }
+				if !reply("229 Entering Extended Passive Mode (|||%d|)\r\n", reservedPort) {
+					return
+				}
 			} else {
-				if !reply("227 Entering Passive Mode (127,0,0,1,%d,%d)\r\n", reservedPort/256, reservedPort%256) { return }
+				if !reply("227 Entering Passive Mode (127,0,0,1,%d,%d)\r\n", reservedPort/256, reservedPort%256) {
+					return
+				}
 			}
 		case "LIST", "NLST", "MLSD", "STOR", "RETR":
 			if reservedPort == 0 {
-				if !reply("425 use PASV or EPSV first\r\n") { return }
+				if !reply("425 use PASV or EPSV first\r\n") {
+					return
+				}
 				continue
 			}
 			port := reservedPort
@@ -209,15 +241,22 @@ func (s *curlFTPServer) serve(rawConn net.Conn) {
 				s.filesMu.Unlock()
 				if file == nil {
 					s.releasePassive(port)
-					if !reply("550 file not found\r\n") { return }
+					if !reply("550 file not found\r\n") {
+						return
+					}
 					continue
 				}
 			}
-			if !reply("150 opening data connection\r\n") { s.releasePassive(port); return }
+			if !reply("150 opening data connection\r\n") {
+				s.releasePassive(port)
+				return
+			}
 			dataConn, acceptErr := s.acceptData(port, secureData)
 			if acceptErr != nil {
 				s.releasePassive(port)
-				if !reply("425 data connection failed\r\n") { return }
+				if !reply("425 data connection failed\r\n") {
+					return
+				}
 				continue
 			}
 			var transferErr error
@@ -238,7 +277,9 @@ func (s *curlFTPServer) serve(rawConn net.Conn) {
 			_ = dataConn.Close()
 			s.releasePassive(port)
 			if transferErr != nil {
-				if !reply("426 data transfer failed\r\n") { return }
+				if !reply("426 data transfer failed\r\n") {
+					return
+				}
 			} else if !reply("226 transfer complete\r\n") {
 				return
 			}
@@ -247,25 +288,33 @@ func (s *curlFTPServer) serve(rawConn net.Conn) {
 			file, ok := s.files[argument]
 			s.filesMu.Unlock()
 			if ok {
-				if !reply("213 %d\r\n", len(file)) { return }
+				if !reply("213 %d\r\n", len(file)) {
+					return
+				}
 			} else if !reply("550 file not found\r\n") {
 				return
 			}
 		case "MDTM":
-			if !reply("213 20261103000000\r\n") { return }
+			if !reply("213 20261103000000\r\n") {
+				return
+			}
 		case "RNFR":
 			s.filesMu.Lock()
 			_, ok := s.files[argument]
 			s.filesMu.Unlock()
 			if ok {
 				renameFrom = argument
-				if !reply("350 ready for destination name\r\n") { return }
+				if !reply("350 ready for destination name\r\n") {
+					return
+				}
 			} else if !reply("550 file not found\r\n") {
 				return
 			}
 		case "RNTO":
 			if renameFrom == "" {
-				if !reply("503 RNFR required first\r\n") { return }
+				if !reply("503 RNFR required first\r\n") {
+					return
+				}
 				continue
 			}
 			s.filesMu.Lock()
@@ -277,7 +326,9 @@ func (s *curlFTPServer) serve(rawConn net.Conn) {
 			s.filesMu.Unlock()
 			renameFrom = ""
 			if ok {
-				if !reply("250 file renamed\r\n") { return }
+				if !reply("250 file renamed\r\n") {
+					return
+				}
 			} else if !reply("550 file not found\r\n") {
 				return
 			}
@@ -287,21 +338,29 @@ func (s *curlFTPServer) serve(rawConn net.Conn) {
 			delete(s.files, argument)
 			s.filesMu.Unlock()
 			if ok {
-				if !reply("250 file deleted\r\n") { return }
+				if !reply("250 file deleted\r\n") {
+					return
+				}
 			} else if !reply("550 file not found\r\n") {
 				return
 			}
 		case "MKD":
-			if !reply("257 directory created\r\n") { return }
+			if !reply("257 directory created\r\n") {
+				return
+			}
 		case "RMD":
-			if !reply("250 directory removed\r\n") { return }
+			if !reply("250 directory removed\r\n") {
+				return
+			}
 		case "QUIT":
 			_ = reply("221 goodbye\r\n")
 			return
 		case "":
 			continue
 		default:
-			if !reply("200 command okay\r\n") { return }
+			if !reply("200 command okay\r\n") {
+				return
+			}
 		}
 	}
 }
@@ -325,7 +384,9 @@ func (s *curlFTPServer) reservePassive() (int, bool) {
 }
 
 func (s *curlFTPServer) releasePassive(port int) {
-	if port == 0 { return }
+	if port == 0 {
+		return
+	}
 	select {
 	case s.freePorts <- port:
 	default:
@@ -387,7 +448,9 @@ func freeLoopbackPairRange(t *testing.T, count int) int {
 	t.Helper()
 	for attempt := 0; attempt < 100; attempt++ {
 		base := freeLoopbackPairPort(t)
-		if base+count > 65535 { continue }
+		if base+count > 65535 {
+			continue
+		}
 		listeners := make([]net.Listener, 0, count*2)
 		valid := true
 		for port := base; port < base+count && valid; port++ {
@@ -400,8 +463,12 @@ func freeLoopbackPairRange(t *testing.T, count int) int {
 				listeners = append(listeners, ln)
 			}
 		}
-		for _, ln := range listeners { _ = ln.Close() }
-		if valid { return base }
+		for _, ln := range listeners {
+			_ = ln.Close()
+		}
+		if valid {
+			return base
+		}
 	}
 	t.Fatal("无法申请连续的 FTP 被动端口")
 	return 0
@@ -483,7 +550,9 @@ func runCurlFTP(t *testing.T, args ...string) []byte {
 func openRawFTPControl(t *testing.T, port int) (net.Conn, *bufio.Reader) {
 	t.Helper()
 	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 5*time.Second)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
 	reader := bufio.NewReader(conn)
 	read := func(prefix string) {
@@ -495,7 +564,9 @@ func openRawFTPControl(t *testing.T, port int) (net.Conn, *bufio.Reader) {
 	}
 	send := func(command, prefix string) {
 		t.Helper()
-		if _, err := fmt.Fprintf(conn, "%s\r\n", command); err != nil { t.Fatal(err) }
+		if _, err := fmt.Fprintf(conn, "%s\r\n", command); err != nil {
+			t.Fatal(err)
+		}
 		read(prefix)
 	}
 	read("220")
@@ -528,13 +599,17 @@ func TestFTPRealClientPASVEPSVFileOperationsAndConcurrentSessions(t *testing.T) 
 
 	source := filepath.Join(t.TempDir(), "upload.txt")
 	want := []byte("upload/download through passive tunnel\n")
-	if err := os.WriteFile(source, want, 0o600); err != nil { t.Fatal(err) }
+	if err := os.WriteFile(source, want, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	runCurlFTP(t, "--upload-file", source, baseURL+"upload.txt")
 
 	download := filepath.Join(t.TempDir(), "download.txt")
 	runCurlFTP(t, "--output", download, baseURL+"upload.txt")
 	got, err := os.ReadFile(download)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	if string(got) != string(want) {
 		t.Fatalf("FTP 下载内容不一致: got=%q want=%q", got, want)
 	}
@@ -622,12 +697,16 @@ func TestFTPRealClientPASVEPSVFileOperationsAndConcurrentSessions(t *testing.T) 
 				return
 			}
 			_, err := curlFTPCommand("--upload-file", path, baseURL+fmt.Sprintf("parallel-%d.txt", i))
-			if err != nil { errs <- fmt.Errorf("并发 FTP 上传 %d 失败: %w", i, err) }
+			if err != nil {
+				errs <- fmt.Errorf("并发 FTP 上传 %d 失败: %w", i, err)
+			}
 		}()
 	}
 	wg.Wait()
 	close(errs)
-	for err := range errs { t.Error(err) }
+	for err := range errs {
+		t.Error(err)
+	}
 	ftp.filesMu.Lock()
 	for i := 0; i < 2; i++ {
 		name := fmt.Sprintf("parallel-%d.txt", i)
@@ -639,25 +718,35 @@ func TestFTPRealClientPASVEPSVFileOperationsAndConcurrentSessions(t *testing.T) 
 
 	first, firstReader := openRawFTPControl(t, controlPort)
 	second, secondReader := openRawFTPControl(t, controlPort)
-	if _, err := first.Write([]byte("EPSV\r\n")); err != nil { t.Fatal(err) }
+	if _, err := first.Write([]byte("EPSV\r\n")); err != nil {
+		t.Fatal(err)
+	}
 	if line, err := firstReader.ReadString('\n'); err != nil || !strings.HasPrefix(line, "229") {
 		t.Fatalf("第一个会话应预留 EPSV 端口: %q %v", line, err)
 	}
-	if _, err := second.Write([]byte("EPSV\r\n")); err != nil { t.Fatal(err) }
+	if _, err := second.Write([]byte("EPSV\r\n")); err != nil {
+		t.Fatal(err)
+	}
 	if line, err := secondReader.ReadString('\n'); err != nil || !strings.HasPrefix(line, "229") {
 		t.Fatalf("第二个会话应预留另一个 EPSV 端口: %q %v", line, err)
 	}
 	third, thirdReader := openRawFTPControl(t, controlPort)
-	if _, err := third.Write([]byte("EPSV\r\n")); err != nil { t.Fatal(err) }
+	if _, err := third.Write([]byte("EPSV\r\n")); err != nil {
+		t.Fatal(err)
+	}
 	if line, err := thirdReader.ReadString('\n'); err != nil || !strings.HasPrefix(line, "425") {
 		t.Fatalf("端口池耗尽时应返回 425: %q %v", line, err)
 	}
 	_ = first.Close()
 	recovered := false
 	for attempt := 0; attempt < 10; attempt++ {
-		if _, err := third.Write([]byte("EPSV\r\n")); err != nil { t.Fatal(err) }
+		if _, err := third.Write([]byte("EPSV\r\n")); err != nil {
+			t.Fatal(err)
+		}
 		line, err := thirdReader.ReadString('\n')
-		if err != nil { t.Fatalf("重试 EPSV 读取失败: %v", err) }
+		if err != nil {
+			t.Fatalf("重试 EPSV 读取失败: %v", err)
+		}
 		if strings.HasPrefix(line, "229") {
 			recovered = true
 			break
@@ -719,7 +808,9 @@ func TestExplicitFTPSCurlThroughTunnel(t *testing.T) {
 	}
 	passivePort := freeLoopbackPairPort(t)
 	controlPort := freeLoopbackPairPort(t)
-	for controlPort == passivePort { controlPort = freeLoopbackPairPort(t) }
+	for controlPort == passivePort {
+		controlPort = freeLoopbackPairPort(t)
+	}
 	tlsConfig := testFTPSConfig(t)
 	newCurlFTPServer(t, controlPort, passivePort, passivePort, tlsConfig)
 	startFTPCurlTunnel(t, "ftps-curl", controlPort, passivePort, passivePort)
@@ -730,12 +821,16 @@ func TestExplicitFTPSCurlThroughTunnel(t *testing.T) {
 	}
 	source := filepath.Join(t.TempDir(), "secure.txt")
 	want := []byte("explicit FTPS control and data TLS\n")
-	if err := os.WriteFile(source, want, 0o600); err != nil { t.Fatal(err) }
+	if err := os.WriteFile(source, want, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	runCurlFTP(t, "--ssl-reqd", "--insecure", "--upload-file", source, baseURL+"secure.txt")
 	download := filepath.Join(t.TempDir(), "secure-download.txt")
 	runCurlFTP(t, "--ssl-reqd", "--insecure", "--output", download, baseURL+"secure.txt")
 	got, err := os.ReadFile(download)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	if string(got) != string(want) {
 		t.Fatalf("FTPS 下载内容不一致: got=%q want=%q", got, want)
 	}

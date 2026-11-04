@@ -2,8 +2,8 @@ package client
 
 import (
 	"crypto/subtle"
-	"encoding/json"
 	"embed"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -90,25 +90,25 @@ func (d *Dashboard) routes() {
 
 // proxyView 面板展示用：配置 + 运行时状态合并。
 type proxyView struct {
-	AppProtocol  string `json:"appProtocol"`
-	Group string `json:"group"`
-	PassivePortStart int `json:"passivePortStart"`
-	PassivePortEnd int `json:"passivePortEnd"`
-	Name         string `json:"name"`
-	Type         string `json:"type"`
-	LocalIP      string `json:"localIp"`
-	LocalPort    int    `json:"localPort"`
-	RemotePort   int    `json:"remotePort"`
-	CustomDomain string `json:"customDomain"`
-	SubDomain    string `json:"subDomain"`
-	Enabled      bool   `json:"enabled"`
-	Online       bool   `json:"online"`
-	RemoteAddr   string `json:"remoteAddr"`
-	Domain       string `json:"domain"`
-	Error        string `json:"error"`
-	Conns        uint64 `json:"conns"`
-	TrafficIn    uint64 `json:"trafficIn"`
-	TrafficOut   uint64 `json:"trafficOut"`
+	AppProtocol      string `json:"appProtocol"`
+	Group            string `json:"group"`
+	PassivePortStart int    `json:"passivePortStart"`
+	PassivePortEnd   int    `json:"passivePortEnd"`
+	Name             string `json:"name"`
+	Type             string `json:"type"`
+	LocalIP          string `json:"localIp"`
+	LocalPort        int    `json:"localPort"`
+	RemotePort       int    `json:"remotePort"`
+	CustomDomain     string `json:"customDomain"`
+	SubDomain        string `json:"subDomain"`
+	Enabled          bool   `json:"enabled"`
+	Online           bool   `json:"online"`
+	RemoteAddr       string `json:"remoteAddr"`
+	Domain           string `json:"domain"`
+	Error            string `json:"error"`
+	Conns            uint64 `json:"conns"`
+	TrafficIn        uint64 `json:"trafficIn"`
+	TrafficOut       uint64 `json:"trafficOut"`
 }
 
 // handleProxyTemplates 返回可用应用协议模板。
@@ -130,18 +130,18 @@ func (d *Dashboard) handleProxyList(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		v := proxyView{
-			AppProtocol:  p.AppProtocol,
-			Group: p.Group,
+			AppProtocol:      p.AppProtocol,
+			Group:            p.Group,
 			PassivePortStart: p.PassivePortStart,
-			PassivePortEnd: p.PassivePortEnd,
-			Name:         p.Name,
-			Type:         p.Type,
-			LocalIP:      p.LocalIP,
-			LocalPort:    p.LocalPort,
-			RemotePort:   p.RemotePort,
-			CustomDomain: p.CustomDomain,
-			SubDomain:    p.SubDomain,
-			Enabled:      p.Enabled,
+			PassivePortEnd:   p.PassivePortEnd,
+			Name:             p.Name,
+			Type:             p.Type,
+			LocalIP:          p.LocalIP,
+			LocalPort:        p.LocalPort,
+			RemotePort:       p.RemotePort,
+			CustomDomain:     p.CustomDomain,
+			SubDomain:        p.SubDomain,
+			Enabled:          p.Enabled,
 		}
 		if s, ok := status[p.Name]; ok {
 			v.Online = s.Online
@@ -209,14 +209,13 @@ func (d *Dashboard) handleProxySave(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-
 type ftpProxyRequest struct {
-	Name string `json:"name"`
-	LocalIP string `json:"localIp"`
-	ControlPort int `json:"controlPort"`
-	PassivePortStart int `json:"passivePortStart"`
-	PassivePortEnd int `json:"passivePortEnd"`
-	Enabled bool `json:"enabled"`
+	Name             string `json:"name"`
+	LocalIP          string `json:"localIp"`
+	ControlPort      int    `json:"controlPort"`
+	PassivePortStart int    `json:"passivePortStart"`
+	PassivePortEnd   int    `json:"passivePortEnd"`
+	Enabled          bool   `json:"enabled"`
 }
 
 // handleFTPProxySave 创建或更新 FTP/FTPS 控制连接及固定被动端口范围。
@@ -529,17 +528,17 @@ func (d *Dashboard) handleStatus(w http.ResponseWriter, r *http.Request) {
 	host, _ := os.Hostname()
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":    Version,
-		"status":     st,
-		"lastError":  d.client.LastError(),
-		"runId":      d.client.RunID(),
-		"serverAddr": fmt.Sprintf("%s:%d", cfg.ServerAddr, cfg.ServerPort),
-		"hostname":   host,
-		"uptime":     uptime,
-		"proxyTotal": len(proxies),
+		"version":     Version,
+		"status":      st,
+		"lastError":   d.client.LastError(),
+		"runId":       d.client.RunID(),
+		"serverAddr":  fmt.Sprintf("%s:%d", cfg.ServerAddr, cfg.ServerPort),
+		"hostname":    host,
+		"uptime":      uptime,
+		"proxyTotal":  len(proxies),
 		"proxyOnline": online,
-		"trafficIn":  totalIn,
-		"trafficOut": totalOut,
+		"trafficIn":   totalIn,
+		"trafficOut":  totalOut,
 	})
 }
 

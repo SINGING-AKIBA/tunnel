@@ -15,17 +15,17 @@ import (
 
 // 消息类型常量。
 const (
-	TypeLogin          = "login"
-	TypeLoginResp      = "loginResp"
-	TypeNewProxy       = "newProxy"
-	TypeNewProxyResp   = "newProxyResp"
-	TypeCloseProxy     = "closeProxy"
-	TypeReqWorkConn    = "reqWorkConn"
-	TypeNewWorkConn    = "newWorkConn"
-	TypePing           = "ping"
-	TypePong           = "pong"
-	TypeCloseClient    = "closeClient"
-	TypeLog            = "log"
+	TypeLogin        = "login"
+	TypeLoginResp    = "loginResp"
+	TypeNewProxy     = "newProxy"
+	TypeNewProxyResp = "newProxyResp"
+	TypeCloseProxy   = "closeProxy"
+	TypeReqWorkConn  = "reqWorkConn"
+	TypeNewWorkConn  = "newWorkConn"
+	TypePing         = "ping"
+	TypePong         = "pong"
+	TypeCloseClient  = "closeClient"
+	TypeLog          = "log"
 )
 
 // 通用错误，便于上层判断。
@@ -122,22 +122,22 @@ type Message struct {
 
 // ProxyConf 描述一条端口映射（隧道）。
 type ProxyConf struct {
-	AppProtocol string `json:"appProtocol,omitempty"` // 应用协议模板标识；常规模板仅用于展示，FTP 用于关联端口组
-	Group string `json:"group,omitempty"` // 关联隧道组，例如 FTP 控制连接与被动数据端口
-	PassivePortStart int `json:"passivePortStart,omitempty"`
-	PassivePortEnd int `json:"passivePortEnd,omitempty"`
-	Name       string `json:"name"`
-	Type       string `json:"type"`       // tcp / udp / http / https
-	LocalIP    string `json:"localIp"`    // 内网目标地址，默认 127.0.0.1
-	LocalPort  int    `json:"localPort"`  // 内网目标端口
-	RemotePort int    `json:"remotePort"` // 服务端对外端口，0 表示自动分配
-	CustomDomain string `json:"customDomain,omitempty"` // http(s) 类型：绑定域名
-	SubDomain    string `json:"subDomain,omitempty"`    // http(s) 类型：子域名前缀
-	Locations    string `json:"locations,omitempty"`    // 预留：URL 路由
-	Encryption   bool   `json:"encryption,omitempty"`   // 预留：工作流加密
-	Compression  bool   `json:"compression,omitempty"`  // 预留：工作流压缩
-	BandwidthLimit string `json:"bandwidthLimit,omitempty"` // 预留：带宽限制，如 "1MB"
-	Enabled    bool   `json:"enabled"`
+	AppProtocol      string `json:"appProtocol,omitempty"` // 应用协议模板标识；常规模板仅用于展示，FTP 用于关联端口组
+	Group            string `json:"group,omitempty"`       // 关联隧道组，例如 FTP 控制连接与被动数据端口
+	PassivePortStart int    `json:"passivePortStart,omitempty"`
+	PassivePortEnd   int    `json:"passivePortEnd,omitempty"`
+	Name             string `json:"name"`
+	Type             string `json:"type"`                     // tcp / udp / http / https
+	LocalIP          string `json:"localIp"`                  // 内网目标地址，默认 127.0.0.1
+	LocalPort        int    `json:"localPort"`                // 内网目标端口
+	RemotePort       int    `json:"remotePort"`               // 服务端对外端口，0 表示自动分配
+	CustomDomain     string `json:"customDomain,omitempty"`   // http(s) 类型：绑定域名
+	SubDomain        string `json:"subDomain,omitempty"`      // http(s) 类型：子域名前缀
+	Locations        string `json:"locations,omitempty"`      // 预留：URL 路由
+	Encryption       bool   `json:"encryption,omitempty"`     // 预留：工作流加密
+	Compression      bool   `json:"compression,omitempty"`    // 预留：工作流压缩
+	BandwidthLimit   string `json:"bandwidthLimit,omitempty"` // 预留：带宽限制，如 "1MB"
+	Enabled          bool   `json:"enabled"`
 }
 
 // ReadMsgLimit 读取一条消息，但把声明长度上限压到 limit。
