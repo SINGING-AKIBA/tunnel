@@ -293,14 +293,49 @@ func (s *Server) GetWorkConnWithCancel(ctl *Control, proxyName string, timeout t
 		s.pendingMu.Unlock()
 	}()
 
+	// 提前创建定时器，连接投递与取消同时就绪时可以检查超时是否已生效。
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case <-cancel:
+		return nil, errors.New("隧道已关闭")
+	default:
+	}
+	select {
+	case <-ctl.closed:
+		return nil, errors.New("客户端连接已关闭")
+	default:
+	}
+
 	if err := ctl.SendMsg(&msg.Message{Type: msg.TypeReqWorkConn, RunID: reqID, ProxyName: proxyName}); err != nil {
 		return nil, fmt.Errorf("请求工作连接失败: %w", err)
 	}
 
 	select {
 	case conn := <-pending.conn:
+		// select 在多个 channel 同时就绪时会随机选择。连接接收成功后再次检查
+		// 取消、控制连接关闭和超时状态，确保已经取消的请求不会接管迟到连接。
+		select {
+		case <-cancel:
+			_ = conn.Close()
+			return nil, errors.New("隧道已关闭")
+		default:
+		}
+		select {
+		case <-ctl.closed:
+			_ = conn.Close()
+			return nil, errors.New("客户端连接已关闭")
+		default:
+		}
+		select {
+		case <-timer.C:
+			_ = conn.Close()
+			return nil, errors.New("等待客户端工作连接超时")
+		default:
+		}
 		return conn, nil
-	case <-time.After(timeout):
+	case <-timer.C:
 		return nil, errors.New("等待客户端工作连接超时")
 	case <-ctl.closed:
 		return nil, errors.New("客户端连接已关闭")
