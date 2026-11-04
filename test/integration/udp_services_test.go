@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"net"
 	"strconv"
 	"testing"
@@ -115,6 +116,28 @@ func makeDNSResponse(query []byte) []byte {
 	return append(response, answer...)
 }
 
+func startTCPEchoResponder(t *testing.T, port int) net.Listener {
+	t.Helper()
+	listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.2", strconv.Itoa(port)))
+	if err != nil {
+		t.Fatalf("启动同端口 TCP 回显服务失败: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_, _ = io.Copy(conn, conn)
+			}(conn)
+		}
+	}()
+	return listener
+}
+
 func startNTPUDPResponder(t *testing.T) *net.UDPConn {
 	t.Helper()
 	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP("127.0.0.2"), Port: 0})
@@ -171,6 +194,7 @@ func startSyslogUDPResponder(t *testing.T) (*net.UDPConn, <-chan string) {
 
 func TestStandardUDPServicesThroughTunnel(t *testing.T) {
 	dnsService := startDNSUDPResponder(t)
+	_ = startTCPEchoResponder(t, dnsService.LocalAddr().(*net.UDPAddr).Port)
 	ntpService := startNTPUDPResponder(t)
 	syslogService, syslogMessages := startSyslogUDPResponder(t)
 
@@ -200,6 +224,7 @@ func TestStandardUDPServicesThroughTunnel(t *testing.T) {
 
 	proxies := []*msg.ProxyConf{
 		{Name: "dns-udp", AppProtocol: "dns-udp", Type: "udp", LocalIP: "127.0.0.2", LocalPort: dnsService.LocalAddr().(*net.UDPAddr).Port, RemotePort: dnsRemote, Enabled: true},
+		{Name: "dns-tcp", AppProtocol: "dns-tcp", Type: "tcp", LocalIP: "127.0.0.2", LocalPort: dnsService.LocalAddr().(*net.UDPAddr).Port, RemotePort: dnsRemote, Enabled: true},
 		{Name: "ntp", AppProtocol: "ntp", Type: "udp", LocalIP: "127.0.0.2", LocalPort: ntpService.LocalAddr().(*net.UDPAddr).Port, RemotePort: ntpRemote, Enabled: true},
 		{Name: "syslog-udp", AppProtocol: "syslog-udp", Type: "udp", LocalIP: "127.0.0.2", LocalPort: syslogService.LocalAddr().(*net.UDPAddr).Port, RemotePort: syslogRemote, Enabled: true},
 	}
@@ -215,6 +240,23 @@ func TestStandardUDPServicesThroughTunnel(t *testing.T) {
 	for _, proxy := range proxies {
 		waitProxyOnline(t, cli, proxy.Name, 10*time.Second)
 	}
+
+	t.Run("DNS TCP and UDP share the same numeric port", func(t *testing.T) {
+		conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(dnsRemote)), 3*time.Second)
+		if err != nil {
+			t.Fatalf("TCP 53 隧道无法与 UDP 53 共用端口号: %v", err)
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+		want := []byte("dns-tcp-53")
+		if _, err := conn.Write(want); err != nil {
+			t.Fatal(err)
+		}
+		got := make([]byte, len(want))
+		if _, err := io.ReadFull(conn, got); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("TCP 53 回显失败: got=%q err=%v", got, err)
+		}
+	})
 
 	t.Run("DNS resolver query", func(t *testing.T) {
 		resolver := &net.Resolver{
