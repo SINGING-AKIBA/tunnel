@@ -22,12 +22,12 @@ func TestExtractSNINoPanic(t *testing.T) {
 	raw := append([]byte{0x16, 0x03, 0x01, 0x00, 0x2C}, probe...)
 
 	cases := map[string][]byte{
-		"空":         nil,
-		"只有记录头":     {0x16, 0x03, 0x01, 0x00, 0x00},
+		"空":             nil,
+		"只有记录头":         {0x16, 0x03, 0x01, 0x00, 0x00},
 		"非 ClientHello": {0x16, 0x03, 0x01, 0x00, 0x01, 0x02},
-		"扩展长度越界":    probe[:0:0], // 占位，下面覆盖
-		"截断到一半":     raw[:30],
-		"扩展长度虚报":    raw,
+		"扩展长度越界":        probe[:0:0], // 占位，下面覆盖
+		"截断到一半":         raw[:30],
+		"扩展长度虚报":        raw,
 	}
 	cases["扩展长度越界"] = raw
 
