@@ -215,6 +215,7 @@ func TestTCPTunnelClientCloseClosesActiveVisitorConnection(t *testing.T) {
 	})
 	cli := client.New(cliStore)
 	go cli.Run()
+	defer cli.Close()
 	waitStatus(t, cli, client.StatusOnline, 10*time.Second)
 	waitProxyOnline(t, cli, "close-active", 10*time.Second)
 
