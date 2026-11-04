@@ -59,9 +59,11 @@ type Client struct {
 	reloadCh chan struct{}
 
 	// 工作连接处理。workerMu 串行化 WaitGroup.Add 与 Close/Wait。
-	workerMu  sync.Mutex
-	closing   bool
-	sessionWg sync.WaitGroup
+	workerMu     sync.Mutex
+	closing      bool
+	sessionCtx   context.Context
+	sessionCancel context.CancelFunc
+	sessionWg    sync.WaitGroup
 	workerWg  sync.WaitGroup
 
 	closeCh   chan struct{}
@@ -366,13 +368,14 @@ func (c *Client) readLoop(conn net.Conn) error {
 		}
 		switch m.Type {
 		case msg.TypeReqWorkConn:
-			if !c.startWorker() {
+			workerCtx, ok := c.startWorker()
+			if !ok {
 				return errors.New("client closed")
 			}
-			go func(reqID, proxyName string) {
+			go func(ctx context.Context, reqID, proxyName string) {
 				defer c.workerWg.Done()
-				c.handleReqWorkConn(reqID, proxyName)
-			}(m.RunID, m.ProxyName)
+				c.handleReqWorkConn(ctx, reqID, proxyName)
+			}(workerCtx, m.RunID, m.ProxyName)
 
 		case msg.TypeNewProxyResp:
 			online := m.Error == ""
@@ -411,18 +414,25 @@ func (c *Client) readLoop(conn net.Conn) error {
 }
 
 // handleReqWorkConn 响应服务端的工作连接请求：回连服务端并对接内网服务。
-func (c *Client) handleReqWorkConn(reqID, proxyName string) {
+func (c *Client) handleReqWorkConn(ctx context.Context, reqID, proxyName string) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	cfg := c.store.Get()
 	addr := net.JoinHostPort(cfg.ServerAddr, strconv.Itoa(cfg.ServerPort))
 
 	dialer := net.Dialer{Timeout: 15 * time.Second}
-	workConn, err := dialer.Dial("tcp", addr)
+	workConn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		log.Warnf("回连服务端建立工作连接失败: %v", err)
 		return
 	}
 
 	// 首包声明这是工作连接，携带 reqID（复用 RunID 字段）
+	if ctx.Err() != nil {
+		_ = workConn.Close()
+		return
+	}
 	if err := msg.WriteMsg(workConn, &msg.Message{
 		Type:  msg.TypeNewWorkConn,
 		RunID: reqID,
@@ -442,10 +452,10 @@ func (c *Client) handleReqWorkConn(reqID, proxyName string) {
 	}
 
 	if strings.EqualFold(ptype, "udp") {
-		c.handleUDPWorkConn(workConn, target, proxyName)
+		c.handleUDPWorkConn(ctx, workConn, target, proxyName)
 		return
 	}
-	c.handleTCPWorkConn(workConn, target, proxyName)
+	c.handleTCPWorkConn(ctx, workConn, target, proxyName)
 }
 
 // resolveTarget 按隧道名找到内网地址与类型。
@@ -471,16 +481,27 @@ func (c *Client) resolveTarget(proxyName string) (string, string, error) {
 }
 
 // handleTCPWorkConn 把工作连接与内网 TCP 服务对接。
-func (c *Client) handleTCPWorkConn(workConn net.Conn, target, proxyName string) {
+func (c *Client) handleTCPWorkConn(ctx context.Context, workConn net.Conn, target, proxyName string) {
 	defer workConn.Close()
 
 	dialer := net.Dialer{Timeout: 10 * time.Second}
-	localConn, err := dialer.Dial("tcp", target)
+	localConn, err := dialer.DialContext(ctx, "tcp", target)
 	if err != nil {
 		log.Debugf("连接内网服务 %s 失败: %v", target, err)
 		return
 	}
 	defer localConn.Close()
+
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = workConn.Close()
+			_ = localConn.Close()
+		case <-done:
+		}
+	}()
+	defer close(done)
 
 	c.addTraffic(proxyName, 1, 0, 0)
 
@@ -490,15 +511,11 @@ func (c *Client) handleTCPWorkConn(workConn net.Conn, target, proxyName string) 
 }
 
 // handleUDPWorkConn 把工作连接与内网 UDP 服务对接。
-func (c *Client) handleUDPWorkConn(workConn net.Conn, target, proxyName string) {
+func (c *Client) handleUDPWorkConn(ctx context.Context, workConn net.Conn, target, proxyName string) {
 	defer workConn.Close()
 
-	addr, err := net.ResolveUDPAddr("udp", target)
-	if err != nil {
-		log.Debugf("解析 UDP 目标 %s 失败: %v", target, err)
-		return
-	}
-	localConn, err := net.DialUDP("udp", nil, addr)
+	dialer := net.Dialer{Timeout: 10 * time.Second}
+	localConn, err := dialer.DialContext(ctx, "udp", target)
 	if err != nil {
 		log.Debugf("连接内网 UDP 服务 %s 失败: %v", target, err)
 		return
@@ -515,6 +532,15 @@ func (c *Client) handleUDPWorkConn(workConn net.Conn, target, proxyName string) 
 			_ = workConn.Close()
 		})
 	}
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			stop()
+		case <-done:
+		}
+	}()
+	defer close(done)
 	wg.Add(2)
 
 	// 工作连接上的 TCP 字节流按帧还原为 UDP 数据报。
@@ -602,6 +628,7 @@ func (c *Client) beginSession(conn net.Conn) bool {
 	if c.closing {
 		return false
 	}
+	c.sessionCtx, c.sessionCancel = context.WithCancel(context.Background())
 	c.sessionWg.Add(1)
 	c.mu.Lock()
 	c.conn = conn
@@ -610,23 +637,31 @@ func (c *Client) beginSession(conn net.Conn) bool {
 	return true
 }
 
-// endSession 在 readLoop 退出后结束当前会话；Close 会先等待它，再等待工作连接协程。
+// endSession 在控制连接退出时取消本会话启动的所有工作连接。
 func (c *Client) endSession() {
+	c.workerMu.Lock()
+	cancel := c.sessionCancel
+	c.sessionCtx = nil
+	c.sessionCancel = nil
+	c.workerMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	c.mu.Lock()
 	c.conn = nil
 	c.mu.Unlock()
 	c.sessionWg.Done()
 }
 
-// startWorker 保证 Close 开始等待后不会再有新的 WaitGroup.Add。
-func (c *Client) startWorker() bool {
+// startWorker 保证 Close 开始等待后不会再有新的 WaitGroup.Add，并继承当前会话的取消信号。
+func (c *Client) startWorker() (context.Context, bool) {
 	c.workerMu.Lock()
 	defer c.workerMu.Unlock()
-	if c.closing {
-		return false
+	if c.closing || c.sessionCtx == nil {
+		return nil, false
 	}
 	c.workerWg.Add(1)
-	return true
+	return c.sessionCtx, true
 }
 
 // Close 关闭客户端，并按「会话读取协程 -> 工作连接协程」顺序等待退出。
@@ -635,12 +670,16 @@ func (c *Client) Close() {
 		c.workerMu.Lock()
 		c.closing = true
 		close(c.closeCh)
+		cancel := c.sessionCancel
 		c.mu.Lock()
 		conn := c.conn
 		c.conn = nil
 		c.mu.Unlock()
 		c.workerMu.Unlock()
 
+		if cancel != nil {
+			cancel()
+		}
 		if conn != nil {
 			_ = conn.Close()
 		}
