@@ -63,7 +63,7 @@ func TestProxyTemplatesEndpointReturnsCatalog(t *testing.T) {
 	}
 }
 
-func TestUpdateClientSettingsPreservesLatestProxySnapshot(t *testing.T) {
+func TestUpdateClientSettingsPreservesConcurrentStoreChanges(t *testing.T) {
 	cli := newClientForLifecycleTest(t)
 	if err := cli.store.Set(config.ClientConfig{
 		ServerAddr: "old.example.test", ServerPort: 7000,
@@ -74,20 +74,29 @@ func TestUpdateClientSettingsPreservesLatestProxySnapshot(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	current := cli.store.Get()
+	baseline := clientSettingsInput{
+		ServerAddr: current.ServerAddr, ServerPort: current.ServerPort,
+		Token: current.Token, DashboardPort: current.DashboardPort,
+		DashboardUser: current.DashboardUser, DashboardPwd: current.DashboardPwd,
+		LogLevel: current.LogLevel,
+	}
 
-	// 模拟另一个请求先保存了隧道列表；设置接口不能再用旧配置快照覆盖它。
+	// 模拟其他请求先更新隧道列表和面板用户名；本次表单没有修改用户名，
+	// 因此旧页面快照不能覆盖并发提交的新值。
 	if err := cli.store.Update(func(cfg *config.ClientConfig) {
 		cfg.Proxies = append(cfg.Proxies, &msg.ProxyConf{
 			Name: "concurrent", Type: "udp", LocalPort: 53,
 		})
+		cfg.DashboardUser = "concurrent-admin"
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	needRestart, err := updateClientSettings(cli.store, clientSettingsInput{
+	needRestart, err := updateClientSettings(cli.store, baseline, clientSettingsInput{
 		ServerAddr: "new.example.test", ServerPort: 7001,
 		Token: "********", DashboardPort: 7401,
-		DashboardUser: "operator", DashboardPwd: "********",
+		DashboardUser: baseline.DashboardUser, DashboardPwd: "********",
 		LogLevel: "debug",
 	})
 	if err != nil {
@@ -100,6 +109,9 @@ func TestUpdateClientSettingsPreservesLatestProxySnapshot(t *testing.T) {
 	got := cli.store.Get()
 	if got.ServerAddr != "new.example.test" || got.ServerPort != 7001 || got.DashboardPort != 7401 {
 		t.Fatalf("客户端连接设置未更新: %+v", got)
+	}
+	if got.DashboardUser != "concurrent-admin" {
+		t.Fatalf("旧页面快照覆盖了并发修改的面板用户名: %q", got.DashboardUser)
 	}
 	if got.Token != "existing-token" || got.DashboardPwd != "existing-password" {
 		t.Fatal("未修改的凭据占位符应保留原值")
