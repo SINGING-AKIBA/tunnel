@@ -10,22 +10,22 @@ import (
 )
 
 const (
-	tlsRecordHeaderSize          = 5
-	maxTLSRecordPayload           = 18 << 10
-	maxClientHelloMessageSize     = 64 << 10
-	maxClientHelloWireSize        = 96 << 10
-	tlsRecordTypeHandshake  byte  = 22
-	tlsHandshakeTypeClientHello byte = 1
-	tlsExtensionServerName uint16  = 0
+	tlsRecordHeaderSize                  = 5
+	maxTLSRecordPayload                  = 18 << 10
+	maxClientHelloMessageSize            = 64 << 10
+	maxClientHelloWireSize               = 96 << 10
+	tlsRecordTypeHandshake        byte   = 22
+	tlsHandshakeTypeClientHello   byte   = 1
+	tlsExtensionServerName        uint16 = 0
 	tlsExtensionSupportedVersions uint16 = 43
-	tlsExtensionKeyShare uint16 = 51
-	tlsVersion13 uint16 = 0x0304
-	tlsLegacyVersion13 uint16 = 0x0303
-	tlsGroupX25519 uint16 = 29
-	tlsGroupX25519MLKEM768 uint16 = 4588
-	mlkem768EncapsulationKeySize = 1184
-	x25519PublicKeySize = 32
-	realitySessionIDSize = 32
+	tlsExtensionKeyShare          uint16 = 51
+	tlsVersion13                  uint16 = 0x0304
+	tlsLegacyVersion13            uint16 = 0x0303
+	tlsGroupX25519                uint16 = 29
+	tlsGroupX25519MLKEM768        uint16 = 4588
+	mlkem768EncapsulationKeySize         = 1184
+	x25519PublicKeySize                  = 32
+	realitySessionIDSize                 = 32
 )
 
 // ClientHello 保存 REALITY 认证所需的 TLS ClientHello 字段。
