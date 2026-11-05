@@ -75,7 +75,9 @@ func (d *Dashboard) availableVLESSProxies() []vlessProxyOption {
 		for _, proxy := range ctl.Proxies() {
 			conf := proxy.Conf()
 			if conf == nil || conf.AppProtocol != "vless-reality-tcp" ||
-				!strings.EqualFold(conf.Type, "tcp") || conf.RemotePort <= 0 ||
+				!strings.EqualFold(conf.Type, "tcp") ||
+				conf.RemotePort < 1 || conf.RemotePort > 65535 ||
+				proxy.RemotePort() < 1 || proxy.RemotePort() > 65535 ||
 				conf.RemotePort != proxy.RemotePort() {
 				continue
 			}
@@ -390,7 +392,7 @@ func validateVLESSNode(node config.VLESSNode) error {
 		return fmt.Errorf("节点地址必须是 IP 或域名，不能包含协议、端口或路径")
 	}
 	if node.RemotePort < 1 || node.RemotePort > 65535 {
-		return fmt.Errorf("远端 TCP 端口必须在 1-65535 之间")
+		return fmt.Errorf("远端 TCP 端口必须是 1-65535 的固定端口，请先选择在线的 VLESS + REALITY TCP 隧道")
 	}
 	if !validVLESSUUID(node.UUID) {
 		return fmt.Errorf("UUID 格式非法，请使用标准 UUID")

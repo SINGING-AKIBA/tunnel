@@ -50,9 +50,9 @@ Xray / sing-box inbound
 
 ## VLESS + REALITY 节点与 v2rayN 订阅
 
-1. 在客户端面板新增 **V2RayN · VLESS + REALITY (TCP)** 映射，建议设置固定远端 TCP 端口（不要使用自动分配端口）。
+1. 在客户端面板新增 **V2RayN · VLESS + REALITY (TCP)** 映射，建议设置固定远端 TCP 端口（不要使用自动分配端口），并保持客户端在线。
 2. 确认服务端 `allowPorts` 和防火墙已放行该远端 TCP 端口。
-3. 打开服务端管理面板的 **VLESS 订阅** 页面，选择对应的在线 VLESS 隧道，填写公网地址、UUID、REALITY SNI、Public Key、Short ID、Flow 和 Fingerprint。
+3. 打开服务端管理面板的 **VLESS 订阅** 页面，选择对应的在线 VLESS 隧道，填写公网地址、UUID、REALITY SNI、Public Key、Short ID、Flow 和 Fingerprint。如果端口下拉框为空，说明当前没有可关联的在线固定端口隧道；先启动客户端隧道并刷新页面。
 4. 保存后会自动生成订阅 URL。将 URL 添加到 v2rayN 的订阅分组并更新，即可导入启用的 VLESS 节点；也可以复制单节点 `vless://` 分享链接。
 5. 删除最后一个节点会撤销订阅令牌；点击“轮换订阅令牌”会立即使旧订阅 URL 失效。
 
