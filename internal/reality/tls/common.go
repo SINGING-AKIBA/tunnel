@@ -1050,7 +1050,6 @@ func (c *Config) Clone() *Config {
 		Show:                  c.Show,
 		Type:                  c.Type,
 		Dest:                  c.Dest,
-		Xver:                  c.Xver,
 		ServerNames:           c.ServerNames,
 		PrivateKey:            c.PrivateKey,
 		MinClientVer:          c.MinClientVer,
