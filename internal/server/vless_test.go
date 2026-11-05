@@ -226,6 +226,18 @@ func TestVLESSNodeValidationRejectsMalformedParameters(t *testing.T) {
 	}
 }
 
+func TestVLESSNodeValidationAcceptsRemotePortBoundaries(t *testing.T) {
+	for _, port := range []int{1, 65535} {
+		t.Run(strconv.Itoa(port), func(t *testing.T) {
+			node := testVLESSNode()
+			node.RemotePort = port
+			if err := validateVLESSNode(node); err != nil {
+				t.Fatalf("边界端口 %d 应有效: %v", port, err)
+			}
+		})
+	}
+}
+
 func TestVLESSNodeSaveRejectsInvalidRemotePorts(t *testing.T) {
 	for _, port := range []int{0, -1, 65536} {
 		t.Run(strconv.Itoa(port), func(t *testing.T) {
