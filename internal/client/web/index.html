@@ -134,7 +134,7 @@
       </div>
       <div class="card">
         <form id="configForm" novalidate>
-          <div class="form-grid">
+        <div class="form-grid">
             <div class="field">
               <label class="field__label" for="cfgServerAddr">服务端地址<span class="req">*</span></label>
               <input class="input input--mono" id="cfgServerAddr" placeholder="127.0.0.1">
@@ -223,6 +223,14 @@
       <div class="modal__body">
         <input type="hidden" id="proxyMode" value="add">
 
+        <div class="field">
+          <label class="field__label" for="pTemplate">应用协议模板</label>
+          <select class="select" id="pTemplate">
+            <option value="">自定义 TCP / UDP / HTTP / HTTPS</option>
+          </select>
+          <div class="field__hint" id="pTemplateHint">选择常见服务可自动填充传输类型与内网端口；模板不代表 Tunnel 实现了应用层协议。</div>
+        </div>
+
         <div class="form-grid">
           <div class="field">
             <label class="field__label" for="pName">映射名称<span class="req">*</span></label>
@@ -251,6 +259,20 @@
             <div class="field__hint">要暴露的本地服务端口</div>
             <div class="field__error"><span></span></div>
           </div>
+        </div>
+
+        <div id="ftpFields" class="hidden">
+          <div class="form-grid">
+            <div class="field">
+              <label class="field__label" for="pFtpPassiveStart">FTP 被动端口起始</label>
+              <input class="input input--mono" id="pFtpPassiveStart" type="number" min="1024" max="65535" value="50000">
+            </div>
+            <div class="field">
+              <label class="field__label" for="pFtpPassiveEnd">FTP 被动端口结束</label>
+              <input class="input input--mono" id="pFtpPassiveEnd" type="number" min="1024" max="65535" value="50100">
+            </div>
+          </div>
+          <div class="field__hint">自动建立控制端口与每个被动端口的 TCP 映射（最多 128 个）。内网 FTP 服务必须使用相同被动端口范围，并配置公网 PASV 地址；FTPS 可透明透传。</div>
         </div>
 
         <hr class="divider">

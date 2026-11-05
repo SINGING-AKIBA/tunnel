@@ -2,8 +2,8 @@ package client
 
 import (
 	"crypto/subtle"
-	"encoding/json"
 	"embed"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -80,6 +80,8 @@ func (d *Dashboard) routes() {
 	d.mux.HandleFunc("/api/reload", d.auth(d.handleReload))
 
 	// 隧道级 CRUD（直接操作配置并热生效）
+	d.mux.HandleFunc("/api/proxy/templates", d.auth(d.handleProxyTemplates))
+	d.mux.HandleFunc("/api/proxy/save-ftp", d.auth(d.handleFTPProxySave))
 	d.mux.HandleFunc("/api/proxy/list", d.auth(d.handleProxyList))
 	d.mux.HandleFunc("/api/proxy/save", d.auth(d.handleProxySave))
 	d.mux.HandleFunc("/api/proxy/delete", d.auth(d.handleProxyDelete))
@@ -88,21 +90,30 @@ func (d *Dashboard) routes() {
 
 // proxyView 面板展示用：配置 + 运行时状态合并。
 type proxyView struct {
-	Name         string `json:"name"`
-	Type         string `json:"type"`
-	LocalIP      string `json:"localIp"`
-	LocalPort    int    `json:"localPort"`
-	RemotePort   int    `json:"remotePort"`
-	CustomDomain string `json:"customDomain"`
-	SubDomain    string `json:"subDomain"`
-	Enabled      bool   `json:"enabled"`
-	Online       bool   `json:"online"`
-	RemoteAddr   string `json:"remoteAddr"`
-	Domain       string `json:"domain"`
-	Error        string `json:"error"`
-	Conns        uint64 `json:"conns"`
-	TrafficIn    uint64 `json:"trafficIn"`
-	TrafficOut   uint64 `json:"trafficOut"`
+	AppProtocol      string `json:"appProtocol"`
+	Group            string `json:"group"`
+	PassivePortStart int    `json:"passivePortStart"`
+	PassivePortEnd   int    `json:"passivePortEnd"`
+	Name             string `json:"name"`
+	Type             string `json:"type"`
+	LocalIP          string `json:"localIp"`
+	LocalPort        int    `json:"localPort"`
+	RemotePort       int    `json:"remotePort"`
+	CustomDomain     string `json:"customDomain"`
+	SubDomain        string `json:"subDomain"`
+	Enabled          bool   `json:"enabled"`
+	Online           bool   `json:"online"`
+	RemoteAddr       string `json:"remoteAddr"`
+	Domain           string `json:"domain"`
+	Error            string `json:"error"`
+	Conns            uint64 `json:"conns"`
+	TrafficIn        uint64 `json:"trafficIn"`
+	TrafficOut       uint64 `json:"trafficOut"`
+}
+
+// handleProxyTemplates 返回可用应用协议模板。
+func (d *Dashboard) handleProxyTemplates(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"templates": msg.ProxyTemplates()})
 }
 
 // handleProxyList 返回配置中的隧道，并合并客户端侧运行状态。
@@ -115,18 +126,22 @@ func (d *Dashboard) handleProxyList(w http.ResponseWriter, r *http.Request) {
 
 	out := make([]proxyView, 0, len(cfg.Proxies))
 	for _, p := range cfg.Proxies {
-		if p == nil {
+		if p == nil || p.AppProtocol == "ftp-passive" {
 			continue
 		}
 		v := proxyView{
-			Name:         p.Name,
-			Type:         p.Type,
-			LocalIP:      p.LocalIP,
-			LocalPort:    p.LocalPort,
-			RemotePort:   p.RemotePort,
-			CustomDomain: p.CustomDomain,
-			SubDomain:    p.SubDomain,
-			Enabled:      p.Enabled,
+			AppProtocol:      p.AppProtocol,
+			Group:            p.Group,
+			PassivePortStart: p.PassivePortStart,
+			PassivePortEnd:   p.PassivePortEnd,
+			Name:             p.Name,
+			Type:             p.Type,
+			LocalIP:          p.LocalIP,
+			LocalPort:        p.LocalPort,
+			RemotePort:       p.RemotePort,
+			CustomDomain:     p.CustomDomain,
+			SubDomain:        p.SubDomain,
+			Enabled:          p.Enabled,
 		}
 		if s, ok := status[p.Name]; ok {
 			v.Online = s.Online
@@ -194,7 +209,119 @@ func (d *Dashboard) handleProxySave(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// handleProxyDelete 删除一条隧道。
+type ftpProxyRequest struct {
+	Name             string `json:"name"`
+	LocalIP          string `json:"localIp"`
+	ControlPort      int    `json:"controlPort"`
+	PassivePortStart int    `json:"passivePortStart"`
+	PassivePortEnd   int    `json:"passivePortEnd"`
+	Enabled          bool   `json:"enabled"`
+}
+
+// handleFTPProxySave 创建或更新 FTP/FTPS 控制连接及固定被动端口范围。
+// PASV 公网地址必须在内网 FTP 服务端配置；Tunnel 不解密或改写 FTP/FTPS 控制流。
+func (d *Dashboard) handleFTPProxySave(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	var body ftpProxyRequest
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "FTP 配置解析失败: " + err.Error()})
+		return
+	}
+	proxies, err := buildFTPProxies(body.Name, body.LocalIP, body.ControlPort, body.PassivePortStart, body.PassivePortEnd, body.Enabled)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	body.Name = proxies[0].Name
+	if err := validateProxies(proxies); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	normalizeProxies(proxies)
+
+	mode := r.URL.Query().Get("mode")
+	if mode == "" {
+		mode = "add"
+	}
+	if mode != "add" && mode != "edit" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "mode 只允许 add 或 edit"})
+		return
+	}
+
+	var conflict error
+	err = d.client.store.Update(func(cfg *config.ClientConfig) {
+		conflict = validateFTPProxyReplacement(cfg.Proxies, proxies, body.Name, mode)
+		if conflict != nil {
+			return
+		}
+		kept := make([]*msg.ProxyConf, 0, len(cfg.Proxies)+len(proxies))
+		for _, current := range cfg.Proxies {
+			if current != nil && current.Group == body.Name &&
+				(current.AppProtocol == "ftp-control" || current.AppProtocol == "ftp-passive") {
+				continue
+			}
+			kept = append(kept, current)
+		}
+		cfg.Proxies = append(kept, proxies...)
+	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存 FTP 配置失败: " + err.Error()})
+		return
+	}
+	if conflict != nil {
+		status := http.StatusConflict
+		if mode == "edit" && strings.Contains(conflict.Error(), "不存在") {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]any{"error": conflict.Error()})
+		return
+	}
+	d.client.Reload()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "proxyCount": len(proxies)})
+}
+
+// validateFTPProxyReplacement 在 Store 更新锁内检查名称、端口冲突和编辑目标，避免并发保存覆盖其他隧道。
+func validateFTPProxyReplacement(existing, next []*msg.ProxyConf, group, mode string) error {
+	groupExists := false
+	for _, current := range existing {
+		if current == nil {
+			continue
+		}
+		isTargetGroup := current.Group == group &&
+			(current.AppProtocol == "ftp-control" || current.AppProtocol == "ftp-passive")
+		if isTargetGroup {
+			if current.AppProtocol == "ftp-control" {
+				groupExists = true
+			}
+			continue
+		}
+		for _, candidate := range next {
+			if current.Name == candidate.Name {
+				return fmt.Errorf("隧道名称 %s 已被其他配置使用", candidate.Name)
+			}
+			if strings.EqualFold(current.Type, "tcp") && strings.EqualFold(candidate.Type, "tcp") &&
+				current.RemotePort > 0 && current.RemotePort == candidate.RemotePort {
+				return fmt.Errorf("TCP 远端端口 %d 已被隧道 %s 使用", candidate.RemotePort, current.Name)
+			}
+		}
+		if current.Name == group {
+			return fmt.Errorf("隧道名称 %s 已被非 FTP 隧道使用", group)
+		}
+	}
+	if mode == "add" && groupExists {
+		return fmt.Errorf("FTP 隧道组 %s 已存在，请换一个名称", group)
+	}
+	if mode == "edit" && !groupExists {
+		return fmt.Errorf("FTP 隧道组 %s 不存在", group)
+	}
+	return nil
+}
+
+// handleProxyDelete 删除一条隧道或整个关联隧道组。
 func (d *Dashboard) handleProxyDelete(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(r.URL.Query().Get("name"))
 	if name == "" {
@@ -202,11 +329,13 @@ func (d *Dashboard) handleProxyDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	found := false
+	removed := make([]string, 0)
 	err := d.client.store.Update(func(c *config.ClientConfig) {
 		kept := make([]*msg.ProxyConf, 0, len(c.Proxies))
 		for _, e := range c.Proxies {
-			if e != nil && e.Name == name {
+			if e != nil && (e.Name == name || e.Group == name) {
 				found = true
+				removed = append(removed, e.Name)
 				continue
 			}
 			kept = append(kept, e)
@@ -221,8 +350,10 @@ func (d *Dashboard) handleProxyDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "隧道不存在"})
 		return
 	}
-	d.client.removeProxyStatus(name)
-	log.Infof("隧道 %s 已删除，正在同步到服务端", name)
+	for _, removedName := range removed {
+		d.client.removeProxyStatus(removedName)
+	}
+	log.Infof("隧道组 %s 已删除，正在同步到服务端", name)
 	d.client.Reload()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -250,10 +381,9 @@ func (d *Dashboard) handleProxyToggle(w http.ResponseWriter, r *http.Request) {
 	found := false
 	err := d.client.store.Update(func(c *config.ClientConfig) {
 		for _, e := range c.Proxies {
-			if e != nil && e.Name == name {
+			if e != nil && (e.Name == name || e.Group == name) {
 				e.Enabled = body.Enabled
 				found = true
-				break
 			}
 		}
 	})
@@ -322,7 +452,12 @@ func (d *Dashboard) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "用户名或密码错误"})
 		return
 	}
-	token := util.RandomToken(16)
+	token, err := util.SecureRandomToken(16)
+	if err != nil {
+		log.Errorf("生成面板会话令牌失败: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "生成登录会话失败"})
+		return
+	}
 	d.sessMu.Lock()
 	d.sessions[token] = time.Now().Add(12 * time.Hour)
 	d.sessMu.Unlock()
@@ -393,17 +528,17 @@ func (d *Dashboard) handleStatus(w http.ResponseWriter, r *http.Request) {
 	host, _ := os.Hostname()
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":    Version,
-		"status":     st,
-		"lastError":  d.client.LastError(),
-		"runId":      d.client.RunID(),
-		"serverAddr": fmt.Sprintf("%s:%d", cfg.ServerAddr, cfg.ServerPort),
-		"hostname":   host,
-		"uptime":     uptime,
-		"proxyTotal": len(proxies),
+		"version":     Version,
+		"status":      st,
+		"lastError":   d.client.LastError(),
+		"runId":       d.client.RunID(),
+		"serverAddr":  fmt.Sprintf("%s:%d", cfg.ServerAddr, cfg.ServerPort),
+		"hostname":    host,
+		"uptime":      uptime,
+		"proxyTotal":  len(proxies),
 		"proxyOnline": online,
-		"trafficIn":  totalIn,
-		"trafficOut": totalOut,
+		"trafficIn":   totalIn,
+		"trafficOut":  totalOut,
 	})
 }
 
@@ -426,6 +561,49 @@ func (d *Dashboard) handleReload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+type clientSettingsInput struct {
+	ServerAddr    string `json:"serverAddr"`
+	ServerPort    int    `json:"serverPort"`
+	Token         string `json:"token"`
+	DashboardPort int    `json:"dashboardPort"`
+	DashboardUser string `json:"dashboardUser"`
+	DashboardPwd  string `json:"dashboardPwd"`
+	LogLevel      string `json:"logLevel"`
+}
+
+// updateClientSettings 仅更新连接与面板设置，保留并发更新的隧道配置。
+func updateClientSettings(store *config.Store[config.ClientConfig], baseline, incoming clientSettingsInput) (bool, error) {
+	needRestart := false
+	err := store.Update(func(cfg *config.ClientConfig) {
+		before := *cfg
+		if incoming.ServerAddr != baseline.ServerAddr {
+			if serverAddr := strings.TrimSpace(incoming.ServerAddr); serverAddr != "" {
+				cfg.ServerAddr = serverAddr
+			}
+		}
+		if incoming.ServerPort != baseline.ServerPort {
+			cfg.ServerPort = incoming.ServerPort
+		}
+		if incoming.Token != baseline.Token && incoming.Token != "********" && incoming.Token != "" {
+			cfg.Token = incoming.Token
+		}
+		if incoming.DashboardPort != baseline.DashboardPort {
+			cfg.DashboardPort = incoming.DashboardPort
+		}
+		if incoming.DashboardUser != baseline.DashboardUser {
+			cfg.DashboardUser = strings.TrimSpace(incoming.DashboardUser)
+		}
+		if incoming.DashboardPwd != baseline.DashboardPwd && incoming.DashboardPwd != "********" && incoming.DashboardPwd != "" {
+			cfg.DashboardPwd = incoming.DashboardPwd
+		}
+		if incoming.LogLevel != baseline.LogLevel {
+			cfg.LogLevel = incoming.LogLevel
+		}
+		needRestart = cfg.DashboardPort != before.DashboardPort
+	})
+	return needRestart, err
+}
+
 func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -443,21 +621,36 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, view)
 
 	case http.MethodPost:
-		var incoming struct {
-			ServerAddr    string `json:"serverAddr"`
-			ServerPort    int    `json:"serverPort"`
-			Token         string `json:"token"`
-			DashboardPort int    `json:"dashboardPort"`
-			DashboardUser string `json:"dashboardUser"`
-			DashboardPwd  string `json:"dashboardPwd"`
-			LogLevel      string `json:"logLevel"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&incoming); err != nil {
+		var raw json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "配置解析失败: " + err.Error()})
 			return
 		}
-		cur := d.client.Config()
-
+		var request struct {
+			Baseline *clientSettingsInput `json:"baseline"`
+			Config   *clientSettingsInput `json:"config"`
+		}
+		if err := json.Unmarshal(raw, &request); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "配置解析失败: " + err.Error()})
+			return
+		}
+		current := d.client.Config()
+		baseline := clientSettingsInput{
+			ServerAddr: current.ServerAddr, ServerPort: current.ServerPort,
+			Token: current.Token, DashboardPort: current.DashboardPort,
+			DashboardUser: current.DashboardUser, DashboardPwd: current.DashboardPwd,
+			LogLevel: current.LogLevel,
+		}
+		var incoming clientSettingsInput
+		if request.Config != nil {
+			incoming = *request.Config
+			if request.Baseline != nil {
+				baseline = *request.Baseline
+			}
+		} else if err := json.Unmarshal(raw, &incoming); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "配置解析失败: " + err.Error()})
+			return
+		}
 		if incoming.ServerPort <= 0 || incoming.ServerPort > 65535 {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "服务端端口非法"})
 			return
@@ -467,36 +660,14 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// 占位符表示未修改，保留原值
-		if incoming.Token == "********" || incoming.Token == "" {
-			incoming.Token = cur.Token
-		}
-		if incoming.DashboardPwd == "********" || incoming.DashboardPwd == "" {
-			incoming.DashboardPwd = cur.DashboardPwd
-		}
-
-		needRestart := incoming.DashboardPort != cur.DashboardPort
-		newCfg := &config.ClientConfig{
-			ServerAddr:    strings.TrimSpace(incoming.ServerAddr),
-			ServerPort:    incoming.ServerPort,
-			Token:         incoming.Token,
-			DashboardPort: incoming.DashboardPort,
-			DashboardUser: strings.TrimSpace(incoming.DashboardUser),
-			DashboardPwd:  incoming.DashboardPwd,
-			LogLevel:      incoming.LogLevel,
-			// 隧道列表只由 /api/proxy/* 接口维护，此处一律保留既有配置，
-			// 避免整份配置保存时把映射清空。
-			Proxies: cur.Proxies,
-		}
-		if newCfg.ServerAddr == "" {
-			newCfg.ServerAddr = cur.ServerAddr
-		}
-
-		if err := d.client.store.Set(*newCfg); err != nil {
+		// 只更新面板管理的连接设置，不把快照中的 Proxies 整体 Set 回去。
+		// 这样并发保存隧道时，配置更新不会覆盖刚写入的隧道列表。
+		needRestart, err := updateClientSettings(d.client.store, baseline, incoming)
+		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存失败: " + err.Error()})
 			return
 		}
-		log.SetLevel(log.ParseLevel(newCfg.LogLevel))
+		log.SetLevel(log.ParseLevel(d.client.Config().LogLevel))
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "needRestart": needRestart})
 
 	default:

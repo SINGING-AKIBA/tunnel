@@ -15,17 +15,17 @@ import (
 
 // 消息类型常量。
 const (
-	TypeLogin          = "login"
-	TypeLoginResp      = "loginResp"
-	TypeNewProxy       = "newProxy"
-	TypeNewProxyResp   = "newProxyResp"
-	TypeCloseProxy     = "closeProxy"
-	TypeReqWorkConn    = "reqWorkConn"
-	TypeNewWorkConn    = "newWorkConn"
-	TypePing           = "ping"
-	TypePong           = "pong"
-	TypeCloseClient    = "closeClient"
-	TypeLog            = "log"
+	TypeLogin        = "login"
+	TypeLoginResp    = "loginResp"
+	TypeNewProxy     = "newProxy"
+	TypeNewProxyResp = "newProxyResp"
+	TypeCloseProxy   = "closeProxy"
+	TypeReqWorkConn  = "reqWorkConn"
+	TypeNewWorkConn  = "newWorkConn"
+	TypePing         = "ping"
+	TypePong         = "pong"
+	TypeCloseClient  = "closeClient"
+	TypeLog          = "log"
 )
 
 // 通用错误，便于上层判断。
@@ -36,6 +36,55 @@ var (
 
 // maxMsgLen 限制单条控制消息大小，防止异常客户端撑爆内存。
 const maxMsgLen = 4 << 20 // 4 MiB
+
+// MaxDatagramPayload 是本隧道 UDP over TCP 封帧允许的最大 UDP 负载。
+// 采用 65507 字节以兼容标准 IPv4 UDP 最大负载；IPv6 jumbogram 不在支持范围内。
+const MaxDatagramPayload = 65507
+
+// WriteDatagram 将一个 UDP 数据报写成 [2 字节大端长度][负载]。
+// 长度为 0 的 UDP 数据报合法，必须保留其边界。
+func WriteDatagram(w io.Writer, payload []byte) error {
+	if len(payload) > MaxDatagramPayload {
+		return fmt.Errorf("UDP 数据报过大: %d > %d", len(payload), MaxDatagramPayload)
+	}
+	var header [2]byte
+	binary.BigEndian.PutUint16(header[:], uint16(len(payload)))
+	if err := writeFull(w, header[:]); err != nil {
+		return err
+	}
+	return writeFull(w, payload)
+}
+
+// ReadDatagram 读取一个完整 UDP 数据报帧。TCP 拆包/粘包不会改变数据报边界。
+func ReadDatagram(r io.Reader) ([]byte, error) {
+	var header [2]byte
+	if _, err := io.ReadFull(r, header[:]); err != nil {
+		return nil, err
+	}
+	length := int(binary.BigEndian.Uint16(header[:]))
+	if length > MaxDatagramPayload {
+		return nil, fmt.Errorf("UDP 数据报长度非法: %d", length)
+	}
+	payload := make([]byte, length)
+	if _, err := io.ReadFull(r, payload); err != nil {
+		return nil, err
+	}
+	return payload, nil
+}
+
+func writeFull(w io.Writer, data []byte) error {
+	for len(data) > 0 {
+		n, err := w.Write(data)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+		data = data[n:]
+	}
+	return nil
+}
 
 // Message 是所有控制消息的统一信封。
 // Type 指明消息种类，其余字段按需用 JSON 承载。
@@ -73,18 +122,22 @@ type Message struct {
 
 // ProxyConf 描述一条端口映射（隧道）。
 type ProxyConf struct {
-	Name       string `json:"name"`
-	Type       string `json:"type"`       // tcp / udp / http / https
-	LocalIP    string `json:"localIp"`    // 内网目标地址，默认 127.0.0.1
-	LocalPort  int    `json:"localPort"`  // 内网目标端口
-	RemotePort int    `json:"remotePort"` // 服务端对外端口，0 表示自动分配
-	CustomDomain string `json:"customDomain,omitempty"` // http(s) 类型：绑定域名
-	SubDomain    string `json:"subDomain,omitempty"`    // http(s) 类型：子域名前缀
-	Locations    string `json:"locations,omitempty"`    // 预留：URL 路由
-	Encryption   bool   `json:"encryption,omitempty"`   // 预留：工作流加密
-	Compression  bool   `json:"compression,omitempty"`  // 预留：工作流压缩
-	BandwidthLimit string `json:"bandwidthLimit,omitempty"` // 预留：带宽限制，如 "1MB"
-	Enabled    bool   `json:"enabled"`
+	AppProtocol      string `json:"appProtocol,omitempty"` // 应用协议模板标识；用于面板预设和管理侧关联，不参与应用层协议协商
+	Group            string `json:"group,omitempty"`       // 关联隧道组，例如 FTP 控制连接与被动数据端口
+	PassivePortStart int    `json:"passivePortStart,omitempty"`
+	PassivePortEnd   int    `json:"passivePortEnd,omitempty"`
+	Name             string `json:"name"`
+	Type             string `json:"type"`                     // tcp / udp / http / https
+	LocalIP          string `json:"localIp"`                  // 内网目标地址，默认 127.0.0.1
+	LocalPort        int    `json:"localPort"`                // 内网目标端口
+	RemotePort       int    `json:"remotePort"`               // 服务端对外端口，0 表示自动分配
+	CustomDomain     string `json:"customDomain,omitempty"`   // http(s) 类型：绑定域名
+	SubDomain        string `json:"subDomain,omitempty"`      // http(s) 类型：子域名前缀
+	Locations        string `json:"locations,omitempty"`      // 预留：URL 路由
+	Encryption       bool   `json:"encryption,omitempty"`     // 预留：工作流加密
+	Compression      bool   `json:"compression,omitempty"`    // 预留：工作流压缩
+	BandwidthLimit   string `json:"bandwidthLimit,omitempty"` // 预留：带宽限制，如 "1MB"
+	Enabled          bool   `json:"enabled"`
 }
 
 // ReadMsgLimit 读取一条消息，但把声明长度上限压到 limit。

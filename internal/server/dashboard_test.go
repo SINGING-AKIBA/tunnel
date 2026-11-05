@@ -128,3 +128,26 @@ func TestConfigVhostPorts(t *testing.T) {
 		}
 	})
 }
+
+func TestConfigRejectsInvalidAllowPorts(t *testing.T) {
+	base := config.DefaultServerConfig()
+	base.DashboardPwd = "pwd"
+	base.Token = "token"
+	d, store := newDashTest(t, base)
+
+	for _, spec := range []string{"abc", "1000,,2000", "3000-2000", "0", "65536", "1-999999999", "1000-x"} {
+		payload := map[string]any{
+			"bindAddr": "0.0.0.0", "bindPort": 7000,
+			"dashboardAddr": "127.0.0.1", "dashboardPort": 7500,
+			"dashboardUser": "admin", "dashboardPwd": "********", "token": "********",
+			"allowPorts": spec, "logLevel": "info",
+		}
+		w := postConfig(t, d, payload)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("allowPorts=%q: 期望 400，得到 %d: %s", spec, w.Code, w.Body.String())
+		}
+	}
+	if got := store.Get().AllowPorts; got != base.AllowPorts {
+		t.Fatalf("非法 allowPorts 不应写入配置，得到 %q", got)
+	}
+}

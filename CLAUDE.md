@@ -88,7 +88,7 @@ go run ./tools/pack -arch arm64 -version 1.1.0
 
 ### 端口管理
 
-`server.reservePort`/`releasePort`（`internal/server/server.go`）：`allowPorts`（如 `"2000-3000,4000"`）限制可用远端端口，`remotePort=0` 时在允许范围内自动分配，分配前用 `util.IsPortAvailable` 实测占用。域名路由表 `vhostHTTPmap`/`vhostHTTPSmap` 同样做冲突检测。
+`server.reservePort`/`releasePort`（`internal/server/server.go`）：`allowPorts`（如 `"2000-3000,4000"`）限制可用远端端口；TCP 与 UDP 使用独立的端口占用空间，因此可分别映射相同数字端口。 `remotePort=0` 时在允许范围内自动分配，并按服务端 `BindAddr` 与传输协议临时监听探测可用性；静态端口由隧道创建时的实际监听校验。域名路由表 `vhostHTTPmap`/`vhostHTTPSmap` 同样做冲突检测。
 
 ### 服务端的安全默认值（改动前必读）
 

@@ -2,8 +2,8 @@ package server
 
 import (
 	"crypto/subtle"
-	"encoding/json"
 	"embed"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net"
@@ -94,6 +94,14 @@ func (d *Dashboard) routes() {
 	d.mux.HandleFunc("/api/logs", d.auth(d.handleLogs))
 	d.mux.HandleFunc("/api/config", d.auth(d.handleConfig))
 	d.mux.HandleFunc("/api/kick", d.auth(d.handleKick))
+
+	// VLESS + REALITY 节点与 v2rayN 订阅。
+	d.mux.HandleFunc("/api/vless/nodes", d.auth(d.handleVLESSNodes))
+	d.mux.HandleFunc("/api/vless/nodes/save", d.auth(d.handleVLESSNodeSave))
+	d.mux.HandleFunc("/api/vless/nodes/delete", d.auth(d.handleVLESSNodeDelete))
+	d.mux.HandleFunc("/api/vless/subscription/rotate", d.auth(d.handleVLESSSubscriptionRotate))
+	d.mux.HandleFunc("/api/vless/uuid", d.auth(d.handleVLESSUUID))
+	d.mux.HandleFunc("/sub/vless/", d.handleVLESSSubscription)
 }
 
 // ============================================================
@@ -139,7 +147,12 @@ func (d *Dashboard) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	d.clearLoginFail(ip)
 
-	token := util.RandomToken(16)
+	token, err := util.SecureRandomToken(16)
+	if err != nil {
+		log.Errorf("生成面板会话令牌失败: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "生成登录会话失败"})
+		return
+	}
 	d.sessMu.Lock()
 	d.sessions[token] = time.Now().Add(12 * time.Hour)
 	d.sessMu.Unlock()
@@ -149,6 +162,7 @@ func (d *Dashboard) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
+		Secure:   requestUsesHTTPS(r),
 		// SameSite=Lax：挡掉第三方页面发起的 CSRF（顶层导航仍会带 Cookie）
 		SameSite: http.SameSiteLaxMode,
 		Expires:  time.Now().Add(12 * time.Hour),
@@ -270,17 +284,17 @@ func (d *Dashboard) handleStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":     Version,
-		"bindAddr":    fmt.Sprintf("%s:%d", cfg.BindAddr, cfg.BindPort),
-		"uptime":      util.FormatDuration(time.Since(d.server.Hub().StartTime())),
-		"uptimeSec":   int64(time.Since(d.server.Hub().StartTime()).Seconds()),
-		"clients":     len(clients),
-		"proxies":     proxyCount,
-		"trafficIn":   totalIn,
-		"trafficOut":  totalOut,
+		"version":       Version,
+		"bindAddr":      fmt.Sprintf("%s:%d", cfg.BindAddr, cfg.BindPort),
+		"uptime":        util.FormatDuration(time.Since(d.server.Hub().StartTime())),
+		"uptimeSec":     int64(time.Since(d.server.Hub().StartTime()).Seconds()),
+		"clients":       len(clients),
+		"proxies":       proxyCount,
+		"trafficIn":     totalIn,
+		"trafficOut":    totalOut,
 		"trafficInFmt":  util.FormatBytes(totalIn),
 		"trafficOutFmt": util.FormatBytes(totalOut),
-		"conns":       totalConn,
+		"conns":         totalConn,
 	})
 }
 
@@ -328,6 +342,76 @@ func (d *Dashboard) handleLogs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"logs": log.Entries(n)})
 }
 
+// updateServerSettings 将面板提交的完整配置快照合并到最新 Store 状态。
+//
+// baseline 是页面读取配置时的快照；只应用相对 baseline 真正修改过的字段，
+// 避免两个管理请求同时保存不同字段时，后提交的旧快照覆盖先提交的新值。
+func updateServerSettings(store *config.Store[config.ServerConfig], baseline, incoming config.ServerConfig) (bool, error) {
+	needRestart := false
+	err := store.Update(func(cfg *config.ServerConfig) {
+		before := *cfg
+		if incoming.BindAddr != baseline.BindAddr {
+			cfg.BindAddr = incoming.BindAddr
+		}
+		if incoming.BindPort != baseline.BindPort {
+			cfg.BindPort = incoming.BindPort
+		}
+		if incoming.DashboardPort != baseline.DashboardPort {
+			cfg.DashboardPort = incoming.DashboardPort
+		}
+		if incoming.DashboardUser != baseline.DashboardUser {
+			cfg.DashboardUser = incoming.DashboardUser
+		}
+		if incoming.DashboardPwd != "" && incoming.DashboardPwd != "********" && incoming.DashboardPwd != baseline.DashboardPwd {
+			cfg.DashboardPwd = incoming.DashboardPwd
+		}
+		if incoming.Token != "" && incoming.Token != "********" && incoming.Token != baseline.Token {
+			cfg.Token = incoming.Token
+		}
+		if incoming.SubDomainHost != baseline.SubDomainHost {
+			cfg.SubDomainHost = incoming.SubDomainHost
+		}
+		if incoming.AllowPorts != baseline.AllowPorts {
+			cfg.AllowPorts = incoming.AllowPorts
+		}
+		if incoming.MaxPortsPerClient != baseline.MaxPortsPerClient {
+			cfg.MaxPortsPerClient = incoming.MaxPortsPerClient
+		}
+		if incoming.LogLevel != baseline.LogLevel {
+			cfg.LogLevel = incoming.LogLevel
+		}
+		if incoming.DashboardAddr != baseline.DashboardAddr {
+			cfg.DashboardAddr = incoming.DashboardAddr
+		}
+
+		vhostBindAddr := incoming.VhostBindAddr
+		if vhostBindAddr == "" {
+			vhostBindAddr = baseline.VhostBindAddr
+			if vhostBindAddr == "" {
+				vhostBindAddr = "127.0.0.1"
+			}
+		}
+		if vhostBindAddr != baseline.VhostBindAddr {
+			cfg.VhostBindAddr = vhostBindAddr
+		}
+		if incoming.VhostHTTPPort != baseline.VhostHTTPPort {
+			cfg.VhostHTTPPort = incoming.VhostHTTPPort
+		}
+		if incoming.VhostHTTPSPort != baseline.VhostHTTPSPort {
+			cfg.VhostHTTPSPort = incoming.VhostHTTPSPort
+		}
+
+		needRestart = cfg.BindAddr != before.BindAddr ||
+			cfg.BindPort != before.BindPort ||
+			cfg.DashboardAddr != before.DashboardAddr ||
+			cfg.DashboardPort != before.DashboardPort ||
+			cfg.VhostBindAddr != before.VhostBindAddr ||
+			cfg.VhostHTTPPort != before.VhostHTTPPort ||
+			cfg.VhostHTTPSPort != before.VhostHTTPSPort
+	})
+	return needRestart, err
+}
+
 func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
@@ -340,23 +424,39 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 		if view.Token != "" {
 			view.Token = "********"
 		}
+		// 节点 UUID 与订阅令牌仅通过专用的已鉴权 API 管理，不随通用配置接口返回。
+		view.VLESSNodes = nil
+		view.VLESSSubscriptionToken = ""
 		writeJSON(w, http.StatusOK, view)
 	case http.MethodPost:
 		// 请求体限长，避免超大 JSON 吃满内存
 		r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
 
-		var incoming config.ServerConfig
-		if err := json.NewDecoder(r.Body).Decode(&incoming); err != nil {
+		var raw json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "配置解析失败: " + err.Error()})
 			return
 		}
-		cur := d.server.Config()
-		// 占位符表示前端未修改，保留原值
-		if incoming.DashboardPwd == "********" || incoming.DashboardPwd == "" {
-			incoming.DashboardPwd = cur.DashboardPwd
+		var request struct {
+			Baseline *config.ServerConfig `json:"baseline"`
+			Config   *config.ServerConfig `json:"config"`
 		}
-		if incoming.Token == "********" || incoming.Token == "" {
-			incoming.Token = cur.Token
+		if err := json.Unmarshal(raw, &request); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "配置解析失败: " + err.Error()})
+			return
+		}
+
+		cur := d.server.Config()
+		baseline := cur
+		var incoming config.ServerConfig
+		if request.Config != nil {
+			incoming = *request.Config
+			if request.Baseline != nil {
+				baseline = *request.Baseline
+			}
+		} else if err := json.Unmarshal(raw, &incoming); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "配置解析失败: " + err.Error()})
+			return
 		}
 		if incoming.BindPort <= 0 || incoming.BindPort > 65535 {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bindPort 非法"})
@@ -375,18 +475,19 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "vhostHttpsPort 非法"})
 			return
 		}
-		if err := d.server.store.Set(incoming); err != nil {
+		if _, err := parseAllowPorts(incoming.AllowPorts); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "allowPorts 非法: " + err.Error()})
+			return
+		}
+		needRestart, err := updateServerSettings(d.server.store, baseline, incoming)
+		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存失败: " + err.Error()})
 			return
 		}
-		log.SetLevel(log.ParseLevel(incoming.LogLevel))
+		log.SetLevel(log.ParseLevel(d.server.Config().LogLevel))
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok": true,
-			"needRestart": incoming.BindPort != cur.BindPort ||
-				incoming.DashboardPort != cur.DashboardPort ||
-				// vhost 监听只在 Server.Run() 里起一次，改端口必须重启
-				incoming.VhostHTTPPort != cur.VhostHTTPPort ||
-				incoming.VhostHTTPSPort != cur.VhostHTTPSPort,
+			"ok":          true,
+			"needRestart": needRestart,
 		})
 	default:
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})

@@ -58,11 +58,11 @@ type Entry struct {
 const ringCap = 800
 
 var (
-	mu    sync.RWMutex
-	cur   = LevelInfo
-	ring  = make([]Entry, 0, ringCap)
-	out   io.Writer = os.Stdout
-	tag             = ""
+	mu   sync.RWMutex
+	cur            = LevelInfo
+	ring           = make([]Entry, 0, ringCap)
+	out  io.Writer = os.Stdout
+	tag            = ""
 )
 
 // SetTag 设置日志前缀，用于区分模块（如 [server] / [client]）。

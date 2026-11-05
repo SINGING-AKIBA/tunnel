@@ -19,21 +19,23 @@ import (
 
 // ServerConfig 服务端运行参数。
 type ServerConfig struct {
-	BindAddr    string `json:"bindAddr"`    // 客户端连接监听地址，默认 0.0.0.0
-	BindPort    int    `json:"bindPort"`    // 客户端连接监听端口，默认 7000
-	DashboardPort int  `json:"dashboardPort"` // Web 面板端口，默认 7500
-	DashboardUser string `json:"dashboardUser"` // 面板用户名
-	DashboardPwd  string `json:"dashboardPwd"`  // 面板密码
-	Token       string `json:"token"`       // 客户端接入令牌，空表示不校验
-	SubDomainHost string `json:"subDomainHost"` // 子域名根域，如 example.com
-	AllowPorts  string `json:"allowPorts"`  // 允许的远端端口范围，如 "2000-3000,4000"
-	MaxPortsPerClient int `json:"maxPortsPerClient"` // 单客户端最大隧道数，0 不限
-	LogLevel    string `json:"logLevel"`
+	BindAddr          string `json:"bindAddr"`          // 客户端连接监听地址，默认 0.0.0.0
+	BindPort          int    `json:"bindPort"`          // 客户端连接监听端口，默认 7000
+	DashboardPort     int    `json:"dashboardPort"`     // Web 面板端口，默认 7500
+	DashboardUser     string `json:"dashboardUser"`     // 面板用户名
+	DashboardPwd      string `json:"dashboardPwd"`      // 面板密码
+	Token             string `json:"token"`             // 客户端接入令牌，空表示不校验
+	SubDomainHost     string `json:"subDomainHost"`     // 子域名根域，如 example.com
+	AllowPorts        string `json:"allowPorts"`        // 允许的远端端口范围，如 "2000-3000,4000"
+	MaxPortsPerClient int    `json:"maxPortsPerClient"` // 单客户端最大隧道数，0 不限
+	LogLevel          string `json:"logLevel"`
 
 	// DashboardAddr 面板监听地址，默认 127.0.0.1（只监听本机）。
 	// 刻意与 BindAddr 解耦：面板是管理入口，跟客户端接入端口一起暴露到
 	// 公网等于把管理后台挂到公网上。
 	DashboardAddr string `json:"dashboardAddr"`
+	// VhostBindAddr 域名路由监听地址，默认只监听本机，交由本机 Nginx 接入。
+	VhostBindAddr string `json:"vhostBindAddr"`
 
 	// VhostHTTPPort HTTP 域名路由监听端口；0 表示不启用。
 	// 默认 0 而非 80：非 root 绑不上，且会与同机 nginx 抢端口，
@@ -42,6 +44,27 @@ type ServerConfig struct {
 	// VhostHTTPSPort HTTPS 域名路由监听端口；0 表示不启用。
 	// 按 TLS ClientHello 的 SNI 路由，密文原样透传给内网服务（服务端不终止 TLS）。
 	VhostHTTPSPort int `json:"vhostHttpsPort"`
+
+	// VLESSNodes 保存由服务端管理的 VLESS + REALITY 订阅节点。
+	// UUID 等订阅凭据只保存在服务端配置文件，不通过客户端控制连接传输。
+	VLESSNodes []VLESSNode `json:"vlessNodes,omitempty"`
+	// VLESSSubscriptionToken 是公开订阅 URL 的高熵访问令牌。
+	VLESSSubscriptionToken string `json:"vlessSubscriptionToken,omitempty"`
+}
+
+// VLESSNode 是服务端生成 v2rayN VLESS + REALITY 分享链接所需的节点参数。
+type VLESSNode struct {
+	Name          string `json:"name"`
+	ServerAddress string `json:"serverAddress"`
+	RemotePort    int    `json:"remotePort"`
+	UUID          string `json:"uuid"`
+	Flow          string `json:"flow,omitempty"`
+	ServerName    string `json:"serverName"`
+	PublicKey     string `json:"publicKey"`
+	ShortID       string `json:"shortId,omitempty"`
+	Fingerprint   string `json:"fingerprint"`
+	SpiderX       string `json:"spiderX,omitempty"`
+	Enabled       bool   `json:"enabled"`
 }
 
 // DefaultServerConfig 返回带默认值的服务端配置。
@@ -53,6 +76,7 @@ func DefaultServerConfig() ServerConfig {
 		BindAddr:          "0.0.0.0",
 		BindPort:          7000,
 		DashboardAddr:     "127.0.0.1",
+		VhostBindAddr:     "127.0.0.1",
 		DashboardPort:     7500,
 		DashboardUser:     "admin",
 		DashboardPwd:      "",
@@ -72,14 +96,14 @@ func DefaultServerConfig() ServerConfig {
 
 // ClientConfig 客户端运行参数。
 type ClientConfig struct {
-	ServerAddr    string          `json:"serverAddr"`    // 服务端地址
-	ServerPort    int             `json:"serverPort"`    // 服务端 bindPort
-	Token         string          `json:"token"`         // 接入令牌
-	DashboardPort int             `json:"dashboardPort"` // 本地 Web 面板端口，默认 7400
-	DashboardUser string          `json:"dashboardUser"`
-	DashboardPwd  string          `json:"dashboardPwd"`
-	LogLevel      string          `json:"logLevel"`
-	Proxies       []*msg.ProxyConf `json:"proxies"`      // 端口映射列表
+	ServerAddr    string           `json:"serverAddr"`    // 服务端地址
+	ServerPort    int              `json:"serverPort"`    // 服务端 bindPort
+	Token         string           `json:"token"`         // 接入令牌
+	DashboardPort int              `json:"dashboardPort"` // 本地 Web 面板端口，默认 7400
+	DashboardUser string           `json:"dashboardUser"`
+	DashboardPwd  string           `json:"dashboardPwd"`
+	LogLevel      string           `json:"logLevel"`
+	Proxies       []*msg.ProxyConf `json:"proxies"` // 端口映射列表
 }
 
 // DefaultClientConfig 返回带默认值的客户端配置。
@@ -90,7 +114,7 @@ func DefaultClientConfig() ClientConfig {
 		Token:         "",
 		DashboardPort: 7400,
 		DashboardUser: "admin",
-		DashboardPwd:  "admin",
+		DashboardPwd:  "",
 		LogLevel:      "info",
 		Proxies:       []*msg.ProxyConf{},
 	}
@@ -149,32 +173,60 @@ func (s *Store[T]) Load() error {
 	return nil
 }
 
-// Get 返回当前配置副本。
+// cloneConfig 为包含切片/指针的客户端配置创建隔离快照。
+func cloneConfig[T any](cfg T) T {
+	switch value := any(cfg).(type) {
+	case ServerConfig:
+		clone := value
+		clone.VLESSNodes = append([]VLESSNode(nil), value.VLESSNodes...)
+		return any(clone).(T)
+	case ClientConfig:
+		clone := value
+		clone.Proxies = make([]*msg.ProxyConf, len(value.Proxies))
+		for i, proxy := range value.Proxies {
+			if proxy == nil {
+				continue
+			}
+			item := *proxy
+			clone.Proxies[i] = &item
+		}
+		return any(clone).(T)
+	default:
+		return cfg
+	}
+}
+
+// Get 返回与 Store 内部状态隔离的配置快照。
 func (s *Store[T]) Get() T {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	// 浅拷贝结构体；切片字段由调用方注意只读使用
-	return s.cfg
+	return cloneConfig(s.cfg)
 }
 
-// Set 更新配置并立即落盘（热更新）。
-//
-// 先改内存再落盘：反过来一旦写文件失败（配置目录不可写），内存里还是旧值，
-// 命令行 -port/-token 之类的覆盖会静默失效，运维以为改了其实没改。
+// Set 先原子落盘，再提交内存状态；写入失败时保持旧配置。
 func (s *Store[T]) Set(cfg T) error {
 	s.mu.Lock()
-	s.cfg = cfg
-	s.mu.Unlock()
-	return saveToFile(s.path, cfg)
+	defer s.mu.Unlock()
+	next := cloneConfig(cfg)
+	if err := saveToFile(s.path, next); err != nil {
+		return err
+	}
+	s.cfg = next
+	return nil
 }
 
-// Update 在锁内对配置执行修改函数，然后落盘。
+// Update 在同一把锁内完成读取、修改、持久化和内存提交，避免并发更新互相覆盖。
 func (s *Store[T]) Update(fn func(*T)) error {
 	s.mu.Lock()
-	tmp := s.cfg
-	fn(&tmp)
-	s.mu.Unlock()
-	return s.Set(tmp)
+	defer s.mu.Unlock()
+	next := cloneConfig(s.cfg)
+	fn(&next)
+	next = cloneConfig(next)
+	if err := saveToFile(s.path, next); err != nil {
+		return err
+	}
+	s.cfg = next
+	return nil
 }
 
 // saveToFile 原子写入：先写临时文件再 rename，避免中途崩溃损坏配置。
