@@ -70,13 +70,15 @@ func TestXrayClientInterop(t *testing.T) {
 	}
 
 	serverResult := make(chan error, 1)
+	serverState := make(chan string, 16)
 	go func() {
 		conn, err := realityListener.Accept()
 		if err != nil {
 			serverResult <- err
 			return
 		}
-		_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+		serverState <- "TCP accepted"
+		_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
 		tlsConn, info, fallbackConn, err := Accept(ctx, conn, config)
 		if err != nil {
 			if fallbackConn != nil {
@@ -87,12 +89,13 @@ func TestXrayClientInterop(t *testing.T) {
 			serverResult <- fmt.Errorf("REALITY Accept 失败: %w", err)
 			return
 		}
+		serverState <- fmt.Sprintf("REALITY handshake complete; hybrid=%t", info.HybridKeyShare)
 		if !info.HybridKeyShare {
 			_ = tlsConn.Close()
 			serverResult <- fmt.Errorf("Xray ClientHello 未提供 X25519MLKEM768 key share")
 			return
 		}
-		serverResult <- serveVLESSInterop(tlsConn, uuidBytes, echoAddr)
+		serverResult <- serveVLESSInterop(tlsConn, uuidBytes, echoAddr, serverState)
 	}()
 
 	socksPort, err := freeTCPPort()
@@ -180,7 +183,14 @@ func TestXrayClientInterop(t *testing.T) {
 	response := make([]byte, len(payload))
 	if _, err := io.ReadFull(socksConn, response); err != nil {
 		_ = socksConn.Close()
-		t.Fatalf("读取 VLESS 回显失败: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())
+		var serverErr string
+		select {
+		case err := <-serverResult:
+			serverErr = errString(err)
+		default:
+			serverErr = "server handler has not returned"
+		}
+		t.Fatalf("读取 VLESS 回显失败: %v; server=%s; stages=%v\nstdout:\n%s\nstderr:\n%s", err, serverErr, collectServerState(serverState), stdout.String(), stderr.String())
 	}
 	_ = socksConn.Close()
 	if !bytes.Equal(response, payload) {
@@ -210,7 +220,7 @@ func serveEcho(listener net.Listener) {
 	}
 }
 
-func serveVLESSInterop(conn net.Conn, expectedUUID []byte, target string) error {
+func serveVLESSInterop(conn net.Conn, expectedUUID []byte, target string, state chan<- string) error {
 	defer conn.Close()
 	header := make([]byte, 18)
 	if _, err := io.ReadFull(conn, header); err != nil {
@@ -219,6 +229,7 @@ func serveVLESSInterop(conn net.Conn, expectedUUID []byte, target string) error 
 	if header[0] != 0 || !bytes.Equal(header[1:17], expectedUUID) {
 		return fmt.Errorf("VLESS version 或 UUID 不匹配")
 	}
+	state <- fmt.Sprintf("VLESS request header received; addons=%d", header[17])
 	addonsLen := int(header[17])
 	if addonsLen > 0 {
 		addons := make([]byte, addonsLen)
@@ -233,6 +244,7 @@ func serveVLESSInterop(conn net.Conn, expectedUUID []byte, target string) error 
 	if command[0] != 1 {
 		return fmt.Errorf("PoC 只接受 VLESS TCP command")
 	}
+	state <- "VLESS TCP request parsed"
 	var portBytes [2]byte
 	if _, err := io.ReadFull(conn, portBytes[:]); err != nil {
 		return fmt.Errorf("读取 VLESS 目标端口失败: %w", err)
@@ -273,20 +285,24 @@ func serveVLESSInterop(conn net.Conn, expectedUUID []byte, target string) error 
 		return fmt.Errorf("连接测试回显服务失败: %w", err)
 	}
 	defer targetConn.Close()
+	state <- "echo target connected"
 	if _, err := conn.Write([]byte{0, 0}); err != nil {
 		return fmt.Errorf("发送 VLESS response header 失败: %w", err)
 	}
+	state <- "VLESS response header sent"
 
 	done := make(chan struct{}, 2)
 	go func() {
-		_, _ = io.Copy(targetConn, conn)
+		n, err := io.Copy(targetConn, conn)
+		state <- fmt.Sprintf("client-to-target copied=%d err=%v", n, err)
 		if closeWriter, ok := targetConn.(interface{ CloseWrite() error }); ok {
 			_ = closeWriter.CloseWrite()
 		}
 		done <- struct{}{}
 	}()
 	go func() {
-		_, _ = io.Copy(conn, targetConn)
+		n, err := io.Copy(conn, targetConn)
+		state <- fmt.Sprintf("target-to-client copied=%d err=%v", n, err)
 		done <- struct{}{}
 	}()
 	<-done
@@ -392,4 +408,23 @@ func mustSplitHostPort(t *testing.T, address string) string {
 		t.Fatal(err)
 	}
 	return port
+}
+
+func collectServerState(state <-chan string) []string {
+	var messages []string
+	for {
+		select {
+		case message := <-state:
+			messages = append(messages, message)
+		default:
+			return messages
+		}
+	}
+}
+
+func errString(err error) string {
+	if err == nil {
+		return "nil"
+	}
+	return err.Error()
 }

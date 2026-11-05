@@ -31,13 +31,13 @@ const (
 // ClientHello 保存 REALITY 认证所需的 TLS ClientHello 字段。
 // Raw 是网络上收到的原始握手消息；AAD 是将 32 字节 Session ID 清零后的副本。
 type ClientHello struct {
-	Raw             []byte
-	AAD             []byte
-	Random          [32]byte
-	SessionID       []byte
-	ServerName      string
-	AuthKeyShare    []byte
-	HybridKeyShare  bool
+	Raw            []byte
+	AAD            []byte
+	Random         [32]byte
+	SessionID      []byte
+	ServerName     string
+	AuthKeyShare   []byte
+	HybridKeyShare bool
 }
 
 // replayConn 把预读的 TLS 记录重新交给后续 TLS 握手或 fallback 转发。
@@ -187,10 +187,10 @@ func parseClientHello(raw []byte) (*ClientHello, error) {
 	}
 
 	var (
-		hasServerName         bool
-		hasSupportedVersions  bool
-		hasKeyShare           bool
-		hasTLS13               bool
+		hasServerName        bool
+		hasSupportedVersions bool
+		hasKeyShare          bool
+		hasTLS13             bool
 	)
 	for extensions := body[offset:]; len(extensions) > 0; {
 		if len(extensions) < 4 {
@@ -309,7 +309,7 @@ func parseKeyShares(data []byte) ([]byte, bool, error) {
 
 	var (
 		x25519Share []byte
-		hybridShare  []byte
+		hybridShare []byte
 	)
 	for entries := data[2:]; len(entries) > 0; {
 		if len(entries) < 4 {
