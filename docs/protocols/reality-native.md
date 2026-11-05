@@ -1,48 +1,52 @@
 # Tunnel 原生 REALITY 技术验证
 
-## 当前结论
+## 技术结论
 
-Tunnel 当前的 VLESS 功能只负责旧节点分享链接与订阅生成，没有原生 VLESS 入站或 REALITY 握手。
+Go 1.27 标准 `crypto/tls` 可以处理 TLS 1.3 和 X25519MLKEM768，但其公开服务端 API 会严格按照 ClientHello 的 `signature_algorithms` 选择 CertificateVerify 算法。当前 v2rayN/Xray 的 Chrome 指纹不会声明 Ed25519，而 REALITY 服务端必须使用 Ed25519 临时证书，因此仅靠标准 `tls.Server` / `GetCertificate` 无法完成互操作。
 
-当前 v2rayN 发行版 7.25.6 的发布说明引用 Xray-core v26.10.10。Xray-core v26.9.8 起，REALITY 服务端要求 ClientHello 提供 `X25519MLKEM768` key share。仅实现普通 X25519 的服务端无法满足当前客户端兼容要求。
-
-Go 1.27 的标准 `crypto/tls` 已支持 `X25519MLKEM768`，且标准库提供 `crypto/ecdh`、`crypto/hkdf`、`crypto/aes` 和 `crypto/cipher`。因此先验证标准库方案，避免直接引入 XTLS/REALITY fork 或第三方运行时依赖。
+Tunnel 已转向维护内部 TLS 1.3 fork：从 XTLS/REALITY 固定 commit 移植必要的 TLS 服务端代码，保留 Go 标准密码学实现和上游许可/来源记录。Tunnel 不导入 `github.com/xtls/reality`，也不将 Xray-core 或独立 REALITY 模块作为服务端运行时依赖。维护策略见 `internal/reality/tls/UPSTREAM.md`。
 
 ## REALITY 握手路径
 
-1. TCP listener 有界预读 TLS record，组装完整 ClientHello handshake message。
-2. 解析 legacy version、32 字节 ClientHello random、32 字节 Session ID、SNI、supported_versions 和 key_share。
-3. 对 AuthKey 选择与 Xray 客户端一致：优先使用独立 X25519 key share；如果没有独立 share，则取 X25519MLKEM768 key share 最后 32 字节作为 X25519 公钥。ML-KEM 公钥部分由 Go TLS 1.27 在后续 TLS key schedule 中处理。
-4. 使用服务端 X25519 私钥计算 ECDH，再用 HKDF-SHA256（salt 为 ClientHello random 前 20 字节，info 为 `REALITY`）派生 AuthKey。
-5. Session ID 的 32 字节密文使用 AES-256-GCM 解密。nonce 是 random 后 12 字节；AAD 是原始 ClientHello handshake message 的副本，其中 Session ID 字段必须先清零。明文 16 字节依次包含客户端版本 4 字节、Unix 时间戳 4 字节、Short ID 8 字节。
-6. 校验 SNI、Short ID 和时间差。
-7. 生成临时 Ed25519 证书：证书 DER 的签名字段替换为 HMAC-SHA512(AuthKey, Ed25519 公钥)；TLS CertificateVerify 仍由 Ed25519 私钥正常完成。
-8. 将原始 ClientHello 原样回放给 Go 1.27 `tls.Server`。标准 TLS 负责 TLS 1.3 握手和 X25519MLKEM768 hybrid key exchange。
-9. 认证失败时，外层 listener 只能把预读连接转发到管理员配置的固定 fallback target；不得使用访客提供的地址。
+1. 内部 TLS 层有界读取 TLS records，并解析完整 ClientHello；不把客户端提供的目标地址用于拨号。
+2. 校验 TLS 1.3、允许的 SNI，以及 key_share 结构。
+3. AuthKey 选择规则与 Xray 一致：优先使用独立 X25519 share；只有 hybrid share 时，使用 X25519MLKEM768 share 尾部的 32 字节 X25519 公钥。
+4. 用服务端 X25519 私钥执行 ECDH，再以 ClientHello random 前 20 字节为 HKDF-SHA256 salt、`REALITY` 为 info 派生 AuthKey。
+5. 用 AES-256-GCM 解密 32 字节 Session ID，AAD 为清零 Session ID 字段后的原始 ClientHello；校验客户端时间和 Short ID。
+6. TLS fork 生成 Ed25519 临时证书，并用 HMAC-SHA512(AuthKey, Ed25519 公钥)替换证书签名字段；TLS CertificateVerify 由 Ed25519 私钥完成。
+7. TLS fork 使用固定管理员配置的 fallback target 获取兼容的 TLS ServerHello/握手记录，并完成 TLS 1.3 握手。当前实现不主动探测或伪造目标站点的 post-handshake record 长度。
+8. 认证失败时，原始连接只转发到固定 fallback target；上传/下载限速和 fallback deadline 由服务端配置控制。
 
-## 当前 PoC 的边界
+## Key Share 兼容范围
 
-- 仅实现 ClientHello 预读/解析、REALITY AuthKey 验证、临时证书生成和标准 TLS 1.3 服务端握手。
-- 不包含生产 VLESS listener、UUID 用户管理、VLESS 请求解析、TCP 出站、fallback listener、面板配置或订阅接入。
-- 尚未通过真实 Windows v2rayN 验收；必须用 Xray 客户端互操作测试和用户提供的 v2rayN Windows 实测记录完成 Gate 0。
-- 不支持 ML-DSA-65 证书扩展，不宣称完整后量子安全。
+- 当前 Xray/v2rayN：支持 X25519MLKEM768 hybrid share。
+- 兼容路径：也接受独立 X25519 share。
+- 同时存在两种 share 时，REALITY AuthKey 优先使用独立 X25519；TLS key exchange 仍按目标 ServerHello 选择的 group 处理。
+- 首期不宣称 ML-DSA-65 证书扩展或完整后量子安全。
+
+## 当前 PoC 边界
+
+- 已实现内部 TLS/REALITY 服务端适配、SNI/Short ID/时间校验、固定 fallback target、X25519 与 hybrid key share 选择。
+- Xray 26.10.31 仅作为 CI 外部互操作客户端；Tunnel 服务端构建不依赖 Xray 二进制。
+- 当前 Xray + VLESS TCP 测试使用本地 TLS fallback target 和本地 TCP echo 目标。
+- 尚未完成生产 VLESS listener、独立用户存储/UUID 管理、TCP 出站策略、监听器生命周期、面板配置、旧节点兼容、订阅生成和资源上限的完整集成。
+- Windows v2rayN 真实验收仍是 Gate 0 的产品验收条件；CI 通过不等于 Windows 客户端验收通过。
 - 首期不支持 Vision Flow、UDP/XUDP、Mux、QUIC、WebSocket、gRPC 或 XHTTP。
 
-## Go 工具链与依赖
+## 工具链与依赖
 
 - 最低 Go 版本：1.27。
-- Tunnel 服务端仍不依赖 Xray-core 或独立 REALITY runtime library。
-- 加密原语全部调用 Go 标准库；不手写 X25519、HKDF、AES-GCM。
-- 若标准 `crypto/tls` 方案不能通过真实 Xray/v2rayN 互操作，才重新评估维护最小 TLS fork。移植代码时必须保留上游许可证、版权和来源记录。
+- 内部 TLS fork 的第三方依赖仅用于通用 TLS 辅助功能：`golang.org/x/crypto`、`golang.org/x/sys`、`github.com/juju/ratelimit`。
+- 不依赖 Xray-core、Xray 二进制、`github.com/xtls/reality` 或 uTLS。
+- Xray 互操作测试通过 `TUNNEL_XRAY_BIN` 显式启用，外部客户端不会进入 Tunnel 服务端运行时。
 
 ## 验收记录
 
 | 检查项 | 状态 |
 |---|---|
-| 原始 ClientHello 有界预读与分片处理 | PoC 实现中 |
-| X25519 / X25519MLKEM768 AuthKey share 选择 | PoC 实现中 |
-| Session ID AEAD、SNI、Short ID、时间差校验 | PoC 实现中 |
-| REALITY HMAC 临时 Ed25519 证书 | PoC 实现中 |
-| Go 1.27 标准 TLS 1.3 / hybrid key exchange | 待 CI 与互操作验证 |
-| Xray-core 客户端互操作 | 待 CI 运行 |
-| Windows v2rayN 实测 | 待真实客户端验收 |
+| 内部 TLS fork 来源、许可证和更新策略 | 已记录，待审查 |
+| ClientHello 解析与 REALITY 认证 | 已移植，待 CI 验证 |
+| hybrid / standalone X25519 share 选择 | 已实现单元测试，待 CI 验证 |
+| 固定 fallback target 与 deadline | 已接入 PoC，待集成测试 |
+| Xray 26.10.31 → REALITY → VLESS TCP → echo | 待 CI 运行 |
+| Windows v2rayN 7.25.6 实测 | 待真实客户端验收 |

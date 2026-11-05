@@ -163,7 +163,7 @@ jobs:
       - name: Verify REALITY and VLESS TCP interoperability
         env:
           TUNNEL_XRAY_BIN: /tmp/xray/xray
-        run: go test ./internal/reality -run TestXrayClientInterop -count=1 -v
+        run: go test ./internal/reality/... -count=1 -v
 
   cross-build:
     name: Build ${{ matrix.goos }} / ${{ matrix.goarch }}

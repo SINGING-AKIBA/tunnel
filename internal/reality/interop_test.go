@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"strconv"
@@ -44,6 +46,13 @@ func TestXrayClientInterop(t *testing.T) {
 	}
 	go serveEcho(echoListener)
 
+	// REALITY uses this fixed TLS target for ServerHello camouflage and
+	// unauthenticated fallback. It is local to the test and never client-controlled.
+	fallbackTLS := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer fallbackTLS.Close()
+
 	realityListener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -66,7 +75,10 @@ func TestXrayClientInterop(t *testing.T) {
 		PrivateKey:  privateKey,
 		ServerNames: map[string]struct{}{"www.example.com": {}},
 		ShortIDs:    map[[8]byte]struct{}{shortID: {}},
-		MaxTimeDiff: 2 * time.Minute,
+		MaxTimeDiff:      2 * time.Minute,
+		FallbackTarget:   fallbackTLS.Listener.Addr().String(),
+		HandshakeTimeout: 15 * time.Second,
+		FallbackTimeout:  30 * time.Second,
 	}
 
 	serverResult := make(chan error, 1)
@@ -79,13 +91,8 @@ func TestXrayClientInterop(t *testing.T) {
 		}
 		serverState <- "TCP accepted"
 		_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
-		tlsConn, info, fallbackConn, err := Accept(ctx, conn, config)
+		tlsConn, info, err := Accept(ctx, conn, config)
 		if err != nil {
-			if fallbackConn != nil {
-				_ = fallbackConn.Close()
-			} else {
-				_ = conn.Close()
-			}
 			serverResult <- fmt.Errorf("REALITY Accept 失败: %w", err)
 			return
 		}
