@@ -195,7 +195,7 @@
             <div class="field">
               <label class="field__label" for="vlessRemotePort">VLESS TCP 隧道<span class="req">*</span></label>
               <select class="select" id="vlessRemotePort" required></select>
-              <div class="field__hint">只显示在线且使用固定远端端口的 VLESS + REALITY 模板</div>
+              <div class="field__hint" id="vlessRemotePortHint">正在检查在线 VLESS + REALITY 固定端口隧道…</div>
             </div>
             <div class="field">
               <label class="field__label" for="vlessUUID">UUID<span class="req">*</span></label>
@@ -247,7 +247,7 @@
           </div>
           <div id="vlessFormMsg" class="hidden" style="margin:var(--space-4) 0"></div>
           <div class="row" style="margin-top:var(--space-3)">
-            <button class="btn btn--primary" id="saveVlessNodeBtn" type="submit"><span data-icon="check"></span>保存节点</button>
+            <button class="btn btn--primary" id="saveVlessNodeBtn" type="submit" disabled><span data-icon="check"></span>保存节点</button>
             <button class="btn btn--secondary" id="resetVlessNodeBtn" type="button">新建节点</button>
           </div>
         </form>

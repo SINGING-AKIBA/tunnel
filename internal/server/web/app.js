@@ -308,20 +308,47 @@
   let vlessProxies = [];
   let vlessLoaded = false;
 
+  function updateVLESSRemotePortState() {
+    const select = document.getElementById('vlessRemotePort');
+    const hint = document.getElementById('vlessRemotePortHint');
+    const saveBtn = document.getElementById('saveVlessNodeBtn');
+    const port = Number(select.value);
+    const selectedAvailable = Number.isInteger(port) && port >= 1 && port <= 65535 &&
+      vlessProxies.some((p) => p.remotePort === port);
+
+    select.disabled = vlessProxies.length === 0;
+    saveBtn.disabled = !selectedAvailable;
+    if (!vlessProxies.length) {
+      hint.textContent = '当前没有在线且使用固定远端端口的 VLESS + REALITY TCP 隧道。请先在客户端面板创建并启动隧道，设置 1-65535 的固定远端端口，然后刷新本页。';
+    } else if (!selectedAvailable) {
+      hint.textContent = '当前选择的隧道不可用，请重新选择一条在线且使用固定远端端口的 VLESS + REALITY TCP 隧道。';
+    } else {
+      hint.textContent = '已选择在线 VLESS + REALITY TCP 固定端口隧道。';
+    }
+  }
+
   function renderVLESSProxyOptions(selectedPort) {
     const select = document.getElementById('vlessRemotePort');
-    const selected = String(selectedPort || '');
+    const selected = String(selectedPort ?? '').trim();
+    const selectedIsValid = vlessProxies.some((p) => String(p.remotePort) === selected);
     let options = vlessProxies.map((p) =>
       '<option value="' + p.remotePort + '">' +
       A.escapeHtml(p.name) + ' · ' + A.escapeHtml(p.clientHost || '-') +
       ' · ' + A.escapeHtml(p.remoteAddr || ('TCP ' + p.remotePort)) + '</option>'
     ).join('');
-    if (selected && !vlessProxies.some((p) => String(p.remotePort) === selected)) {
-      options = '<option value="' + A.escapeHtml(selected) + '">TCP ' + A.escapeHtml(selected) + '（当前不可用）</option>' + options;
+    if (selected && !selectedIsValid && /^\d+$/.test(selected) &&
+        Number(selected) >= 1 && Number(selected) <= 65535) {
+      options = '<option value="' + A.escapeHtml(selected) + '" disabled selected>TCP ' +
+        A.escapeHtml(selected) + '（当前不可用，请重新选择在线隧道）</option>' + options;
     }
-    if (!options) options = '<option value="">暂无在线 VLESS + REALITY 固定端口隧道</option>';
+    if (!options) {
+      options = '<option value="" disabled selected>暂无在线 VLESS + REALITY 固定端口隧道</option>';
+    }
     select.innerHTML = options;
-    select.value = selected || (vlessProxies.length ? String(vlessProxies[0].remotePort) : '');
+    if (selectedIsValid) select.value = selected;
+    else if (selected && /^\d+$/.test(selected) && Number(selected) >= 1 && Number(selected) <= 65535) select.value = selected;
+    else select.value = vlessProxies.length ? String(vlessProxies[0].remotePort) : '';
+    updateVLESSRemotePortState();
   }
 
   function resetVLESSForm() {
@@ -403,7 +430,9 @@
       const data = await A.api('/api/vless/nodes');
       vlessLoaded = true;
       vlessNodes = data.nodes || [];
-      vlessProxies = data.proxies || [];
+      vlessProxies = (data.proxies || []).filter((p) =>
+        Number.isInteger(p.remotePort) && p.remotePort >= 1 && p.remotePort <= 65535
+      );
       document.getElementById('vlessSubscriptionURL').value = data.subscriptionUrl || '';
       document.getElementById('copyVlessSubscriptionBtn').disabled = !data.subscriptionUrl;
       document.getElementById('rotateVlessSubscriptionBtn').disabled = !data.subscriptionUrl;
@@ -424,13 +453,25 @@
     }
   }
 
+  document.getElementById('vlessRemotePort').addEventListener('change', updateVLESSRemotePortState);
+
   vlessNodeForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     vlessFormMsg.classList.add('hidden');
+    const remotePort = Number(document.getElementById('vlessRemotePort').value);
+    if (!Number.isInteger(remotePort) || remotePort < 1 || remotePort > 65535 ||
+        !vlessProxies.some((p) => p.remotePort === remotePort)) {
+      const message = '请先选择一条在线且使用固定远端端口（1-65535）的 VLESS + REALITY TCP 隧道。';
+      vlessFormMsg.innerHTML = A.inlineError('无法保存节点', message);
+      vlessFormMsg.classList.remove('hidden');
+      A.toast(message, 'error');
+      updateVLESSRemotePortState();
+      return;
+    }
     const node = {
       name: document.getElementById('vlessName').value.trim(),
       serverAddress: document.getElementById('vlessServerAddress').value.trim(),
-      remotePort: +document.getElementById('vlessRemotePort').value,
+      remotePort,
       uuid: document.getElementById('vlessUUID').value.trim(),
       flow: document.getElementById('vlessFlow').value,
       serverName: document.getElementById('vlessServerName').value.trim(),

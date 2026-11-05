@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -41,8 +42,8 @@ func addTestVLESSProxy(d *Dashboard, appProtocol string, remotePort int) {
 		info:   &msg.Message{Hostname: "vless-test-client"},
 		proxies: map[string]*Proxy{
 			"vless": {
-				conf: &msg.ProxyConf{Name: "vless", Type: "tcp", AppProtocol: appProtocol, RemotePort: remotePort},
-				name: "vless",
+				conf:       &msg.ProxyConf{Name: "vless", Type: "tcp", AppProtocol: appProtocol, RemotePort: remotePort},
+				name:       "vless",
 				remotePort: remotePort,
 				remoteAddr: "203.0.113.10:14443",
 			},
@@ -225,6 +226,55 @@ func TestVLESSNodeValidationRejectsMalformedParameters(t *testing.T) {
 	}
 }
 
+func TestVLESSNodeValidationAcceptsRemotePortBoundaries(t *testing.T) {
+	for _, port := range []int{1, 65535} {
+		t.Run(strconv.Itoa(port), func(t *testing.T) {
+			node := testVLESSNode()
+			node.RemotePort = port
+			if err := validateVLESSNode(node); err != nil {
+				t.Fatalf("边界端口 %d 应有效: %v", port, err)
+			}
+		})
+	}
+}
+
+func TestVLESSNodeSaveRejectsInvalidRemotePorts(t *testing.T) {
+	for _, port := range []int{0, -1, 65536} {
+		t.Run(strconv.Itoa(port), func(t *testing.T) {
+			base := config.DefaultServerConfig()
+			d, store := newDashTest(t, base)
+			addDashboardSession(d)
+
+			node := testVLESSNode()
+			node.RemotePort = port
+			payload, err := json.Marshal(vlessNodeSaveRequest{Node: node})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := vlessAuthenticatedRequest(http.MethodPost, "/api/vless/nodes/save", payload)
+			w := httptest.NewRecorder()
+			d.Handler().ServeHTTP(w, req)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("非法远端端口应返回 400，得到 %d: %s", w.Code, w.Body.String())
+			}
+			if !strings.Contains(w.Body.String(), "请先选择在线的 VLESS + REALITY TCP 隧道") {
+				t.Fatalf("错误信息应提示先选择在线固定端口隧道: %s", w.Body.String())
+			}
+			if got := store.Get(); len(got.VLESSNodes) != 0 || got.VLESSSubscriptionToken != "" {
+				t.Fatalf("非法端口不应写入节点或订阅令牌: %+v", got)
+			}
+		})
+	}
+}
+
+func TestAvailableVLESSProxiesRejectsOutOfRangePorts(t *testing.T) {
+	d, _ := newDashTest(t, config.DefaultServerConfig())
+	addTestVLESSProxy(d, "vless-reality-tcp", 65536)
+	if got := d.availableVLESSProxies(); len(got) != 0 {
+		t.Fatalf("超出 1-65535 的远端端口不应作为 VLESS 可选隧道返回: %+v", got)
+	}
+}
+
 func TestVLESSShareLinkSupportsIPv6ServerAddress(t *testing.T) {
 	node := testVLESSNode()
 	node.ServerAddress = "2001:db8::1"
@@ -335,7 +385,6 @@ func TestLoginCookieSecureWhenBehindHTTPSReverseProxy(t *testing.T) {
 		t.Fatalf("HTTPS 反向代理下会话 Cookie 应同时设置 Secure 和 HttpOnly: %+v", cookies)
 	}
 }
-
 
 func TestVLESSManagementEndpointsRequireDashboardSession(t *testing.T) {
 	d, _ := newDashTest(t, config.DefaultServerConfig())
