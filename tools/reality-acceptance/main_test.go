@@ -3,10 +3,9 @@ package main
 import (
 	"bytes"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -147,13 +146,40 @@ func TestBuildShareLink(t *testing.T) {
 
 
 func TestRelayBidirectionalPreservesResponseAfterTargetHalfClose(t *testing.T) {
-	targetServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Connection", "close")
-		_, _ = io.WriteString(w, "response-after-request")
-	}))
-	defer targetServer.Close()
+	targetListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer targetListener.Close()
 
-	targetAddress := strings.TrimPrefix(targetServer.URL, "http://")
+	targetDone := make(chan error, 1)
+	go func() {
+		conn, acceptErr := targetListener.Accept()
+		if acceptErr != nil {
+			targetDone <- acceptErr
+			return
+		}
+		defer conn.Close()
+		request, readErr := io.ReadAll(conn)
+		if readErr != nil {
+			targetDone <- readErr
+			return
+		}
+		if string(request) != "request-payload" {
+			targetDone <- fmt.Errorf("unexpected request payload: %q", request)
+			return
+		}
+		if _, writeErr := io.WriteString(conn, "response-after-request"); writeErr != nil {
+			targetDone <- writeErr
+			return
+		}
+		if closeWriter, ok := conn.(interface{ CloseWrite() error }); ok {
+			targetDone <- closeWriter.CloseWrite()
+			return
+		}
+		targetDone <- nil
+	}()
+
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -175,7 +201,7 @@ func TestRelayBidirectionalPreservesResponseAfterTargetHalfClose(t *testing.T) {
 	proxyConn := <-serverSide
 	defer proxyConn.Close()
 
-	targetConn, err := net.Dial("tcp", targetAddress)
+	targetConn, err := net.Dial("tcp", targetListener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,16 +215,28 @@ func TestRelayBidirectionalPreservesResponseAfterTargetHalfClose(t *testing.T) {
 		relayDone <- relayBidirectional(proxyConn, targetConn)
 	}()
 
-	request := "GET /healthz HTTP/1.1\\r\\nHost: acceptance.test\\r\\nConnection: close\\r\\n\\r\\n"
-	if _, err := io.WriteString(clientConn, request); err != nil {
+	if _, err := io.WriteString(clientConn, "request-payload"); err != nil {
 		t.Fatal(err)
+	}
+	if closeWriter, ok := clientConn.(interface{ CloseWrite() error }); ok {
+		if err := closeWriter.CloseWrite(); err != nil {
+			t.Fatal(err)
+		}
 	}
 	response, err := io.ReadAll(clientConn)
 	if err != nil {
 		t.Fatalf("读取目标响应失败：%v", err)
 	}
-	if !strings.Contains(string(response), "response-after-request") {
+	if string(response) != "response-after-request" {
 		t.Fatalf("目标响应丢失：%q", response)
+	}
+	select {
+	case err := <-targetDone:
+		if err != nil {
+			t.Fatalf("目标服务处理失败：%v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("目标服务未完成半关闭响应")
 	}
 	select {
 	case err := <-relayDone:
