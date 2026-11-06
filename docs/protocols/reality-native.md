@@ -50,3 +50,8 @@ Tunnel 已转向维护内部 TLS 1.3 fork：从 XTLS/REALITY 固定 commit 移�
 | 固定 fallback target 与 deadline | 已接入 PoC，普通 TLS fallback 回归测试已覆盖 |
 | Xray 26.10.31 → REALITY → VLESS TCP → echo | CI 已通过 |
 | Windows v2rayN 7.25.6 实测 | 待真实客户端验收 |
+
+
+## Windows v2rayN Gate 0 实机验收
+
+可运行的本机/远程验收程序与步骤见 [reality-v2rayn-acceptance.md](reality-v2rayn-acceptance.md)。该程序只把一个固定测试域名映射到本机 echo 服务，不提供任意目标代理；它用于完成真实 v2rayN 兼容性 Gate，不是生产 listener。
