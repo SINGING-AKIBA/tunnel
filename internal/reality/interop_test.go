@@ -72,9 +72,9 @@ func TestXrayClientInterop(t *testing.T) {
 		t.Fatal(err)
 	}
 	config := Config{
-		PrivateKey:  privateKey,
-		ServerNames: map[string]struct{}{"www.example.com": {}},
-		ShortIDs:    map[[8]byte]struct{}{shortID: {}},
+		PrivateKey:       privateKey,
+		ServerNames:      map[string]struct{}{"www.example.com": {}},
+		ShortIDs:         map[[8]byte]struct{}{shortID: {}},
 		MaxTimeDiff:      2 * time.Minute,
 		FallbackTarget:   fallbackTLS.Listener.Addr().String(),
 		HandshakeTimeout: 15 * time.Second,

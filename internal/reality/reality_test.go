@@ -36,9 +36,9 @@ func TestConfigValidateRejectsUnsafeOrIncompleteValues(t *testing.T) {
 	var shortID [8]byte
 	shortID[0] = 1
 	base := Config{
-		PrivateKey:  privateKey,
-		ServerNames: map[string]struct{}{"www.example.com": {}},
-		ShortIDs:    map[[8]byte]struct{}{shortID: {}},
+		PrivateKey:     privateKey,
+		ServerNames:    map[string]struct{}{"www.example.com": {}},
+		ShortIDs:       map[[8]byte]struct{}{shortID: {}},
 		FallbackTarget: "127.0.0.1:8443",
 	}
 

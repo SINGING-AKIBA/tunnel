@@ -15,14 +15,14 @@ import (
 // Config 是 Tunnel 原生 REALITY 入站的监听器级配置。
 // FallbackTarget 只由管理员配置；每个连接都使用该固定地址，不接受客户端覆盖。
 type Config struct {
-	PrivateKey          *ecdh.PrivateKey
-	ServerNames         map[string]struct{}
-	ShortIDs            map[[8]byte]struct{}
-	MaxTimeDiff         time.Duration
-	FallbackTarget      string
-	HandshakeTimeout    time.Duration
-	FallbackTimeout     time.Duration
-	FallbackUploadLimit uint64
+	PrivateKey            *ecdh.PrivateKey
+	ServerNames           map[string]struct{}
+	ShortIDs              map[[8]byte]struct{}
+	MaxTimeDiff           time.Duration
+	FallbackTarget        string
+	HandshakeTimeout      time.Duration
+	FallbackTimeout       time.Duration
+	FallbackUploadLimit   uint64
 	FallbackDownloadLimit uint64
 }
 
@@ -127,15 +127,15 @@ func Accept(ctx context.Context, conn net.Conn, config Config) (*realitytls.Conn
 	}
 
 	tlsConfig := &realitytls.Config{
-		DialContext: dialFallback,
-		Type:        "tcp",
-		Dest:        config.FallbackTarget,
-		ServerNames: serverNames,
-		PrivateKey:  config.PrivateKey,
-		MaxTimeDiff: config.MaxTimeDiff,
+		DialContext:      dialFallback,
+		Type:             "tcp",
+		Dest:             config.FallbackTarget,
+		ServerNames:      serverNames,
+		PrivateKey:       config.PrivateKey,
+		MaxTimeDiff:      config.MaxTimeDiff,
 		HandshakeTimeout: handshakeTimeout,
-		FallbackTimeout: fallbackTimeout,
-		ShortIds: shortIDs,
+		FallbackTimeout:  fallbackTimeout,
+		ShortIds:         shortIDs,
 		LimitFallbackUpload: realitytls.LimitFallback{
 			BytesPerSec:      config.FallbackUploadLimit,
 			BurstBytesPerSec: config.FallbackUploadLimit,
