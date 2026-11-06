@@ -128,17 +128,17 @@ func Accept(ctx context.Context, conn net.Conn, config Config) (*realitytls.Conn
 	}
 
 	tlsConfig := &realitytls.Config{
-		Show:             config.Show,
+		Show:                   config.Show,
 		SessionTicketsDisabled: true,
-		DialContext:      dialFallback,
-		Type:             "tcp",
-		Dest:             config.FallbackTarget,
-		ServerNames:      serverNames,
-		PrivateKey:       config.PrivateKey,
-		MaxTimeDiff:      config.MaxTimeDiff,
-		HandshakeTimeout: handshakeTimeout,
-		FallbackTimeout:  fallbackTimeout,
-		ShortIds:         shortIDs,
+		DialContext:            dialFallback,
+		Type:                   "tcp",
+		Dest:                   config.FallbackTarget,
+		ServerNames:            serverNames,
+		PrivateKey:             config.PrivateKey,
+		MaxTimeDiff:            config.MaxTimeDiff,
+		HandshakeTimeout:       handshakeTimeout,
+		FallbackTimeout:        fallbackTimeout,
+		ShortIds:               shortIDs,
 		LimitFallbackUpload: realitytls.LimitFallback{
 			BytesPerSec:      config.FallbackUploadLimit,
 			BurstBytesPerSec: config.FallbackUploadLimit,
