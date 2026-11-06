@@ -386,23 +386,45 @@ func serveVLESSInterop(conn net.Conn, expectedUUID []byte, target string, state 
 	}
 	state <- "VLESS response header sent"
 
-	done := make(chan struct{}, 2)
+	type copyResult struct {
+		direction string
+		err       error
+	}
+	done := make(chan copyResult, 2)
 	go func() {
 		n, err := io.Copy(targetConn, conn)
 		state <- fmt.Sprintf("client-to-target copied=%d err=%v", n, err)
-		if closeWriter, ok := targetConn.(interface{ CloseWrite() error }); ok {
-			_ = closeWriter.CloseWrite()
+		if err == nil {
+			if closeWriter, ok := targetConn.(interface{ CloseWrite() error }); ok {
+				err = closeWriter.CloseWrite()
+			}
 		}
-		done <- struct{}{}
+		done <- copyResult{direction: "client-to-target", err: err}
 	}()
 	go func() {
 		n, err := io.Copy(conn, targetConn)
 		state <- fmt.Sprintf("target-to-client copied=%d err=%v", n, err)
-		done <- struct{}{}
+		if err == nil {
+			if closeWriter, ok := conn.(interface{ CloseWrite() error }); ok {
+				err = closeWriter.CloseWrite()
+			}
+		}
+		done <- copyResult{direction: "target-to-client", err: err}
 	}()
-	<-done
+	first := <-done
+	if first.err != nil {
+		_ = targetConn.Close()
+		_ = conn.Close()
+	}
+	second := <-done
 	_ = targetConn.Close()
 	_ = conn.Close()
+	if first.err != nil {
+		return fmt.Errorf("%s 转发失败：%w", first.direction, first.err)
+	}
+	if second.err != nil {
+		return fmt.Errorf("%s 转发失败：%w", second.direction, second.err)
+	}
 	return nil
 }
 

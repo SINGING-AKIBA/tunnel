@@ -3,9 +3,13 @@ package main
 import (
 	"bytes"
 	"encoding/hex"
+	"fmt"
+	"io"
+	"net"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseShortID(t *testing.T) {
@@ -137,6 +141,109 @@ func TestBuildShareLink(t *testing.T) {
 		if query.Get(key) != expected {
 			t.Fatalf("分享链接参数 %s 错误：got=%q want=%q", key, query.Get(key), expected)
 		}
+	}
+}
+
+func TestRelayBidirectionalPreservesResponseAfterTargetHalfClose(t *testing.T) {
+	targetListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer targetListener.Close()
+
+	targetDone := make(chan error, 1)
+	go func() {
+		conn, acceptErr := targetListener.Accept()
+		if acceptErr != nil {
+			targetDone <- acceptErr
+			return
+		}
+		defer conn.Close()
+		request, readErr := io.ReadAll(conn)
+		if readErr != nil {
+			targetDone <- readErr
+			return
+		}
+		if string(request) != "request-payload" {
+			targetDone <- fmt.Errorf("unexpected request payload: %q", request)
+			return
+		}
+		if _, writeErr := io.WriteString(conn, "response-after-request"); writeErr != nil {
+			targetDone <- writeErr
+			return
+		}
+		if closeWriter, ok := conn.(interface{ CloseWrite() error }); ok {
+			targetDone <- closeWriter.CloseWrite()
+			return
+		}
+		targetDone <- nil
+	}()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	serverSide := make(chan net.Conn, 1)
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr == nil {
+			serverSide <- conn
+		}
+	}()
+	clientConn, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientConn.Close()
+	proxyConn := <-serverSide
+	defer proxyConn.Close()
+
+	targetConn, err := net.Dial("tcp", targetListener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer targetConn.Close()
+
+	if err := clientConn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	relayDone := make(chan error, 1)
+	go func() {
+		relayDone <- relayBidirectional(proxyConn, targetConn)
+	}()
+
+	if _, err := io.WriteString(clientConn, "request-payload"); err != nil {
+		t.Fatal(err)
+	}
+	if closeWriter, ok := clientConn.(interface{ CloseWrite() error }); ok {
+		if err := closeWriter.CloseWrite(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	response, err := io.ReadAll(clientConn)
+	if err != nil {
+		t.Fatalf("读取目标响应失败：%v", err)
+	}
+	if string(response) != "response-after-request" {
+		t.Fatalf("目标响应丢失：%q", response)
+	}
+	select {
+	case err := <-targetDone:
+		if err != nil {
+			t.Fatalf("目标服务处理失败：%v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("目标服务未完成半关闭响应")
+	}
+	select {
+	case err := <-relayDone:
+		if err != nil {
+			t.Fatalf("双向转发失败：%v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("双向转发未在半关闭后正常结束")
 	}
 }
 
