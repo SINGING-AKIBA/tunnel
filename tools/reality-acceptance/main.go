@@ -275,22 +275,12 @@ func relayBidirectional(clientConn, targetConn net.Conn) error {
 	if second.err != nil {
 		return fmt.Errorf("%s 转发 %d 字节后失败：%w", second.direction, second.bytes, second.err)
 	}
-	log.Printf("VLESS TCP 双向转发完成：client->target=%d 字节，target->client=%d 字节", bytesForDirection(first, second, "client->target"), bytesForDirection(first, second, "target->client"))
+	clientToTargetBytes, targetToClientBytes := first.bytes, second.bytes
+	if first.direction == "target->client" {
+		clientToTargetBytes, targetToClientBytes = second.bytes, first.bytes
+	}
+	log.Printf("VLESS TCP 双向转发完成：client->target=%d 字节，target->client=%d 字节", clientToTargetBytes, targetToClientBytes)
 	return nil
-}
-
-func bytesForDirection(first, second struct {
-	direction string
-	bytes     int64
-	err       error
-}, direction string) int64 {
-	if first.direction == direction {
-		return first.bytes
-	}
-	if second.direction == direction {
-		return second.bytes
-	}
-	return 0
 }
 
 func readVLESSRequest(r io.Reader, expectedUUID []byte) (vlessRequest, error) {
