@@ -208,6 +208,6 @@ func findRoot(hint string) (string, error) {
 }
 
 func fail(format string, args ...any) {
-	fmt.Fprintf(os.Stderr, "错误: "+strings.TrimSpace(fmt.Sprintf(format, args...))+"\n")
+	fmt.Fprintln(os.Stderr, "错误: "+strings.TrimSpace(fmt.Sprintf(format, args...)))
 	os.Exit(1)
 }
