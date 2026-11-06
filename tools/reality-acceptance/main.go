@@ -233,22 +233,64 @@ func handleConn(ctx context.Context, conn net.Conn, config reality.Config, expec
 	}
 	log.Printf("VLESS UUID 认证成功，已连接固定测试目标 %s:%d", request.domain, request.port)
 
-	done := make(chan struct{}, 2)
-	go func() {
-		_, _ = io.Copy(targetConn, tlsConn)
-		if closeWriter, ok := targetConn.(interface{ CloseWrite() error }); ok {
-			_ = closeWriter.CloseWrite()
+	if err := relayBidirectional(tlsConn, targetConn); err != nil {
+		log.Printf("VLESS TCP 双向转发结束：%v", err)
+	}
+}
+
+func relayBidirectional(clientConn, targetConn net.Conn) error {
+	type copyResult struct {
+		direction string
+		bytes     int64
+		err       error
+	}
+	results := make(chan copyResult, 2)
+
+	copyStream := func(direction string, dst, src net.Conn) {
+		copied, err := io.Copy(dst, src)
+		if err == nil {
+			if closeWriter, ok := dst.(interface{ CloseWrite() error }); ok {
+				if closeErr := closeWriter.CloseWrite(); closeErr != nil {
+					err = fmt.Errorf("半关闭写方向失败：%w", closeErr)
+				}
+			}
 		}
-		done <- struct{}{}
-	}()
-	go func() {
-		_, _ = io.Copy(tlsConn, targetConn)
-		done <- struct{}{}
-	}()
-	<-done
-	_ = tlsConn.Close()
+		results <- copyResult{direction: direction, bytes: copied, err: err}
+	}
+	go copyStream("client->target", targetConn, clientConn)
+	go copyStream("target->client", clientConn, targetConn)
+
+	first := <-results
+	if first.err != nil {
+		_ = clientConn.Close()
+		_ = targetConn.Close()
+	}
+	second := <-results
+	_ = clientConn.Close()
 	_ = targetConn.Close()
-	<-done
+
+	if first.err != nil {
+		return fmt.Errorf("%s 转发 %d 字节后失败：%w", first.direction, first.bytes, first.err)
+	}
+	if second.err != nil {
+		return fmt.Errorf("%s 转发 %d 字节后失败：%w", second.direction, second.bytes, second.err)
+	}
+	log.Printf("VLESS TCP 双向转发完成：client->target=%d 字节，target->client=%d 字节", bytesForDirection(first, second, "client->target"), bytesForDirection(first, second, "target->client"))
+	return nil
+}
+
+func bytesForDirection(first, second struct {
+	direction string
+	bytes     int64
+	err       error
+}, direction string) int64 {
+	if first.direction == direction {
+		return first.bytes
+	}
+	if second.direction == direction {
+		return second.bytes
+	}
+	return 0
 }
 
 func readVLESSRequest(r io.Reader, expectedUUID []byte) (vlessRequest, error) {
