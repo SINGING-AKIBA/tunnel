@@ -366,12 +366,14 @@ func buildShareLink(host string, port int, uuid, serverName, publicKey, shortID 
 }
 
 func validHost(value string) bool {
-	if value == "" || len(value) > 253 || strings.TrimSpace(value) != value ||
-		strings.ContainsAny(value, "/?#@:\\ \t\r\n") {
+	if value == "" || len(value) > 253 || strings.TrimSpace(value) != value {
 		return false
 	}
 	if net.ParseIP(value) != nil {
 		return true
+	}
+	if strings.ContainsAny(value, "/?#@:\\ \\t\\r\\n") {
+		return false
 	}
 	value = strings.TrimSuffix(value, ".")
 	if value == "" {
