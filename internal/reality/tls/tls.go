@@ -150,7 +150,6 @@ var (
 	}
 )
 
-
 // selectRealityAuthKeyShare accepts the current hybrid share and the legacy
 // standalone X25519 share. If both are present, the standalone share is used
 // for REALITY AuthKey derivation while TLS key exchange follows the target's
