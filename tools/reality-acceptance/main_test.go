@@ -144,7 +144,6 @@ func TestBuildShareLink(t *testing.T) {
 	}
 }
 
-
 func TestRelayBidirectionalPreservesResponseAfterTargetHalfClose(t *testing.T) {
 	targetListener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
