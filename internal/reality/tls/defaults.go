@@ -24,9 +24,9 @@ func defaultCurveEnabled(c CurveID) bool {
 	case X25519, CurveP256, CurveP384, CurveP521:
 		return true
 	case X25519MLKEM768:
-		return true//tlsmlkem.Value() != "0"
+		return true //tlsmlkem.Value() != "0"
 	case SecP256r1MLKEM768, SecP384r1MLKEM1024:
-		return true//tlsmlkem.Value() != "0" && tlssecpmlkem.Value() != "0"
+		return true //tlsmlkem.Value() != "0" && tlssecpmlkem.Value() != "0"
 
 	default:
 		return false

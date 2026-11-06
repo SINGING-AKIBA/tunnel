@@ -421,7 +421,7 @@ func macSHA1(key []byte) hash.Hash {
 	// The BoringCrypto SHA1 does not have a constant-time
 	// checksum function, so don't try to use it.
 	//if !boring.Enabled {
-		h = newConstantTimeHash(h)
+	h = newConstantTimeHash(h)
 	//}
 	return hmac.New(h, key)
 }
