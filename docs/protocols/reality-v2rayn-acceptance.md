@@ -15,9 +15,9 @@
 
 在仓库根目录运行：
 
-\`\`\`powershell
+```powershell
 go run ./tools/reality-acceptance
-\`\`\`
+```
 
 程序默认只监听 127.0.0.1:44333，并输出一条临时 vless:// 分享链接和一条 curl 测试命令。
 
@@ -31,9 +31,9 @@ go run ./tools/reality-acceptance
 
 预期输出：
 
-\`\`\`text
+```text
 Tunnel REALITY acceptance OK
-\`\`\`
+```
 
 服务端同时应出现：
 - REALITY 握手成功，且 hybrid=true；
@@ -47,22 +47,26 @@ Tunnel REALITY acceptance OK
 
 在 Linux 仓库根目录执行：
 
-\`\`\`bash
+```bash
 go run ./tools/reality-acceptance \
   -listen 0.0.0.0:44333 \
   -public-host YOUR_SERVER_IP \
   -allow-remote
-\`\`\`
+```
 
 将 YOUR_SERVER_IP 替换为该测试机可从 Windows 访问的 IP 或域名。防火墙只临时放行 TCP 44333；不要开放 echo 或 fallback 端口，它们始终只绑定到 127.0.0.1。
 
-随后在 Windows v2rayN 导入 Linux 程序输出的分享链接，并执行程序输出的 curl 命令。socks-port 可用于适配 v2rayN 的本地 SOCKS 端口，例如：
+随后在 Windows v2rayN 导入 Linux 程序输出的分享链接，并执行程序输出的 curl 命令。如果 v2rayN 本地 SOCKS 端口不是默认的 10808，请在 Linux 启动验收服务时追加 -socks-port，例如：
 
-\`\`\`powershell
-go run ./tools/reality-acceptance -socks-port 10809
-\`\`\`
+```bash
+go run ./tools/reality-acceptance \
+  -listen 0.0.0.0:44333 \
+  -public-host YOUR_SERVER_IP \
+  -allow-remote \
+  -socks-port 10809
+```
 
-上面这条参数应加在运行验收服务的命令上；若 v2rayN SOCKS 端口为 10809，curl 命令会自动使用该端口。
+该参数只影响程序打印的 curl 命令，不改变服务端监听或代理行为。
 
 ## 安全边界
 
