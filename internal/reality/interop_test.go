@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ecdh"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -212,6 +213,93 @@ func TestXrayClientInterop(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatalf("等待 REALITY 服务端结束超时: %v", ctx.Err())
+	}
+}
+
+
+func TestInvalidClientUsesFixedFallback(t *testing.T) {
+	fallbackRequests := make(chan string, 1)
+	fallbackTLS := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fallbackRequests <- r.URL.Path
+		_, _ = io.WriteString(w, "fallback-ok")
+	}))
+	defer fallbackTLS.Close()
+
+	realityListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer realityListener.Close()
+
+	privateKey, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shortID [8]byte
+	shortID[0] = 1
+	config := Config{
+		PrivateKey:       privateKey,
+		ServerNames:      map[string]struct{}{"www.example.com": {}},
+		ShortIDs:         map[[8]byte]struct{}{shortID: {}},
+		MaxTimeDiff:      2 * time.Minute,
+		FallbackTarget:   fallbackTLS.Listener.Addr().String(),
+		HandshakeTimeout: 5 * time.Second,
+		FallbackTimeout:  5 * time.Second,
+	}
+
+	serverResult := make(chan error, 1)
+	go func() {
+		conn, err := realityListener.Accept()
+		if err != nil {
+			serverResult <- err
+			return
+		}
+		_, _, err = Accept(context.Background(), conn, config)
+		serverResult <- err
+	}()
+
+	transport := &http.Transport{
+		TLSClientConfig: &tls.Config{
+			InsecureSkipVerify: true, // The fallback uses httptest's self-signed certificate.
+			ServerName:         "www.example.com",
+			NextProtos:         []string{"http/1.1"},
+		},
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, network, realityListener.Addr().String())
+		},
+		DisableKeepAlives: true,
+	}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 8 * time.Second}
+	response, err := client.Get("https://www.example.com/fallback-check")
+	if err != nil {
+		t.Fatalf("无效 REALITY 客户端未能通过固定 fallback 完成 TLS 请求: %v", err)
+	}
+	body, readErr := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if readErr != nil {
+		t.Fatalf("读取 fallback 响应失败: %v", readErr)
+	}
+	if response.StatusCode != http.StatusOK || string(body) != "fallback-ok" {
+		t.Fatalf("fallback 响应不匹配: status=%d body=%q", response.StatusCode, body)
+	}
+
+	select {
+	case path := <-fallbackRequests:
+		if path != "/fallback-check" {
+			t.Fatalf("fallback 收到意外路径: %q", path)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("固定 fallback target 未收到请求")
+	}
+
+	select {
+	case err := <-serverResult:
+		if err == nil {
+			t.Fatal("缺少 REALITY 认证元数据的普通 TLS 客户端不应被认证")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("fallback 连接关闭后 REALITY Accept 未返回")
 	}
 }
 

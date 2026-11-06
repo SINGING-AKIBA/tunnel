@@ -14,7 +14,7 @@ Tunnel 已转向维护内部 TLS 1.3 fork：从 XTLS/REALITY 固定 commit 移�
 4. 用服务端 X25519 私钥执行 ECDH，再以 ClientHello random 前 20 字节为 HKDF-SHA256 salt、`REALITY` 为 info 派生 AuthKey。
 5. 用 AES-256-GCM 解密 32 字节 Session ID，AAD 为清零 Session ID 字段后的原始 ClientHello；校验客户端时间和 Short ID。
 6. TLS fork 生成 Ed25519 临时证书，并用 HMAC-SHA512(AuthKey, Ed25519 公钥)替换证书签名字段；TLS CertificateVerify 由 Ed25519 私钥完成。
-7. TLS fork 使用固定管理员配置的 fallback target 获取兼容的 TLS ServerHello/握手记录，并完成 TLS 1.3 握手。当前实现不主动探测或伪造目标站点的 post-handshake record 长度。
+7. TLS fork 使用固定管理员配置的 fallback target 获取兼容的 TLS ServerHello/握手记录，并完成 TLS 1.3 握手。当前实现不主动探测或伪造目标站点的 post-handshake record 长度；指纹缓存缺失不会阻塞握手。PoC 暂时关闭 TLS session tickets，避免引入非必要的会话恢复分支。
 8. 认证失败时，原始连接只转发到固定 fallback target；上传/下载限速和 fallback deadline 由服务端配置控制。
 
 ## Key Share 兼容范围
@@ -28,7 +28,7 @@ Tunnel 已转向维护内部 TLS 1.3 fork：从 XTLS/REALITY 固定 commit 移�
 
 - 已实现内部 TLS/REALITY 服务端适配、SNI/Short ID/时间校验、固定 fallback target、X25519 与 hybrid key share 选择。
 - Xray 26.10.31 仅作为 CI 外部互操作客户端；Tunnel 服务端构建不依赖 Xray 二进制。
-- 当前 Xray + VLESS TCP 测试使用本地 TLS fallback target 和本地 TCP echo 目标。
+- 当前 Xray + VLESS TCP 测试使用本地 TLS fallback target 和本地 TCP echo 目标；另有普通 TLS 客户端验证无效 REALITY 元数据只进入固定 fallback。
 - 尚未完成生产 VLESS listener、独立用户存储/UUID 管理、TCP 出站策略、监听器生命周期、面板配置、旧节点兼容、订阅生成和资源上限的完整集成。
 - Windows v2rayN 真实验收仍是 Gate 0 的产品验收条件；CI 通过不等于 Windows 客户端验收通过。
 - 首期不支持 Vision Flow、UDP/XUDP、Mux、QUIC、WebSocket、gRPC 或 XHTTP。
@@ -45,8 +45,8 @@ Tunnel 已转向维护内部 TLS 1.3 fork：从 XTLS/REALITY 固定 commit 移�
 | 检查项 | 状态 |
 |---|---|
 | 内部 TLS fork 来源、许可证和更新策略 | 已记录，待审查 |
-| ClientHello 解析与 REALITY 认证 | 已移植，待 CI 验证 |
-| hybrid / standalone X25519 share 选择 | 已实现单元测试，待 CI 验证 |
-| 固定 fallback target 与 deadline | 已接入 PoC，待集成测试 |
-| Xray 26.10.31 → REALITY → VLESS TCP → echo | 待 CI 运行 |
+| ClientHello 解析与 REALITY 认证 | Xray 26.10.31 CI 已通过 |
+| hybrid / standalone X25519 share 选择 | 单元测试与 Xray hybrid 握手 CI 已通过 |
+| 固定 fallback target 与 deadline | 已接入 PoC，普通 TLS fallback 回归测试已覆盖 |
+| Xray 26.10.31 → REALITY → VLESS TCP → echo | CI 已通过 |
 | Windows v2rayN 7.25.6 实测 | 待真实客户端验收 |

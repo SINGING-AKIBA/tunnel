@@ -20,7 +20,10 @@ owns the package path, integration, configuration, tests, and security updates.
   `X25519MLKEM768` or a standalone X25519 share. Current Xray clients use the
   hybrid share; the standalone share remains a compatibility path.
 - The listener adapter validates Tunnel configuration and applies explicit
-  handshake/fallback deadlines.
+  handshake/fallback deadlines; the Phase 0 adapter disables TLS session tickets.
+- The REALITY handshake does not replay a target's NewSessionTicket length marker
+  as a one-byte handshake message, and missing optional fingerprint hints never
+  block an authenticated handshake.
 - No Xray binary or Xray-core module is linked into Tunnel.
 
 ## Update policy
