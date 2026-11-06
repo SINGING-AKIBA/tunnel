@@ -216,7 +216,6 @@ func TestXrayClientInterop(t *testing.T) {
 	}
 }
 
-
 func TestInvalidClientUsesFixedFallback(t *testing.T) {
 	fallbackRequests := make(chan string, 1)
 	fallbackTLS := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
