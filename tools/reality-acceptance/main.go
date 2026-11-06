@@ -372,7 +372,7 @@ func validHost(value string) bool {
 	if net.ParseIP(value) != nil {
 		return true
 	}
-	if strings.ContainsAny(value, "/?#@:\\ \\t\\r\\n") {
+	if strings.ContainsAny(value, "/?#@:\\ \t\r\n") {
 		return false
 	}
 	value = strings.TrimSuffix(value, ".")
