@@ -127,16 +127,16 @@ func run(listenAddr, publicHost, serverName, shortIDValue string, maxTimeDiff ti
 	defer fallbackTLS.Close()
 
 	config := reality.Config{
-		PrivateKey:       privateKey,
-		ServerNames:      map[string]struct{}{serverName: {}},
-		ShortIDs:         map[[8]byte]struct{}{shortID: {}},
-		MaxTimeDiff:      maxTimeDiff,
-		FallbackTarget:   fallbackTLS.Listener.Addr().String(),
-		HandshakeTimeout: 15 * time.Second,
-		FallbackTimeout:        30 * time.Second,
-		FallbackUploadLimit:    32 << 10,
-		FallbackDownloadLimit:  32 << 10,
-		Show:                   true,
+		PrivateKey:            privateKey,
+		ServerNames:           map[string]struct{}{serverName: {}},
+		ShortIDs:              map[[8]byte]struct{}{shortID: {}},
+		MaxTimeDiff:           maxTimeDiff,
+		FallbackTarget:        fallbackTLS.Listener.Addr().String(),
+		HandshakeTimeout:      15 * time.Second,
+		FallbackTimeout:       30 * time.Second,
+		FallbackUploadLimit:   32 << 10,
+		FallbackDownloadLimit: 32 << 10,
+		Show:                  true,
 	}
 	if err := config.Validate(); err != nil {
 		return fmt.Errorf("REALITY 测试配置无效：%w", err)
