@@ -24,7 +24,7 @@ type Config struct {
 	FallbackTimeout       time.Duration
 	FallbackUploadLimit   uint64
 	FallbackDownloadLimit uint64
-	Show                  bool
+	Show                  bool // Enables non-secret handshake diagnostics.
 }
 
 // AuthInfo 是通过 REALITY 认证后的客户端元数据。
