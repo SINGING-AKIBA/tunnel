@@ -219,8 +219,6 @@ func applyPostHandshakeHints(hs *serverHandshakeStateTLS13, config *Config, key,
 	}
 }
 
-// You MUST call `DetectPostHandshakeRecordsLens(config)` in advance manually
-// if you don't use REALITY's listener, e.g., Xray-core's RAW transport.
 func Server(ctx context.Context, conn net.Conn, config *Config) (*Conn, error) {
 	remoteAddr := conn.RemoteAddr().String()
 	if config.Show {
