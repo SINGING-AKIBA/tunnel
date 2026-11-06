@@ -179,8 +179,6 @@ func Value(vals ...byte) (value int) {
 	return
 }
 
-// You MUST call `DetectPostHandshakeRecordsLens(config)` in advance manually
-// if you don't use REALITY's listener, e.g., Xray-core's RAW transport.
 // applyPostHandshakeHints applies optional fingerprint data when it has already
 // been populated. The listener does not actively probe targets, so cache
 // absence must never delay an authenticated TLS handshake.
@@ -216,11 +214,13 @@ func applyPostHandshakeHints(hs *serverHandshakeStateTLS13, config *Config, key,
 			return
 		}
 		if config.Show {
-			fmt.Printf("REALITY remoteAddr: %v\\tlen(postHandshakeRecord): %v\\n", remoteAddr, len(postHandshakeRecord))
+			fmt.Printf("REALITY remoteAddr: %v post-handshake record length: %v\n", remoteAddr, len(postHandshakeRecord))
 		}
 	}
 }
 
+// You MUST call `DetectPostHandshakeRecordsLens(config)` in advance manually
+// if you don't use REALITY's listener, e.g., Xray-core's RAW transport.
 func Server(ctx context.Context, conn net.Conn, config *Config) (*Conn, error) {
 	remoteAddr := conn.RemoteAddr().String()
 	if config.Show {
