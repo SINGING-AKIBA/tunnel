@@ -291,7 +291,7 @@ func Server(ctx context.Context, conn net.Conn, config *Config) (*Conn, error) {
 				block, _ := aes.NewCipher(hs.c.AuthKey)
 				aead, _ := cipher.NewGCM(block)
 				if config.Show {
-					fmt.Printf("REALITY remoteAddr: %v\ths.c.AuthKey[:16]: %v\tAEAD: %T\n", remoteAddr, hs.c.AuthKey[:16], aead)
+					fmt.Printf("REALITY remoteAddr: %v AuthKey established; AEAD: %T\n", remoteAddr, aead)
 				}
 				ciphertext := make([]byte, 32)
 				plainText := make([]byte, 32)

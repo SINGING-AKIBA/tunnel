@@ -24,6 +24,7 @@ type Config struct {
 	FallbackTimeout       time.Duration
 	FallbackUploadLimit   uint64
 	FallbackDownloadLimit uint64
+	Show                   bool
 }
 
 // AuthInfo 是通过 REALITY 认证后的客户端元数据。
@@ -127,6 +128,7 @@ func Accept(ctx context.Context, conn net.Conn, config Config) (*realitytls.Conn
 	}
 
 	tlsConfig := &realitytls.Config{
+		Show:                   config.Show,
 		DialContext:      dialFallback,
 		Type:             "tcp",
 		Dest:             config.FallbackTarget,
