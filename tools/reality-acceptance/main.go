@@ -108,6 +108,8 @@ func run(listenAddr, publicHost, serverName, shortIDValue string, maxTimeDiff ti
 	echoServer := &http.Server{
 		Handler:           http.HandlerFunc(serveEchoHTTP),
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
 		IdleTimeout:       10 * time.Second,
 	}
 	defer echoServer.Close()
@@ -131,8 +133,10 @@ func run(listenAddr, publicHost, serverName, shortIDValue string, maxTimeDiff ti
 		MaxTimeDiff:      maxTimeDiff,
 		FallbackTarget:   fallbackTLS.Listener.Addr().String(),
 		HandshakeTimeout: 15 * time.Second,
-		FallbackTimeout:  30 * time.Second,
-		Show:             true,
+		FallbackTimeout:        30 * time.Second,
+		FallbackUploadLimit:    32 << 10,
+		FallbackDownloadLimit:  32 << 10,
+		Show:                   true,
 	}
 	if err := config.Validate(); err != nil {
 		return fmt.Errorf("REALITY 测试配置无效：%w", err)
