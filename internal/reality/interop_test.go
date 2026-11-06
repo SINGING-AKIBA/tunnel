@@ -79,7 +79,7 @@ func TestXrayClientInterop(t *testing.T) {
 		FallbackTarget:   fallbackTLS.Listener.Addr().String(),
 		HandshakeTimeout: 15 * time.Second,
 		FallbackTimeout:  30 * time.Second,
-		Show:              true,
+		Show:             true,
 	}
 
 	serverResult := make(chan error, 1)
