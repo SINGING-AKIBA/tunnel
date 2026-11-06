@@ -182,6 +182,46 @@ func Value(vals ...byte) (value int) {
 
 // You MUST call `DetectPostHandshakeRecordsLens(config)` in advance manually
 // if you don't use REALITY's listener, e.g., Xray-core's RAW transport.
+// applyPostHandshakeHints applies optional fingerprint data when it has already
+// been populated. The listener does not actively probe targets, so cache
+// absence must never delay an authenticated TLS handshake.
+func applyPostHandshakeHints(hs *serverHandshakeStateTLS13, config *Config, key, remoteAddr string) {
+	if maxUseless, ok := GlobalMaxCSSMsgCount.Load(key); ok {
+		if count, ok := maxUseless.(int); ok {
+			hs.c.MaxUselessRecords = count
+		}
+	}
+
+	val, ok := GlobalPostHandshakeRecordsLens.Load(key)
+	if !ok {
+		return
+	}
+	postHandshakeRecordsLens, ok := val.([]int)
+	if !ok {
+		return
+	}
+	for _, length := range postHandshakeRecordsLens {
+		if length < recordHeaderLen+17 || length > recordHeaderLen+maxCiphertextTLS13 {
+			continue
+		}
+		plainText := make([]byte, length-16)
+		plainText[0] = 23
+		plainText[1] = 3
+		plainText[2] = 3
+		plainText[3] = byte((length - recordHeaderLen) >> 8)
+		plainText[4] = byte(length - recordHeaderLen)
+		plainText[5] = 23
+		postHandshakeRecord := hs.c.out.cipher.(aead).Seal(plainText[:recordHeaderLen], hs.c.out.seq[:], plainText[recordHeaderLen:], plainText[:recordHeaderLen])
+		hs.c.out.incSeq()
+		if _, err := hs.c.write(postHandshakeRecord); err != nil {
+			return
+		}
+		if config.Show {
+			fmt.Printf("REALITY remoteAddr: %v\\tlen(postHandshakeRecord): %v\\n", remoteAddr, len(postHandshakeRecord))
+		}
+	}
+}
+
 func Server(ctx context.Context, conn net.Conn, config *Config) (*Conn, error) {
 	remoteAddr := conn.RemoteAddr().String()
 	if config.Show {
@@ -414,40 +454,15 @@ func Server(ctx context.Context, conn net.Conn, config *Config) (*Conn, error) {
 			if err != nil {
 				break
 			}
-			for {
-				key := config.Dest + " " + hs.clientHello.serverName
-				if len(hs.clientHello.alpnProtocols) == 0 {
-					key += " 0"
-				} else if hs.clientHello.alpnProtocols[0] == "h2" {
-					key += " 2"
-				} else {
-					key += " 1"
-				}
-				if val, ok := GlobalPostHandshakeRecordsLens.Load(key); ok {
-					if postHandshakeRecordsLens, ok := val.([]int); ok {
-						for _, length := range postHandshakeRecordsLens {
-							plainText := make([]byte, length-16)
-							plainText[0] = 23
-							plainText[1] = 3
-							plainText[2] = 3
-							plainText[3] = byte((length - 5) >> 8)
-							plainText[4] = byte((length - 5))
-							plainText[5] = 23
-							postHandshakeRecord := hs.c.out.cipher.(aead).Seal(plainText[:5], hs.c.out.seq[:], plainText[5:], plainText[:5])
-							hs.c.out.incSeq()
-							hs.c.write(postHandshakeRecord)
-							if config.Show {
-								fmt.Printf("REALITY remoteAddr: %v\tlen(postHandshakeRecord): %v\n", remoteAddr, len(postHandshakeRecord))
-							}
-						}
-						break
-					}
-				}
-				time.Sleep(5 * time.Second)
-				if maxUseless, ok := GlobalMaxCSSMsgCount.Load(key); ok {
-					hs.c.MaxUselessRecords = maxUseless.(int)
-				}
+			key := config.Dest + " " + hs.clientHello.serverName
+			if len(hs.clientHello.alpnProtocols) == 0 {
+				key += " 0"
+			} else if hs.clientHello.alpnProtocols[0] == "h2" {
+				key += " 2"
+			} else {
+				key += " 1"
 			}
+			applyPostHandshakeHints(&hs, config, key, remoteAddr)
 			hs.c.isHandshakeComplete.Store(true)
 			_ = conn.SetDeadline(time.Time{})
 			_ = target.SetDeadline(time.Time{})

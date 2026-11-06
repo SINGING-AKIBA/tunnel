@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/mlkem"
 	"testing"
+	"time"
 )
 
 func TestSelectRealityAuthKeyShare(t *testing.T) {
@@ -65,5 +66,23 @@ func TestSelectRealityAuthKeyShare(t *testing.T) {
 				t.Fatalf("hybrid X25519 share mismatch: got=%x want=%x", gotHybrid, test.wantHybrid)
 			}
 		})
+	}
+}
+
+func TestApplyPostHandshakeHintsReturnsWhenCacheMissing(t *testing.T) {
+	const key = "test:no-post-handshake-hints"
+	GlobalPostHandshakeRecordsLens.Delete(key)
+	GlobalMaxCSSMsgCount.Delete(key)
+
+	done := make(chan struct{})
+	go func() {
+		applyPostHandshakeHints(nil, nil, key, "")
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("missing fingerprint cache must not block the TLS handshake")
 	}
 }
