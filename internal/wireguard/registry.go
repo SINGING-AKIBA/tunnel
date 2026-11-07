@@ -175,6 +175,38 @@ func (r *Registry) SetEnabled(deviceID string, enabled bool) (Device, error) {
 	return cloneDevice(device), nil
 }
 
+func (r *Registry) RotateKey(deviceID, publicKey string) (Device, error) {
+	if err := validatePublicKey(publicKey); err != nil {
+		return Device{}, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	device, ok := r.state.Devices[deviceID]
+	if !ok {
+		return Device{}, ErrNotFound
+	}
+	if device.RevokedAt != nil {
+		return Device{}, ErrRevoked
+	}
+	for id, existing := range r.state.Devices {
+		if id != deviceID && existing.PublicKey == publicKey {
+			r.auditLocked("rotate-key", deviceID, device.UserID, false, "duplicate public key")
+			return Device{}, ErrDuplicate
+		}
+	}
+	previous := device.PublicKey
+	device.PublicKey = publicKey
+	device.UpdatedAt = time.Now().UTC()
+	r.state.Devices[deviceID] = device
+	r.auditLocked("rotate-key", deviceID, device.UserID, true, "")
+	if err := r.saveLocked(); err != nil {
+		device.PublicKey = previous
+		r.state.Devices[deviceID] = device
+		return Device{}, err
+	}
+	return cloneDevice(device), nil
+}
+
 func (r *Registry) Revoke(deviceID string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

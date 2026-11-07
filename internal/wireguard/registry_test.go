@@ -124,3 +124,26 @@ func TestRegistryRecordsPeerStatsByPublicKey(t *testing.T) {
 		t.Fatalf("unexpected stats: %+v", device)
 	}
 }
+
+func TestRegistryRotatesPublicKey(t *testing.T) {
+	registry, err := NewRegistry("", "10.245.0.0/29", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.CreateDevice("u", "a", testPublicKeyFor("a")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.CreateDevice("u", "b", testPublicKeyFor("b")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.RotateKey("a", testPublicKeyFor("b")); err != ErrDuplicate {
+		t.Fatalf("expected duplicate key error, got %v", err)
+	}
+	rotated, err := registry.RotateKey("a", testPublicKeyFor("c"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rotated.PublicKey != testPublicKeyFor("c") {
+		t.Fatalf("unexpected rotated key %q", rotated.PublicKey)
+	}
+}
