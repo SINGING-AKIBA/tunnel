@@ -22,7 +22,9 @@ func NewLinuxRouteBackend() *LinuxRouteBackend {
 	return &LinuxRouteBackend{}
 }
 
-func (b *LinuxRouteBackend) Apply(ctx context.Context, plan GlobalPlan) (NetworkSnapshot, error) {
+// ApplyRoutes changes only kernel routes. DNS and Kill Switch are intentionally
+// separate backends and must be composed before enabling global mode.
+func (b *LinuxRouteBackend) ApplyRoutes(ctx context.Context, plan GlobalPlan) (NetworkSnapshot, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if err := ctx.Err(); err != nil {
