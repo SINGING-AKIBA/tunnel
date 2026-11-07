@@ -16,6 +16,7 @@ import (
 	"tunnel/internal/config"
 	"tunnel/internal/log"
 	"tunnel/internal/util"
+	"tunnel/internal/wireguard"
 )
 
 //go:embed all:web
@@ -86,6 +87,13 @@ func (d *Dashboard) routes() {
 
 	d.mux.HandleFunc("/api/login", d.handleLogin)
 	d.mux.HandleFunc("/api/logout", d.handleLogout)
+
+	// WireGuard 设备管理 API 使用同一面板会话鉴权，不返回私钥。
+	if registry := d.server.WireGuardRegistry(); registry != nil {
+		api := wireguard.NewAPI(registry, d.authorized)
+		d.mux.Handle("/api/wireguard/devices", api)
+		d.mux.Handle("/api/wireguard/devices/", api)
+	}
 
 	// 以下均需鉴权
 	d.mux.HandleFunc("/api/stats", d.auth(d.handleStats))
