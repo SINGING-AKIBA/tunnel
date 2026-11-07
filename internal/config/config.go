@@ -45,6 +45,11 @@ type ServerConfig struct {
 	// 按 TLS ClientHello 的 SNI 路由，密文原样透传给内网服务（服务端不终止 TLS）。
 	VhostHTTPSPort int `json:"vhostHttpsPort"`
 
+	// WireGuard 控制面状态与地址池。空地址池表示不启用对应地址族。
+	WireGuardStatePath string `json:"wireguardStatePath,omitempty"`
+	WireGuardIPv4Pool  string `json:"wireguardIPv4Pool,omitempty"`
+	WireGuardIPv6Pool  string `json:"wireguardIPv6Pool,omitempty"`
+
 	// VLESSNodes 保存由服务端管理的 VLESS + REALITY 订阅节点。
 	// UUID 等订阅凭据只保存在服务端配置文件，不通过客户端控制连接传输。
 	VLESSNodes []VLESSNode `json:"vlessNodes,omitempty"`
@@ -73,20 +78,23 @@ type VLESSNode struct {
 // 写死 admin/admin 会让公网部署开箱即被接管。
 func DefaultServerConfig() ServerConfig {
 	return ServerConfig{
-		BindAddr:          "0.0.0.0",
-		BindPort:          7000,
-		DashboardAddr:     "127.0.0.1",
-		VhostBindAddr:     "127.0.0.1",
-		DashboardPort:     7500,
-		DashboardUser:     "admin",
-		DashboardPwd:      "",
-		Token:             "",
-		SubDomainHost:     "",
-		AllowPorts:        "10000-60000",
-		MaxPortsPerClient: 0,
-		LogLevel:          "info",
-		VhostHTTPPort:     0,
-		VhostHTTPSPort:    0,
+		BindAddr:           "0.0.0.0",
+		BindPort:           7000,
+		DashboardAddr:      "127.0.0.1",
+		VhostBindAddr:      "127.0.0.1",
+		DashboardPort:      7500,
+		DashboardUser:      "admin",
+		DashboardPwd:       "",
+		Token:              "",
+		SubDomainHost:      "",
+		AllowPorts:         "10000-60000",
+		MaxPortsPerClient:  0,
+		LogLevel:           "info",
+		VhostHTTPPort:      0,
+		VhostHTTPSPort:     0,
+		WireGuardStatePath: "wireguard-state.json",
+		WireGuardIPv4Pool:  "10.240.0.0/16",
+		WireGuardIPv6Pool:  "fd00:240::/48",
 	}
 }
 
