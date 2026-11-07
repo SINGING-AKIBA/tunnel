@@ -60,6 +60,18 @@ func NewBackend(cfg BackendConfig) (Backend, error) {
 		_ = client.Close()
 		return nil, fmt.Errorf("bring wireguard interface %q up: %w", name, err)
 	}
+	for _, value := range cfg.Addresses {
+		ip, network, err := net.ParseCIDR(strings.TrimSpace(value))
+		if err != nil {
+			_ = client.Close()
+			return nil, fmt.Errorf("parse wireguard interface address %q: %w", value, err)
+		}
+		address := &netlink.Addr{IPNet: &net.IPNet{IP: ip, Mask: network.Mask}}
+		if err := netlink.AddrAdd(link, address); err != nil && !errors.Is(err, syscall.EEXIST) {
+			_ = client.Close()
+			return nil, fmt.Errorf("add wireguard interface address %q: %w", value, err)
+		}
+	}
 	if cfg.PrivateKeyPath != "" {
 		data, err := os.ReadFile(cfg.PrivateKeyPath)
 		if err != nil {

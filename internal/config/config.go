@@ -52,6 +52,8 @@ type ServerConfig struct {
 	WireGuardInterface      string `json:"wireguardInterface,omitempty"`
 	WireGuardPrivateKeyPath string `json:"wireguardPrivateKeyPath,omitempty"`
 	WireGuardListenPort     int    `json:"wireguardListenPort,omitempty"`
+	WireGuardIPv4Address    string `json:"wireguardIPv4Address,omitempty"`
+	WireGuardIPv6Address    string `json:"wireguardIPv6Address,omitempty"`
 
 	// VLESSNodes 保存由服务端管理的 VLESS + REALITY 订阅节点。
 	// UUID 等订阅凭据只保存在服务端配置文件，不通过客户端控制连接传输。
@@ -101,6 +103,8 @@ func DefaultServerConfig() ServerConfig {
 		WireGuardInterface:      "",
 		WireGuardPrivateKeyPath: "",
 		WireGuardListenPort:     51820,
+		WireGuardIPv4Address:    "10.240.0.1/16",
+		WireGuardIPv6Address:    "fd00:240::1/48",
 	}
 }
 

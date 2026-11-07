@@ -91,10 +91,18 @@ func New(store *config.Store[config.ServerConfig]) *Server {
 	var backend wireguard.Backend
 	var backendErr error
 	if strings.TrimSpace(cfg.WireGuardInterface) != "" {
+		addresses := make([]string, 0, 2)
+		if strings.TrimSpace(cfg.WireGuardIPv4Address) != "" {
+			addresses = append(addresses, cfg.WireGuardIPv4Address)
+		}
+		if strings.TrimSpace(cfg.WireGuardIPv6Address) != "" {
+			addresses = append(addresses, cfg.WireGuardIPv6Address)
+		}
 		backend, backendErr = wireguard.NewBackend(wireguard.BackendConfig{
 			InterfaceName:  cfg.WireGuardInterface,
 			PrivateKeyPath: cfg.WireGuardPrivateKeyPath,
 			ListenPort:     cfg.WireGuardListenPort,
+			Addresses:      addresses,
 		})
 		if backendErr != nil {
 			log.Errorf("初始化 WireGuard 数据面失败: %v", backendErr)
