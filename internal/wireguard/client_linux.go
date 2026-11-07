@@ -106,9 +106,9 @@ func (b *LinuxClientBackend) Connect(ctx context.Context, cfg ClientConfig) erro
 		PrivateKey: &privateKey,
 		Peers: []wgtypes.PeerConfig{{
 			PublicKey:         serverKey,
-			Endpoint:           endpoint,
-			AllowedIPs:         allowed,
-			ReplaceAllowedIPs:  true,
+			Endpoint:          endpoint,
+			AllowedIPs:        allowed,
+			ReplaceAllowedIPs: true,
 		}},
 		ReplacePeers: true,
 	}
