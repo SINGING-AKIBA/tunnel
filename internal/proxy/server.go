@@ -222,7 +222,7 @@ func (s *Server) handleHTTP(conn net.Conn, br *bufio.Reader) {
 		return
 	}
 	if !s.authenticated(req.Header.Get("Proxy-Authorization")) {
-		_, _ = io.WriteString(conn, "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\\"tunnel\\"\r\nContent-Length: 0\r\n\r\n")
+		_, _ = io.WriteString(conn, "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"tunnel\"\r\nContent-Length: 0\r\n\r\n")
 		return
 	}
 	upstream, err := s.dial(req.Host)
