@@ -125,7 +125,6 @@ func TestRegistryRecordsPeerStatsByPublicKey(t *testing.T) {
 	}
 }
 
-
 func TestRegistryRotatesPublicKey(t *testing.T) {
 	registry, err := NewRegistry("", "10.245.0.0/29", "")
 	if err != nil {
