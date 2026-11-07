@@ -27,6 +27,8 @@ type ClientConfig struct {
 	ServerKey     string
 	Endpoint      string
 	AllowedIPs    []string
+	Address4      string
+	Address6      string
 	Keepalive     time.Duration
 }
 
