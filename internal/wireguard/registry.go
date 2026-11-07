@@ -259,6 +259,21 @@ func (r *Registry) List() []Device {
 func (r *Registry) RecordHandshake(deviceID string, at time.Time, rx, tx uint64) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.recordHandshakeLocked(deviceID, at, rx, tx)
+}
+
+func (r *Registry) RecordPeerStats(publicKey string, at time.Time, rx, tx uint64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for deviceID, device := range r.state.Devices {
+		if device.PublicKey == publicKey {
+			return r.recordHandshakeLocked(deviceID, at, rx, tx)
+		}
+	}
+	return ErrNotFound
+}
+
+func (r *Registry) recordHandshakeLocked(deviceID string, at time.Time, rx, tx uint64) error {
 	device, ok := r.state.Devices[deviceID]
 	if !ok {
 		return ErrNotFound

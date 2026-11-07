@@ -188,9 +188,41 @@ func (s *Server) Run() error {
 	}
 
 	go s.acceptLoop(ln)
+	s.startWireGuardStatsPoll()
 
 	<-s.closeCh
 	return nil
+}
+
+func (s *Server) startWireGuardStatsPoll() {
+	backend, ok := s.wireguardBackend.(wireguard.StatsBackend)
+	if !ok {
+		return
+	}
+	go func() {
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-s.closeCh:
+				return
+			case <-ticker.C:
+				stats, err := backend.PeerStats()
+				if err != nil {
+					log.Debugf("读取 WireGuard peer 统计失败: %v", err)
+					continue
+				}
+				for _, peer := range stats {
+					if peer.LastHandshake.IsZero() {
+						continue
+					}
+					if err := s.wireguardRegistry.RecordPeerStats(peer.PublicKey, peer.LastHandshake, peer.ReceiveBytes, peer.TransmitBytes); err != nil && !errors.Is(err, wireguard.ErrQuotaExceeded) {
+						log.Debugf("保存 WireGuard peer 统计失败: %v", err)
+					}
+				}
+			}
+		}
+	}()
 }
 
 // acceptLoop 接受客户端连接，读取首包类型后分发。

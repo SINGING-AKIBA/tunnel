@@ -1,6 +1,9 @@
 package wireguard
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
 
 var ErrBackendUnavailable = errors.New("wireguard backend unavailable")
 
@@ -19,4 +22,15 @@ type BackendConfig struct {
 	PrivateKeyPath string
 	ListenPort     int
 	Addresses      []string
+}
+
+type PeerStats struct {
+	PublicKey     string
+	LastHandshake time.Time
+	ReceiveBytes  uint64
+	TransmitBytes uint64
+}
+
+type StatsBackend interface {
+	PeerStats() ([]PeerStats, error)
 }

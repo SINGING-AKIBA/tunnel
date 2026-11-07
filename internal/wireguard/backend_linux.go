@@ -143,6 +143,35 @@ func (b *LinuxBackend) Sync(state State) error {
 	return nil
 }
 
+func (b *LinuxBackend) PeerStats() ([]PeerStats, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return nil, errors.New("wireguard backend is closed")
+	}
+	device, err := b.client.Device(b.name)
+	if err != nil {
+		return nil, fmt.Errorf("read wireguard device %q: %w", b.name, err)
+	}
+	stats := make([]PeerStats, 0, len(device.Peers))
+	for _, peer := range device.Peers {
+		stats = append(stats, PeerStats{
+			PublicKey:     peer.PublicKey.String(),
+			LastHandshake: peer.LastHandshakeTime,
+			ReceiveBytes:  uint64(maxInt64(peer.ReceiveBytes)),
+			TransmitBytes: uint64(maxInt64(peer.TransmitBytes)),
+		})
+	}
+	return stats, nil
+}
+
+func maxInt64(value int64) int64 {
+	if value < 0 {
+		return 0
+	}
+	return value
+}
+
 func (b *LinuxBackend) Close() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -160,3 +189,4 @@ func (b *LinuxBackend) Close() error {
 }
 
 var _ Backend = (*LinuxBackend)(nil)
+var _ StatsBackend = (*LinuxBackend)(nil)
