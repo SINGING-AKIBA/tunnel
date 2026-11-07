@@ -2,7 +2,6 @@ package wireguard
 
 import (
 	"context"
-	"errors"
 	"testing"
 )
 
@@ -28,7 +27,7 @@ func TestBuildGlobalPlanDefaultsToBlockedIPv6(t *testing.T) {
 func TestBuildGlobalPlanRejectsUnsafeSettings(t *testing.T) {
 	base := GlobalPolicy{
 		InterfaceName: "tun0",
-		Endpoint:      "vpn.example.com:51820",
+		Endpoint:      "198.51.100.10:51820",
 		IPv4Tunnel:    true,
 		DNSServers:    []string{"1.1.1.1"},
 		KillSwitch:    true,
@@ -96,4 +95,3 @@ func TestGlobalManagerAppliesOnceAndRestores(t *testing.T) {
 	}
 }
 
-var _ = errors.New
