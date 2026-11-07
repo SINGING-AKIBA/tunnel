@@ -18,4 +18,5 @@ type BackendConfig struct {
 	InterfaceName  string
 	PrivateKeyPath string
 	ListenPort     int
+	Addresses      []string
 }
