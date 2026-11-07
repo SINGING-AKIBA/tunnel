@@ -24,7 +24,6 @@ type BackendConfig struct {
 	Addresses      []string
 }
 
-
 type PeerStats struct {
 	PublicKey     string
 	LastHandshake time.Time
