@@ -129,11 +129,25 @@ func (a *API) device(w http.ResponseWriter, r *http.Request, deviceID string) {
 		}
 		writeJSON(w, http.StatusOK, device)
 	case http.MethodPatch:
-		var request struct{ Enabled bool }
+		var request struct {
+			Enabled   *bool  `json:"enabled"`
+			PublicKey string `json:"publicKey"`
+		}
 		if !decodeJSON(w, r, &request) {
 			return
 		}
-		device, err := a.registry.SetEnabled(deviceID, request.Enabled)
+		var (
+			device Device
+			err    error
+		)
+		if request.PublicKey != "" {
+			device, err = a.registry.RotateKey(deviceID, request.PublicKey)
+		} else if request.Enabled != nil {
+			device, err = a.registry.SetEnabled(deviceID, *request.Enabled)
+		} else {
+			http.Error(w, "enabled or publicKey is required", http.StatusBadRequest)
+			return
+		}
 		if err != nil {
 			writeRegistryError(w, err)
 			return
