@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func testPublicKey() string {
@@ -75,4 +76,29 @@ func testPublicKeyFor(value string) string {
 	raw := make([]byte, 32)
 	copy(raw, value)
 	return base64.StdEncoding.EncodeToString(raw)
+}
+
+func TestRegistryEnforcesUserQuota(t *testing.T) {
+	registry, err := NewRegistry("", "10.243.0.0/29", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.SetQuota("u", UserQuota{MaxDevices: 1, MaxReceiveBytes: 100, MaxTransmitBytes: 200}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.CreateDevice("u", "a", testPublicKeyFor("a")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.CreateDevice("u", "b", testPublicKeyFor("b")); err != ErrQuotaExceeded {
+		t.Fatalf("expected device quota error, got %v", err)
+	}
+	if err := registry.RecordHandshake("a", time.Now(), 101, 1); err != ErrQuotaExceeded {
+		t.Fatalf("expected receive quota error, got %v", err)
+	}
+	if err := registry.RecordHandshake("a", time.Now(), 100, 201); err != ErrQuotaExceeded {
+		t.Fatalf("expected transmit quota error, got %v", err)
+	}
+	if err := registry.RecordHandshake("a", time.Now(), 100, 200); err != nil {
+		t.Fatal(err)
+	}
 }
