@@ -242,8 +242,8 @@ func (s *Server) dial(address string) (net.Conn, error) {
 }
 
 type socksTarget struct {
-	Command  byte
-	Address  string
+	Command byte
+	Address string
 }
 
 func readSOCKS5Target(br *bufio.Reader) (socksTarget, error) {
