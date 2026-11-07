@@ -94,7 +94,7 @@ func DefaultServerConfig() ServerConfig {
 		MaxPortsPerClient:       0,
 		LogLevel:                "info",
 		VhostHTTPPort:           0,
-		VhostHTTPSPort:           0,
+		VhostHTTPSPort:          0,
 		WireGuardStatePath:      "wireguard-state.json",
 		WireGuardIPv4Pool:       "10.240.0.0/16",
 		WireGuardIPv6Pool:       "fd00:240::/48",
