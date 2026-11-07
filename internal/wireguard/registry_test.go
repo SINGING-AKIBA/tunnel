@@ -102,3 +102,26 @@ func TestRegistryEnforcesUserQuota(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+
+func TestRegistryRecordsPeerStatsByPublicKey(t *testing.T) {
+	registry, err := NewRegistry("", "10.244.0.0/29", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := testPublicKeyFor("peer")
+	if _, err := registry.CreateDevice("u", "device", key); err != nil {
+		t.Fatal(err)
+	}
+	when := time.Now().UTC()
+	if err := registry.RecordPeerStats(key, when, 42, 24); err != nil {
+		t.Fatal(err)
+	}
+	device, err := registry.Get("device")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if device.ReceiveBytes != 42 || device.TransmitBytes != 24 || !device.LastHandshake.Equal(when) {
+		t.Fatalf("unexpected stats: %+v", device)
+	}
+}
