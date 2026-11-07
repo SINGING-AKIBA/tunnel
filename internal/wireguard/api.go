@@ -10,13 +10,31 @@ import (
 type API struct {
 	registry  *Registry
 	authorize func(*http.Request) bool
+	sync       func(State) error
 }
 
 func NewAPI(registry *Registry, authorize func(*http.Request) bool) http.Handler {
+	return NewAPIWithSync(registry, authorize, nil)
+}
+
+// NewAPIWithSync creates the management API and synchronizes successful mutations
+// with the configured WireGuard data plane.
+func NewAPIWithSync(registry *Registry, authorize func(*http.Request) bool, syncFn func(State) error) http.Handler {
 	if authorize == nil {
 		authorize = func(*http.Request) bool { return false }
 	}
-	return &API{registry: registry, authorize: authorize}
+	return &API{registry: registry, authorize: authorize, sync: syncFn}
+}
+
+func (a *API) syncState(w http.ResponseWriter) bool {
+	if a.sync == nil {
+		return true
+	}
+	if err := a.sync(a.registry.Snapshot()); err != nil {
+		http.Error(w, "wireguard data plane sync failed", http.StatusServiceUnavailable)
+		return false
+	}
+	return true
 }
 
 func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -54,6 +72,9 @@ func (a *API) collection(w http.ResponseWriter, r *http.Request) {
 			writeRegistryError(w, err)
 			return
 		}
+		if !a.syncState(w) {
+			return
+		}
 		writeJSON(w, http.StatusCreated, device)
 	default:
 		w.Header().Set("Allow", "GET, POST")
@@ -84,10 +105,16 @@ func (a *API) device(w http.ResponseWriter, r *http.Request, deviceID string) {
 			writeRegistryError(w, err)
 			return
 		}
+		if !a.syncState(w) {
+			return
+		}
 		writeJSON(w, http.StatusOK, device)
 	case http.MethodDelete:
 		if err := a.registry.Revoke(deviceID); err != nil {
 			writeRegistryError(w, err)
+			return
+		}
+		if !a.syncState(w) {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
