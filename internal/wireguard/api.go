@@ -10,7 +10,7 @@ import (
 type API struct {
 	registry  *Registry
 	authorize func(*http.Request) bool
-	sync       func(State) error
+	sync      func(State) error
 }
 
 func NewAPI(registry *Registry, authorize func(*http.Request) bool) http.Handler {
