@@ -9,19 +9,22 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 
+	"github.com/vishvananda/netlink"
 	"golang.zx2c4.com/wireguard/wgctrl"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
 // LinuxBackend 使用 WireGuard 官方 wgctrl 库通过 netlink 配置 Linux 内核接口。
-// 接口的创建、地址和路由由部署层负责；此组件只管理私钥、监听端口和 peer。
+// 接口由 Tunnel 创建并负责生命周期；地址、默认路由和防火墙规则由后续网络策略层管理。
 type LinuxBackend struct {
-	mu     sync.Mutex
-	client *wgctrl.Client
-	name   string
-	closed bool
-	base   wgtypes.Config
+	mu      sync.Mutex
+	client  *wgctrl.Client
+	name    string
+	closed  bool
+	created bool
+	base    wgtypes.Config
 }
 
 func NewBackend(cfg BackendConfig) (Backend, error) {
@@ -37,6 +40,26 @@ func NewBackend(cfg BackendConfig) (Backend, error) {
 		return nil, fmt.Errorf("open wireguard control client: %w", err)
 	}
 	backend := &LinuxBackend{client: client, name: name}
+	link, err := netlink.LinkByName(name)
+	if err != nil {
+		if !os.IsNotExist(err) && !errors.Is(err, syscall.ENODEV) && !errors.Is(err, syscall.ENOENT) {
+			_ = client.Close()
+			return nil, fmt.Errorf("inspect wireguard interface %q: %w", name, err)
+		}
+		link = &netlink.Wireguard{LinkAttrs: netlink.LinkAttrs{Name: name}}
+		if err := netlink.LinkAdd(link); err != nil {
+			_ = client.Close()
+			return nil, fmt.Errorf("create wireguard interface %q: %w", name, err)
+		}
+		backend.created = true
+	}
+	if err := netlink.LinkSetUp(link); err != nil {
+		if backend.created {
+			_ = netlink.LinkDel(link)
+		}
+		_ = client.Close()
+		return nil, fmt.Errorf("bring wireguard interface %q up: %w", name, err)
+	}
 	if cfg.PrivateKeyPath != "" {
 		data, err := os.ReadFile(cfg.PrivateKeyPath)
 		if err != nil {
@@ -115,7 +138,13 @@ func (b *LinuxBackend) Close() error {
 		return nil
 	}
 	b.closed = true
-	return b.client.Close()
+	clientErr := b.client.Close()
+	if b.created {
+		if err := netlink.LinkDel(&netlink.GenericLink{LinkAttrs: netlink.LinkAttrs{Name: b.name}}); err != nil && clientErr == nil {
+			clientErr = err
+		}
+	}
+	return clientErr
 }
 
 var _ Backend = (*LinuxBackend)(nil)
