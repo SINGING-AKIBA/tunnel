@@ -5,6 +5,7 @@ import "errors"
 var ErrBackendUnavailable = errors.New("wireguard backend unavailable")
 
 // Backend 将控制面设备状态同步到真实 WireGuard 接口。
+// 同步操作按完整快照替换活跃 peer，避免撤销设备残留。
 // 实现必须保证禁用或撤销的设备不会继续保留为活跃 peer。
 type Backend interface {
 	Sync(State) error
