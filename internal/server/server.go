@@ -51,7 +51,7 @@ type pendingWork struct {
 type Server struct {
 	store             *config.Store[config.ServerConfig]
 	wireguardRegistry *wireguard.Registry
-	wireguardBackend  wireguard.Backend
+	wireguardBackend    wireguard.Backend
 	wireguardBackendErr error
 
 	bindListener net.Listener
@@ -103,7 +103,7 @@ func New(store *config.Store[config.ServerConfig]) *Server {
 	return &Server{
 		store:             store,
 		wireguardRegistry: registry,
-		wireguardBackend:  backend,
+		wireguardBackend:    backend,
 		wireguardBackendErr: backendErr,
 		ctlHub:            newControlHub(),
 		pendingWork:       make(map[string]*pendingWork),
