@@ -103,7 +103,6 @@ func TestRegistryEnforcesUserQuota(t *testing.T) {
 	}
 }
 
-
 func TestRegistryRecordsPeerStatsByPublicKey(t *testing.T) {
 	registry, err := NewRegistry("", "10.244.0.0/29", "")
 	if err != nil {
