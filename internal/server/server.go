@@ -49,7 +49,7 @@ type pendingWork struct {
 
 // Server 服务端实例。
 type Server struct {
-	store *config.Store[config.ServerConfig]
+	store             *config.Store[config.ServerConfig]
 	wireguardRegistry *wireguard.Registry
 
 	bindListener net.Listener
@@ -87,14 +87,14 @@ func New(store *config.Store[config.ServerConfig]) *Server {
 		log.Errorf("初始化 WireGuard 控制面失败: %v", err)
 	}
 	return &Server{
-		store:         store,
+		store:             store,
 		wireguardRegistry: registry,
-		ctlHub:        newControlHub(),
-		pendingWork:   make(map[string]*pendingWork),
-		portUsed:      make(map[portKey]string),
-		vhostHTTPmap:  make(map[string]*Proxy),
-		vhostHTTPSmap: make(map[string]*Proxy),
-		closeCh:       make(chan struct{}),
+		ctlHub:            newControlHub(),
+		pendingWork:       make(map[string]*pendingWork),
+		portUsed:          make(map[portKey]string),
+		vhostHTTPmap:      make(map[string]*Proxy),
+		vhostHTTPSmap:     make(map[string]*Proxy),
+		closeCh:           make(chan struct{}),
 	}
 }
 
