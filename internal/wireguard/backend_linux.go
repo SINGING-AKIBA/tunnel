@@ -17,11 +17,11 @@ import (
 // LinuxBackend 使用 WireGuard 官方 wgctrl 库通过 netlink 配置 Linux 内核接口。
 // 接口的创建、地址和路由由部署层负责；此组件只管理私钥、监听端口和 peer。
 type LinuxBackend struct {
-	mu       sync.Mutex
-	client   *wgctrl.Client
-	name     string
-	closed   bool
-	base     wgtypes.Config
+	mu     sync.Mutex
+	client *wgctrl.Client
+	name   string
+	closed bool
+	base   wgtypes.Config
 }
 
 func NewBackend(cfg BackendConfig) (Backend, error) {
@@ -100,7 +100,7 @@ func (b *LinuxBackend) Sync(state State) error {
 		})
 	}
 	if err := b.client.ConfigureDevice(b.name, wgtypes.Config{
-		Peers:       peers,
+		Peers:        peers,
 		ReplacePeers: true,
 	}); err != nil {
 		return fmt.Errorf("sync wireguard peers on %q: %w", b.name, err)
