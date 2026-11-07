@@ -27,8 +27,8 @@ type GlobalPolicy struct {
 }
 
 type RouteSpec struct {
-	Prefix          netip.Prefix
-	EndpointBypass  bool
+	Prefix         netip.Prefix
+	EndpointBypass bool
 	Block          bool
 }
 
@@ -98,7 +98,7 @@ func BuildGlobalPlan(policy GlobalPolicy) (GlobalPlan, error) {
 		InterfaceName: name,
 		Endpoint:      endpoint,
 		Routes:        routes,
-		DNSServers:     dns,
+		DNSServers:    dns,
 		KillSwitch:    true,
 		MTU:           mtu,
 	}, nil
