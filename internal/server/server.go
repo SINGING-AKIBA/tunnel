@@ -51,6 +51,8 @@ type pendingWork struct {
 type Server struct {
 	store             *config.Store[config.ServerConfig]
 	wireguardRegistry *wireguard.Registry
+	wireguardBackend  wireguard.Backend
+	wireguardBackendErr error
 
 	bindListener net.Listener
 	vhostHTTP    net.Listener // HTTP 域名路由监听
@@ -86,9 +88,23 @@ func New(store *config.Store[config.ServerConfig]) *Server {
 	if err != nil {
 		log.Errorf("初始化 WireGuard 控制面失败: %v", err)
 	}
+	var backend wireguard.Backend
+	var backendErr error
+	if strings.TrimSpace(cfg.WireGuardInterface) != "" {
+		backend, backendErr = wireguard.NewBackend(wireguard.BackendConfig{
+			InterfaceName:  cfg.WireGuardInterface,
+			PrivateKeyPath: cfg.WireGuardPrivateKeyPath,
+			ListenPort:     cfg.WireGuardListenPort,
+		})
+		if backendErr != nil {
+			log.Errorf("初始化 WireGuard 数据面失败: %v", backendErr)
+		}
+	}
 	return &Server{
 		store:             store,
 		wireguardRegistry: registry,
+		wireguardBackend:  backend,
+		wireguardBackendErr: backendErr,
 		ctlHub:            newControlHub(),
 		pendingWork:       make(map[string]*pendingWork),
 		portUsed:          make(map[portKey]string),
@@ -107,9 +123,27 @@ func (s *Server) Hub() *ControlHub { return s.ctlHub }
 // WireGuardRegistry 返回服务端 WireGuard 控制面状态。
 func (s *Server) WireGuardRegistry() *wireguard.Registry { return s.wireguardRegistry }
 
+func (s *Server) syncWireGuard(state wireguard.State) error {
+	if s.wireguardBackend == nil {
+		return nil
+	}
+	return s.wireguardBackend.Sync(state)
+}
+
 // Run 启动所有监听并阻塞运行，直到出错或被 Close。
 func (s *Server) Run() error {
 	cfg := s.store.Get()
+	if strings.TrimSpace(cfg.WireGuardInterface) != "" {
+		if s.wireguardBackendErr != nil {
+			return fmt.Errorf("WireGuard 数据面不可用: %w", s.wireguardBackendErr)
+		}
+		if s.wireguardBackend == nil {
+			return errors.New("WireGuard 数据面未初始化")
+		}
+		if err := s.wireguardBackend.Sync(s.wireguardRegistry.Snapshot()); err != nil {
+			return fmt.Errorf("同步 WireGuard peer 失败: %w", err)
+		}
+	}
 	vhostBindAddr := strings.TrimSpace(cfg.VhostBindAddr)
 	if vhostBindAddr == "" {
 		vhostBindAddr = "127.0.0.1"
@@ -587,5 +621,10 @@ func (s *Server) Close() {
 		_ = s.vhostHTTPS.Close()
 	}
 	s.ctlHub.CloseAll()
+	if s.wireguardBackend != nil {
+		if err := s.wireguardBackend.Close(); err != nil {
+			log.Warnf("关闭 WireGuard 数据面失败: %v", err)
+		}
+	}
 	log.Infof("服务端已关闭")
 }
