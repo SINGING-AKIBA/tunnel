@@ -90,11 +90,18 @@ func endpointBypassRoute(endpoint netip.AddrPort) (netlink.Route, error) {
 	if !ip.IsValid() {
 		return netlink.Route{}, errors.New("invalid endpoint address")
 	}
+	routes, err := netlink.RouteGet(net.IP(ip.AsSlice()))
+	if err != nil {
+		return netlink.Route{}, fmt.Errorf("find endpoint route for %s: %w", endpoint, err)
+	}
+	if len(routes) == 0 {
+		return netlink.Route{}, fmt.Errorf("no route to WireGuard endpoint %s", endpoint)
+	}
+	route := routes[0]
 	prefix := netip.PrefixFrom(ip, ip.BitLen())
-	return netlink.Route{
-		Dst:      prefixIPNet(prefix),
-		Priority: 10,
-	}, nil
+	route.Dst = prefixIPNet(prefix)
+	route.Priority = 10
+	return route, nil
 }
 
 func prefixIPNet(prefix netip.Prefix) *net.IPNet {
