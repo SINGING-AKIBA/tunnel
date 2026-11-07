@@ -1,0 +1,130 @@
+package wireguard
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+)
+
+type API struct {
+	registry  *Registry
+	authorize func(*http.Request) bool
+}
+
+func NewAPI(registry *Registry, authorize func(*http.Request) bool) http.Handler {
+	if authorize == nil {
+		authorize = func(*http.Request) bool { return false }
+	}
+	return &API{registry: registry, authorize: authorize}
+}
+
+func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !a.authorize(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	const prefix = "/api/wireguard/devices"
+	if r.URL.Path == prefix || r.URL.Path == prefix+"/" {
+		a.collection(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, prefix+"/") {
+		a.device(w, r, strings.TrimPrefix(r.URL.Path, prefix+"/"))
+		return
+	}
+	http.NotFound(w, r)
+}
+
+func (a *API) collection(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, a.registry.List())
+	case http.MethodPost:
+		var request struct {
+			UserID    string
+			DeviceID  string
+			PublicKey string
+		}
+		if !decodeJSON(w, r, &request) {
+			return
+		}
+		device, err := a.registry.CreateDevice(request.UserID, request.DeviceID, request.PublicKey)
+		if err != nil {
+			writeRegistryError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, device)
+	default:
+		w.Header().Set("Allow", "GET, POST")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (a *API) device(w http.ResponseWriter, r *http.Request, deviceID string) {
+	if deviceID == "" || strings.Contains(deviceID, "/") {
+		http.NotFound(w, r)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		device, err := a.registry.Get(deviceID)
+		if err != nil {
+			writeRegistryError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, device)
+	case http.MethodPatch:
+		var request struct{ Enabled bool }
+		if !decodeJSON(w, r, &request) {
+			return
+		}
+		device, err := a.registry.SetEnabled(deviceID, request.Enabled)
+		if err != nil {
+			writeRegistryError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, device)
+	case http.MethodDelete:
+		if err := a.registry.Revoke(deviceID); err != nil {
+			writeRegistryError(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		w.Header().Set("Allow", "GET, PATCH, DELETE")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, target any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	defer r.Body.Close()
+	decoder := json.NewDecoder(r.Body)
+	if err := decoder.Decode(target); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func writeRegistryError(w http.ResponseWriter, err error) {
+	status := http.StatusInternalServerError
+	switch {
+	case errors.Is(err, ErrNotFound):
+		status = http.StatusNotFound
+	case errors.Is(err, ErrDuplicate), errors.Is(err, ErrAddressExhaust):
+		status = http.StatusConflict
+	case errors.Is(err, ErrInvalidKey), errors.Is(err, ErrInvalidAllowed):
+		status = http.StatusBadRequest
+	case errors.Is(err, ErrRevoked):
+		status = http.StatusGone
+	}
+	http.Error(w, err.Error(), status)
+}
