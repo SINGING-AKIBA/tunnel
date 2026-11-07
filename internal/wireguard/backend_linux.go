@@ -19,9 +19,9 @@ import (
 // LinuxBackend 使用 WireGuard 官方 wgctrl 库通过 netlink 配置 Linux 内核接口。
 // 接口由 Tunnel 创建并负责生命周期；地址、默认路由和防火墙规则由后续网络策略层管理。
 type LinuxBackend struct {
-	mu     sync.Mutex
-	client *wgctrl.Client
-	name   string
+	mu      sync.Mutex
+	client  *wgctrl.Client
+	name    string
 	closed  bool
 	created bool
 	base    wgtypes.Config
