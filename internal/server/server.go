@@ -17,6 +17,7 @@ import (
 	"tunnel/internal/log"
 	"tunnel/internal/msg"
 	"tunnel/internal/util"
+	"tunnel/internal/wireguard"
 )
 
 // Version 程序版本号。
@@ -49,6 +50,7 @@ type pendingWork struct {
 // Server 服务端实例。
 type Server struct {
 	store *config.Store[config.ServerConfig]
+	wireguardRegistry *wireguard.Registry
 
 	bindListener net.Listener
 	vhostHTTP    net.Listener // HTTP 域名路由监听
@@ -80,8 +82,13 @@ type Server struct {
 func New(store *config.Store[config.ServerConfig]) *Server {
 	cfg := store.Get()
 	log.SetLevel(log.ParseLevel(cfg.LogLevel))
+	registry, err := wireguard.NewRegistry(cfg.WireGuardStatePath, cfg.WireGuardIPv4Pool, cfg.WireGuardIPv6Pool)
+	if err != nil {
+		log.Errorf("初始化 WireGuard 控制面失败: %v", err)
+	}
 	return &Server{
 		store:         store,
+		wireguardRegistry: registry,
 		ctlHub:        newControlHub(),
 		pendingWork:   make(map[string]*pendingWork),
 		portUsed:      make(map[portKey]string),
@@ -96,6 +103,9 @@ func (s *Server) Config() config.ServerConfig { return s.store.Get() }
 
 // Hub 暴露控制中枢给面板使用。
 func (s *Server) Hub() *ControlHub { return s.ctlHub }
+
+// WireGuardRegistry 返回服务端 WireGuard 控制面状态。
+func (s *Server) WireGuardRegistry() *wireguard.Registry { return s.wireguardRegistry }
 
 // Run 启动所有监听并阻塞运行，直到出错或被 Close。
 func (s *Server) Run() error {
