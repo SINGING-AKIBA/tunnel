@@ -1,0 +1,153 @@
+package wireguard
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"strings"
+	"sync"
+)
+
+type IPv6Policy string
+
+const (
+	IPv6Blocked IPv6Policy = "blocked"
+	IPv6Tunnel  IPv6Policy = "tunnel"
+)
+
+type GlobalPolicy struct {
+	InterfaceName string
+	Endpoint      string
+	IPv4Tunnel    bool
+	IPv6          IPv6Policy
+	DNSServers    []string
+	KillSwitch    bool
+	MTU           int
+}
+
+type RouteSpec struct {
+	Prefix          netip.Prefix
+	EndpointBypass  bool
+	Block          bool
+}
+
+type GlobalPlan struct {
+	InterfaceName string
+	Endpoint      netip.AddrPort
+	Routes        []RouteSpec
+	DNSServers    []netip.Addr
+	KillSwitch    bool
+	MTU           int
+}
+
+func BuildGlobalPlan(policy GlobalPolicy) (GlobalPlan, error) {
+	name := strings.TrimSpace(policy.InterfaceName)
+	if name == "" {
+		return GlobalPlan{}, errors.New("global policy interface name is required")
+	}
+	if strings.ContainsAny(name, " /\\\t\r\n") {
+		return GlobalPlan{}, fmt.Errorf("invalid global policy interface name %q", name)
+	}
+	endpoint, err := netip.ParseAddrPort(strings.TrimSpace(policy.Endpoint))
+	if err != nil || !endpoint.IsValid() || endpoint.Port() == 0 {
+		return GlobalPlan{}, fmt.Errorf("global policy endpoint must be an IP address and port: %q", policy.Endpoint)
+	}
+	if !policy.IPv4Tunnel {
+		return GlobalPlan{}, errors.New("global policy requires IPv4 tunnel routing")
+	}
+	if !policy.KillSwitch {
+		return GlobalPlan{}, errors.New("global policy requires kill switch")
+	}
+	ipv6 := policy.IPv6
+	if ipv6 == "" {
+		ipv6 = IPv6Blocked
+	}
+	if ipv6 != IPv6Blocked && ipv6 != IPv6Tunnel {
+		return GlobalPlan{}, fmt.Errorf("unsupported IPv6 policy %q", ipv6)
+	}
+	mtu := policy.MTU
+	if mtu == 0 {
+		mtu = 1420
+	}
+	if mtu < 1280 || mtu > 65535 {
+		return GlobalPlan{}, fmt.Errorf("MTU %d is outside 1280-65535", mtu)
+	}
+	if len(policy.DNSServers) == 0 || len(policy.DNSServers) > 4 {
+		return GlobalPlan{}, errors.New("global policy requires 1-4 DNS servers")
+	}
+	dns := make([]netip.Addr, 0, len(policy.DNSServers))
+	for _, value := range policy.DNSServers {
+		address, err := netip.ParseAddr(strings.TrimSpace(value))
+		if err != nil || !address.IsValid() {
+			return GlobalPlan{}, fmt.Errorf("invalid DNS server %q", value)
+		}
+		dns = append(dns, address)
+	}
+	endpointPrefix := netip.PrefixFrom(endpoint.Addr(), endpoint.Addr().BitLen())
+	routes := []RouteSpec{
+		{Prefix: endpointPrefix, EndpointBypass: true},
+		{Prefix: netip.MustParsePrefix("0.0.0.0/0")},
+	}
+	if ipv6 == IPv6Tunnel {
+		routes = append(routes, RouteSpec{Prefix: netip.MustParsePrefix("::/0")})
+	} else {
+		routes = append(routes, RouteSpec{Prefix: netip.MustParsePrefix("::/0"), Block: true})
+	}
+	return GlobalPlan{
+		InterfaceName: name,
+		Endpoint:      endpoint,
+		Routes:        routes,
+		DNSServers:     dns,
+		KillSwitch:    true,
+		MTU:           mtu,
+	}, nil
+}
+
+type NetworkSnapshot interface {
+	Restore(context.Context) error
+}
+
+type NetworkBackend interface {
+	Apply(context.Context, GlobalPlan) (NetworkSnapshot, error)
+}
+
+type GlobalManager struct {
+	mu       sync.Mutex
+	backend  NetworkBackend
+	snapshot NetworkSnapshot
+}
+
+func NewGlobalManager(backend NetworkBackend) (*GlobalManager, error) {
+	if backend == nil {
+		return nil, errors.New("global network backend is required")
+	}
+	return &GlobalManager{backend: backend}, nil
+}
+
+func (m *GlobalManager) Apply(ctx context.Context, plan GlobalPlan) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.snapshot != nil {
+		return errors.New("global network policy is already applied")
+	}
+	snapshot, err := m.backend.Apply(ctx, plan)
+	if err != nil {
+		return err
+	}
+	m.snapshot = snapshot
+	return nil
+}
+
+func (m *GlobalManager) Restore(ctx context.Context) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.snapshot == nil {
+		return nil
+	}
+	if err := m.snapshot.Restore(ctx); err != nil {
+		return err
+	}
+	m.snapshot = nil
+	return nil
+}
