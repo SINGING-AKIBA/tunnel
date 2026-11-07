@@ -48,15 +48,19 @@ func TestBuildGlobalPlanRejectsUnsafeSettings(t *testing.T) {
 }
 
 type memorySnapshot struct{ restored bool }
+
 func (s *memorySnapshot) Restore(context.Context) error { s.restored = true; return nil }
 
 type memoryBackend struct {
 	applyErr error
-	applied int
+	applied  int
 	snapshot *memorySnapshot
 }
+
 func (b *memoryBackend) Apply(context.Context, GlobalPlan) (NetworkSnapshot, error) {
-	if b.applyErr != nil { return nil, b.applyErr }
+	if b.applyErr != nil {
+		return nil, b.applyErr
+	}
 	b.applied++
 	b.snapshot = &memorySnapshot{}
 	return b.snapshot, nil
@@ -65,17 +69,31 @@ func (b *memoryBackend) Apply(context.Context, GlobalPlan) (NetworkSnapshot, err
 func TestGlobalManagerAppliesOnceAndRestores(t *testing.T) {
 	backend := &memoryBackend{}
 	manager, err := NewGlobalManager(backend)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	plan, err := BuildGlobalPlan(GlobalPolicy{
 		InterfaceName: "tun0", Endpoint: "198.51.100.10:51820",
 		IPv4Tunnel: true, DNSServers: []string{"1.1.1.1"}, KillSwitch: true,
 	})
-	if err != nil { t.Fatal(err) }
-	if err := manager.Apply(context.Background(), plan); err != nil { t.Fatal(err) }
-	if err := manager.Apply(context.Background(), plan); err == nil { t.Fatal("expected duplicate apply rejection") }
-	if err := manager.Restore(context.Background()); err != nil { t.Fatal(err) }
-	if !backend.snapshot.restored { t.Fatal("snapshot was not restored") }
-	if err := manager.Restore(context.Background()); err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Apply(context.Background(), plan); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Apply(context.Background(), plan); err == nil {
+		t.Fatal("expected duplicate apply rejection")
+	}
+	if err := manager.Restore(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !backend.snapshot.restored {
+		t.Fatal("snapshot was not restored")
+	}
+	if err := manager.Restore(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 var _ = errors.New
