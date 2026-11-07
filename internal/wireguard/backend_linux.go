@@ -9,7 +9,6 @@ import (
 	"os"
 	"strings"
 	"sync"
-	"time"
 
 	"golang.zx2c4.com/wireguard/wgctrl"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
@@ -120,5 +119,3 @@ func (b *LinuxBackend) Close() error {
 }
 
 var _ Backend = (*LinuxBackend)(nil)
-
-var _ = time.Time{}
