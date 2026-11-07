@@ -94,4 +94,3 @@ func TestGlobalManagerAppliesOnceAndRestores(t *testing.T) {
 		t.Fatal(err)
 	}
 }
-
