@@ -49,8 +49,8 @@ type pendingWork struct {
 
 // Server 服务端实例。
 type Server struct {
-	store             *config.Store[config.ServerConfig]
-	wireguardRegistry *wireguard.Registry
+	store               *config.Store[config.ServerConfig]
+	wireguardRegistry   *wireguard.Registry
 	wireguardBackend    wireguard.Backend
 	wireguardBackendErr error
 
@@ -101,16 +101,16 @@ func New(store *config.Store[config.ServerConfig]) *Server {
 		}
 	}
 	return &Server{
-		store:             store,
-		wireguardRegistry: registry,
+		store:               store,
+		wireguardRegistry:   registry,
 		wireguardBackend:    backend,
 		wireguardBackendErr: backendErr,
-		ctlHub:            newControlHub(),
-		pendingWork:       make(map[string]*pendingWork),
-		portUsed:          make(map[portKey]string),
-		vhostHTTPmap:      make(map[string]*Proxy),
-		vhostHTTPSmap:     make(map[string]*Proxy),
-		closeCh:           make(chan struct{}),
+		ctlHub:              newControlHub(),
+		pendingWork:         make(map[string]*pendingWork),
+		portUsed:            make(map[portKey]string),
+		vhostHTTPmap:        make(map[string]*Proxy),
+		vhostHTTPSmap:       make(map[string]*Proxy),
+		closeCh:             make(chan struct{}),
 	}
 }
 
