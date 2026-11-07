@@ -22,6 +22,7 @@ var (
 	ErrInvalidKey     = errors.New("invalid wireguard public key")
 	ErrInvalidAllowed = errors.New("invalid allowed ips")
 	ErrRevoked        = errors.New("wireguard device is revoked")
+	ErrQuotaExceeded  = errors.New("wireguard user quota exceeded")
 )
 
 type Device struct {
@@ -40,10 +41,17 @@ type Device struct {
 	TransmitBytes uint64
 }
 
+type UserQuota struct {
+	MaxDevices       int    `json:"maxDevices,omitempty"`
+	MaxReceiveBytes  uint64 `json:"maxReceiveBytes,omitempty"`
+	MaxTransmitBytes uint64 `json:"maxTransmitBytes,omitempty"`
+}
+
 type State struct {
-	Devices   map[string]Device
-	Audit     []AuditEvent
-	UpdatedAt time.Time
+	Devices    map[string]Device
+	UserQuotas map[string]UserQuota
+	Audit      []AuditEvent
+	UpdatedAt  time.Time
 }
 
 type AuditEvent struct {
@@ -66,7 +74,7 @@ type Registry struct {
 func NewRegistry(path, network4, network6 string) (*Registry, error) {
 	r := &Registry{
 		path:  path,
-		state: State{Devices: map[string]Device{}},
+		state: State{Devices: map[string]Device{}, UserQuotas: map[string]UserQuota{}},
 	}
 	var err error
 	if network4 != "" {
@@ -102,6 +110,18 @@ func (r *Registry) CreateDevice(userID, deviceID, publicKey string) (Device, err
 	if _, ok := r.state.Devices[deviceID]; ok {
 		r.auditLocked("create", deviceID, userID, false, "duplicate device id")
 		return Device{}, ErrDuplicate
+	}
+	if quota, ok := r.state.UserQuotas[userID]; ok && quota.MaxDevices > 0 {
+		count := 0
+		for _, existing := range r.state.Devices {
+			if existing.UserID == userID && existing.RevokedAt == nil {
+				count++
+			}
+		}
+		if count >= quota.MaxDevices {
+			r.auditLocked("create", deviceID, userID, false, ErrQuotaExceeded.Error())
+			return Device{}, ErrQuotaExceeded
+		}
 	}
 	for _, device := range r.state.Devices {
 		if device.PublicKey == publicKey {
@@ -185,6 +205,47 @@ func (r *Registry) Get(deviceID string) (Device, error) {
 	return cloneDevice(device), nil
 }
 
+func (r *Registry) SetQuota(userID string, quota UserQuota) error {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return errors.New("user id is required")
+	}
+	if quota.MaxDevices < 0 {
+		return errors.New("max devices cannot be negative")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	previous, existed := r.state.UserQuotas[userID]
+	r.state.UserQuotas[userID] = quota
+	r.auditLocked("quota", "", userID, true, "")
+	if err := r.saveLocked(); err != nil {
+		if existed {
+			r.state.UserQuotas[userID] = previous
+		} else {
+			delete(r.state.UserQuotas, userID)
+		}
+		return err
+	}
+	return nil
+}
+
+func (r *Registry) GetQuota(userID string) (UserQuota, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	quota, ok := r.state.UserQuotas[userID]
+	return quota, ok
+}
+
+func (r *Registry) ListQuotas() map[string]UserQuota {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	result := make(map[string]UserQuota, len(r.state.UserQuotas))
+	for userID, quota := range r.state.UserQuotas {
+		result[userID] = quota
+	}
+	return result
+}
+
 func (r *Registry) List() []Device {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -204,6 +265,16 @@ func (r *Registry) RecordHandshake(deviceID string, at time.Time, rx, tx uint64)
 	}
 	if device.RevokedAt != nil {
 		return ErrRevoked
+	}
+	if quota, ok := r.state.UserQuotas[device.UserID]; ok {
+		if quota.MaxReceiveBytes > 0 && rx > quota.MaxReceiveBytes {
+			r.auditLocked("handshake", deviceID, device.UserID, false, ErrQuotaExceeded.Error())
+			return ErrQuotaExceeded
+		}
+		if quota.MaxTransmitBytes > 0 && tx > quota.MaxTransmitBytes {
+			r.auditLocked("handshake", deviceID, device.UserID, false, ErrQuotaExceeded.Error())
+			return ErrQuotaExceeded
+		}
 	}
 	device.LastHandshake = at.UTC()
 	device.ReceiveBytes = rx
@@ -281,6 +352,9 @@ func (r *Registry) load() error {
 	}
 	if state.Devices == nil {
 		state.Devices = map[string]Device{}
+	}
+	if state.UserQuotas == nil {
+		state.UserQuotas = map[string]UserQuota{}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()

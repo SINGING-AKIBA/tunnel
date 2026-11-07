@@ -42,6 +42,11 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	const usersPrefix = "/api/wireguard/users/"
+	if strings.HasPrefix(r.URL.Path, usersPrefix) {
+		a.userQuota(w, r, strings.TrimPrefix(r.URL.Path, usersPrefix))
+		return
+	}
 	const prefix = "/api/wireguard/devices"
 	if r.URL.Path == prefix || r.URL.Path == prefix+"/" {
 		a.collection(w, r)
@@ -52,6 +57,34 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.NotFound(w, r)
+}
+
+func (a *API) userQuota(w http.ResponseWriter, r *http.Request, userID string) {
+	if userID == "" || strings.Contains(userID, "/") {
+		http.NotFound(w, r)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		quota, ok := a.registry.GetQuota(userID)
+		if !ok {
+			quota = UserQuota{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"userId": userID, "quota": quota})
+	case http.MethodPut:
+		var request UserQuota
+		if !decodeJSON(w, r, &request) {
+			return
+		}
+		if err := a.registry.SetQuota(userID, request); err != nil {
+			writeRegistryError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"userId": userID, "quota": request})
+	default:
+		w.Header().Set("Allow", "GET, PUT")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
 }
 
 func (a *API) collection(w http.ResponseWriter, r *http.Request) {
@@ -152,6 +185,8 @@ func writeRegistryError(w http.ResponseWriter, err error) {
 		status = http.StatusBadRequest
 	case errors.Is(err, ErrRevoked):
 		status = http.StatusGone
+	case errors.Is(err, ErrQuotaExceeded):
+		status = http.StatusTooManyRequests
 	}
 	http.Error(w, err.Error(), status)
 }
