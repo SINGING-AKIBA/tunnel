@@ -269,10 +269,16 @@ func (r *Registry) RecordHandshake(deviceID string, at time.Time, rx, tx uint64)
 	if quota, ok := r.state.UserQuotas[device.UserID]; ok {
 		if quota.MaxReceiveBytes > 0 && rx > quota.MaxReceiveBytes {
 			r.auditLocked("handshake", deviceID, device.UserID, false, ErrQuotaExceeded.Error())
+			if saveErr := r.saveLocked(); saveErr != nil {
+				return saveErr
+			}
 			return ErrQuotaExceeded
 		}
 		if quota.MaxTransmitBytes > 0 && tx > quota.MaxTransmitBytes {
 			r.auditLocked("handshake", deviceID, device.UserID, false, ErrQuotaExceeded.Error())
+			if saveErr := r.saveLocked(); saveErr != nil {
+				return saveErr
+			}
 			return ErrQuotaExceeded
 		}
 	}
@@ -287,9 +293,16 @@ func (r *Registry) RecordHandshake(deviceID string, at time.Time, rx, tx uint64)
 func (r *Registry) Snapshot() State {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	snapshot := State{Devices: make(map[string]Device, len(r.state.Devices)), UpdatedAt: r.state.UpdatedAt}
+	snapshot := State{
+		Devices:    make(map[string]Device, len(r.state.Devices)),
+		UserQuotas: make(map[string]UserQuota, len(r.state.UserQuotas)),
+		UpdatedAt:  r.state.UpdatedAt,
+	}
 	for id, device := range r.state.Devices {
 		snapshot.Devices[id] = cloneDevice(device)
+	}
+	for userID, quota := range r.state.UserQuotas {
+		snapshot.UserQuotas[userID] = quota
 	}
 	snapshot.Audit = append([]AuditEvent(nil), r.state.Audit...)
 	return snapshot
