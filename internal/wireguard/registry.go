@@ -25,19 +25,19 @@ var (
 )
 
 type Device struct {
-	ID             string
-	UserID         string
-	PublicKey      string
-	Address4       string
-	Address6       string
-	AllowedIPs     []string
-	Enabled        bool
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-	RevokedAt      *time.Time
-	LastHandshake  time.Time
-	ReceiveBytes   uint64
-	TransmitBytes  uint64
+	ID            string
+	UserID        string
+	PublicKey     string
+	Address4      string
+	Address6      string
+	AllowedIPs    []string
+	Enabled       bool
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	RevokedAt     *time.Time
+	LastHandshake time.Time
+	ReceiveBytes  uint64
+	TransmitBytes uint64
 }
 
 type State struct {
@@ -65,7 +65,7 @@ type Registry struct {
 
 func NewRegistry(path, network4, network6 string) (*Registry, error) {
 	r := &Registry{
-		path: path,
+		path:  path,
 		state: State{Devices: map[string]Device{}},
 	}
 	var err error
@@ -119,7 +119,7 @@ func (r *Registry) CreateDevice(userID, deviceID, publicKey string) (Device, err
 		ID: deviceID, UserID: userID, PublicKey: publicKey,
 		Address4: address4, Address6: address6,
 		AllowedIPs: allowedIPs(address4, address6),
-		Enabled: true, CreatedAt: now, UpdatedAt: now,
+		Enabled:    true, CreatedAt: now, UpdatedAt: now,
 	}
 	r.state.Devices[deviceID] = device
 	r.auditLocked("create", deviceID, userID, true, "")
