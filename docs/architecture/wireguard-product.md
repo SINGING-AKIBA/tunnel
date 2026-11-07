@@ -1,6 +1,6 @@
 # Tunnel WireGuard VPN 产品架构与迁移契约
 
-状态：提案已确认，等待 P0 Spike 验证关键平台约束
+状态：架构契约已确认；P0 决策、Linux 服务端/客户端基础已合并，三平台实机验证和完整 VPN 验收仍未关闭
 决策日期：2026-11-07
 目标平台：Windows、macOS、Linux
 代理模式：全局代理 + 应用代理
@@ -15,6 +15,7 @@ WireGuard 负责成熟的密钥协商、加密和隧道传输。Tunnel 不自研
 ## 2. 仓库现状（master，2026-11-07）
 
 - 当前主产品是 Go 反向隧道：一个客户端接入监听器、控制连接和按需工作连接。
+- WireGuard 控制面已包含 peer 注册、地址池、AllowedIPs、撤销、配额、审计、统计和公钥轮换；Linux backend 已能创建接口、配置网关地址和同步 peer。
 - 已有 TCP/UDP/HTTP/HTTPS 端口映射、域名路由、Web 管理面板和桌面模式。
 - test/integration/wireguard_test.go 已验证 Linux root 环境下，内核 WireGuard UDP 包可以经现有反向 UDP 隧道传输并完成握手。它不是 Tunnel VPN 服务端或跨平台 TUN 客户端。
 - internal/server/vless.go、config.VLESSNode 和相关面板代码主要管理 VLESS 分享链接/订阅；没有形成完整的生产 VPN 控制面。
