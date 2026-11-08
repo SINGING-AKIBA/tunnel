@@ -74,6 +74,10 @@ func (d *Dashboard) routes() {
 	d.mux.HandleFunc("/api/logout", d.handleLogout)
 	d.mux.HandleFunc("/api/quit", d.auth(d.handleQuit))
 	d.mux.HandleFunc("/api/status", d.auth(d.handleStatus))
+	d.mux.HandleFunc("/api/wireguard/status", d.auth(d.handleWireGuardStatus))
+	d.mux.HandleFunc("/api/wireguard/connect", d.auth(d.handleWireGuardConnect))
+	d.mux.HandleFunc("/api/wireguard/keygen", d.auth(d.handleWireGuardKeygen))
+	d.mux.HandleFunc("/api/wireguard/disconnect", d.auth(d.handleWireGuardDisconnect))
 	d.mux.HandleFunc("/api/proxies", d.auth(d.handleProxies))
 	d.mux.HandleFunc("/api/logs", d.auth(d.handleLogs))
 	d.mux.HandleFunc("/api/config", d.auth(d.handleConfig))
@@ -505,6 +509,51 @@ func (d *Dashboard) auth(h http.HandlerFunc) http.HandlerFunc {
 
 /* ---------- API ---------- */
 
+func (d *Dashboard) handleWireGuardStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		return
+	}
+	writeJSON(w, http.StatusOK, d.client.WireGuardStatus())
+}
+
+func (d *Dashboard) handleWireGuardKeygen(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		return
+	}
+	publicKey, err := d.client.GenerateWireGuardKey()
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"publicKey": publicKey})
+}
+
+func (d *Dashboard) handleWireGuardConnect(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		return
+	}
+	if err := d.client.ConnectWireGuard(r.Context()); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, d.client.WireGuardStatus())
+}
+
+func (d *Dashboard) handleWireGuardDisconnect(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		return
+	}
+	if err := d.client.DisconnectWireGuard(r.Context()); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, d.client.WireGuardStatus())
+}
+
 func (d *Dashboard) handleStatus(w http.ResponseWriter, r *http.Request) {
 	cfg := d.client.Config()
 	st := d.client.Status()
@@ -562,13 +611,27 @@ func (d *Dashboard) handleReload(w http.ResponseWriter, r *http.Request) {
 }
 
 type clientSettingsInput struct {
-	ServerAddr    string `json:"serverAddr"`
-	ServerPort    int    `json:"serverPort"`
-	Token         string `json:"token"`
-	DashboardPort int    `json:"dashboardPort"`
-	DashboardUser string `json:"dashboardUser"`
-	DashboardPwd  string `json:"dashboardPwd"`
-	LogLevel      string `json:"logLevel"`
+	ServerAddr                string   `json:"serverAddr"`
+	ServerPort                int      `json:"serverPort"`
+	Token                     string   `json:"token"`
+	DashboardPort             int      `json:"dashboardPort"`
+	DashboardUser             string   `json:"dashboardUser"`
+	DashboardPwd              string   `json:"dashboardPwd"`
+	LogLevel                  string   `json:"logLevel"`
+	WireGuardEnabled          bool     `json:"wireguardEnabled"`
+	WireGuardInterface        string   `json:"wireguardInterface"`
+	WireGuardPrivateKeyPath   string   `json:"wireguardPrivateKeyPath"`
+	WireGuardServerKey        string   `json:"wireguardServerKey"`
+	WireGuardEndpoint         string   `json:"wireguardEndpoint"`
+	WireGuardAllowedIPs       []string `json:"wireguardAllowedIps"`
+	WireGuardAddress4         string   `json:"wireguardAddress4"`
+	WireGuardAddress6         string   `json:"wireguardAddress6"`
+	WireGuardListenPort       int      `json:"wireguardListenPort"`
+	WireGuardKeepaliveSeconds int      `json:"wireguardKeepaliveSeconds"`
+	WireGuardEnrollmentToken  string   `json:"wireguardEnrollmentToken"`
+	WireGuardUserID           string   `json:"wireguardUserId"`
+	WireGuardDeviceID         string   `json:"wireguardDeviceId"`
+	WireGuardAutoConnect      bool     `json:"wireguardAutoConnect"`
 }
 
 // updateClientSettings 仅更新连接与面板设置，保留并发更新的隧道配置。
@@ -598,6 +661,48 @@ func updateClientSettings(store *config.Store[config.ClientConfig], baseline, in
 		}
 		if incoming.LogLevel != baseline.LogLevel {
 			cfg.LogLevel = incoming.LogLevel
+		}
+		if incoming.WireGuardEnabled != baseline.WireGuardEnabled {
+			cfg.WireGuardEnabled = incoming.WireGuardEnabled
+		}
+		if incoming.WireGuardInterface != baseline.WireGuardInterface {
+			cfg.WireGuardInterface = strings.TrimSpace(incoming.WireGuardInterface)
+		}
+		if incoming.WireGuardPrivateKeyPath != baseline.WireGuardPrivateKeyPath && strings.TrimSpace(incoming.WireGuardPrivateKeyPath) != "" {
+			cfg.WireGuardPrivateKeyPath = strings.TrimSpace(incoming.WireGuardPrivateKeyPath)
+		}
+		if incoming.WireGuardServerKey != baseline.WireGuardServerKey {
+			cfg.WireGuardServerKey = strings.TrimSpace(incoming.WireGuardServerKey)
+		}
+		if incoming.WireGuardEndpoint != baseline.WireGuardEndpoint {
+			cfg.WireGuardEndpoint = strings.TrimSpace(incoming.WireGuardEndpoint)
+		}
+		if incoming.WireGuardAllowedIPs != nil {
+			cfg.WireGuardAllowedIPs = append([]string(nil), incoming.WireGuardAllowedIPs...)
+		}
+		if incoming.WireGuardAddress4 != baseline.WireGuardAddress4 {
+			cfg.WireGuardAddress4 = strings.TrimSpace(incoming.WireGuardAddress4)
+		}
+		if incoming.WireGuardAddress6 != baseline.WireGuardAddress6 {
+			cfg.WireGuardAddress6 = strings.TrimSpace(incoming.WireGuardAddress6)
+		}
+		if incoming.WireGuardListenPort != baseline.WireGuardListenPort {
+			cfg.WireGuardListenPort = incoming.WireGuardListenPort
+		}
+		if incoming.WireGuardKeepaliveSeconds != baseline.WireGuardKeepaliveSeconds {
+			cfg.WireGuardKeepaliveSeconds = incoming.WireGuardKeepaliveSeconds
+		}
+		if incoming.WireGuardEnrollmentToken != baseline.WireGuardEnrollmentToken {
+			cfg.WireGuardEnrollmentToken = strings.TrimSpace(incoming.WireGuardEnrollmentToken)
+		}
+		if incoming.WireGuardUserID != baseline.WireGuardUserID {
+			cfg.WireGuardUserID = strings.TrimSpace(incoming.WireGuardUserID)
+		}
+		if incoming.WireGuardDeviceID != baseline.WireGuardDeviceID {
+			cfg.WireGuardDeviceID = strings.TrimSpace(incoming.WireGuardDeviceID)
+		}
+		if incoming.WireGuardAutoConnect != baseline.WireGuardAutoConnect {
+			cfg.WireGuardAutoConnect = incoming.WireGuardAutoConnect
 		}
 		needRestart = cfg.DashboardPort != before.DashboardPort
 	})
@@ -639,7 +744,21 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 			ServerAddr: current.ServerAddr, ServerPort: current.ServerPort,
 			Token: current.Token, DashboardPort: current.DashboardPort,
 			DashboardUser: current.DashboardUser, DashboardPwd: current.DashboardPwd,
-			LogLevel: current.LogLevel,
+			LogLevel:                  current.LogLevel,
+			WireGuardEnabled:          current.WireGuardEnabled,
+			WireGuardInterface:        current.WireGuardInterface,
+			WireGuardPrivateKeyPath:   current.WireGuardPrivateKeyPath,
+			WireGuardServerKey:        current.WireGuardServerKey,
+			WireGuardEndpoint:         current.WireGuardEndpoint,
+			WireGuardAllowedIPs:       append([]string(nil), current.WireGuardAllowedIPs...),
+			WireGuardAddress4:         current.WireGuardAddress4,
+			WireGuardAddress6:         current.WireGuardAddress6,
+			WireGuardListenPort:       current.WireGuardListenPort,
+			WireGuardKeepaliveSeconds: current.WireGuardKeepaliveSeconds,
+			WireGuardEnrollmentToken:  current.WireGuardEnrollmentToken,
+			WireGuardUserID:           current.WireGuardUserID,
+			WireGuardDeviceID:         current.WireGuardDeviceID,
+			WireGuardAutoConnect:      current.WireGuardAutoConnect,
 		}
 		var incoming clientSettingsInput
 		if request.Config != nil {

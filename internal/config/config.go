@@ -45,26 +45,20 @@ type ServerConfig struct {
 	// 按 TLS ClientHello 的 SNI 路由，密文原样透传给内网服务（服务端不终止 TLS）。
 	VhostHTTPSPort int `json:"vhostHttpsPort"`
 
-	// VLESSNodes 保存由服务端管理的 VLESS + REALITY 订阅节点。
-	// UUID 等订阅凭据只保存在服务端配置文件，不通过客户端控制连接传输。
-	VLESSNodes []VLESSNode `json:"vlessNodes,omitempty"`
-	// VLESSSubscriptionToken 是公开订阅 URL 的高熵访问令牌。
-	VLESSSubscriptionToken string `json:"vlessSubscriptionToken,omitempty"`
-}
-
-// VLESSNode 是服务端生成 v2rayN VLESS + REALITY 分享链接所需的节点参数。
-type VLESSNode struct {
-	Name          string `json:"name"`
-	ServerAddress string `json:"serverAddress"`
-	RemotePort    int    `json:"remotePort"`
-	UUID          string `json:"uuid"`
-	Flow          string `json:"flow,omitempty"`
-	ServerName    string `json:"serverName"`
-	PublicKey     string `json:"publicKey"`
-	ShortID       string `json:"shortId,omitempty"`
-	Fingerprint   string `json:"fingerprint"`
-	SpiderX       string `json:"spiderX,omitempty"`
-	Enabled       bool   `json:"enabled"`
+	// WireGuard 控制面状态与地址池。空地址池表示不启用对应地址族。
+	WireGuardStatePath        string `json:"wireguardStatePath,omitempty"`
+	WireGuardIPv4Pool         string `json:"wireguardIPv4Pool,omitempty"`
+	WireGuardIPv6Pool         string `json:"wireguardIPv6Pool,omitempty"`
+	WireGuardInterface        string `json:"wireguardInterface,omitempty"`
+	WireGuardPrivateKeyPath   string `json:"wireguardPrivateKeyPath,omitempty"`
+	WireGuardListenPort       int    `json:"wireguardListenPort,omitempty"`
+	WireGuardEndpoint         string `json:"wireguardEndpoint,omitempty"`
+	WireGuardIPv4Address      string `json:"wireguardIPv4Address,omitempty"`
+	WireGuardIPv6Address      string `json:"wireguardIPv6Address,omitempty"`
+	WireGuardWANInterface     string `json:"wireguardWANInterface,omitempty"`
+	WireGuardEnableForwarding bool   `json:"wireguardEnableForwarding,omitempty"`
+	WireGuardEnableNAT        bool   `json:"wireguardEnableNAT,omitempty"`
+	WireGuardEnableIPv6       bool   `json:"wireguardEnableIPv6,omitempty"`
 }
 
 // DefaultServerConfig 返回带默认值的服务端配置。
@@ -73,20 +67,28 @@ type VLESSNode struct {
 // 写死 admin/admin 会让公网部署开箱即被接管。
 func DefaultServerConfig() ServerConfig {
 	return ServerConfig{
-		BindAddr:          "0.0.0.0",
-		BindPort:          7000,
-		DashboardAddr:     "127.0.0.1",
-		VhostBindAddr:     "127.0.0.1",
-		DashboardPort:     7500,
-		DashboardUser:     "admin",
-		DashboardPwd:      "",
-		Token:             "",
-		SubDomainHost:     "",
-		AllowPorts:        "10000-60000",
-		MaxPortsPerClient: 0,
-		LogLevel:          "info",
-		VhostHTTPPort:     0,
-		VhostHTTPSPort:    0,
+		BindAddr:                "0.0.0.0",
+		BindPort:                7000,
+		DashboardAddr:           "127.0.0.1",
+		VhostBindAddr:           "127.0.0.1",
+		DashboardPort:           7500,
+		DashboardUser:           "admin",
+		DashboardPwd:            "",
+		Token:                   "",
+		SubDomainHost:           "",
+		AllowPorts:              "10000-60000",
+		MaxPortsPerClient:       0,
+		LogLevel:                "info",
+		VhostHTTPPort:           0,
+		VhostHTTPSPort:          0,
+		WireGuardStatePath:      "wireguard-state.json",
+		WireGuardIPv4Pool:       "10.240.0.0/16",
+		WireGuardIPv6Pool:       "fd00:240::/48",
+		WireGuardInterface:      "",
+		WireGuardPrivateKeyPath: "",
+		WireGuardListenPort:     51820,
+		WireGuardIPv4Address:    "10.240.0.1/16",
+		WireGuardIPv6Address:    "fd00:240::1/48",
 	}
 }
 
@@ -104,19 +106,37 @@ type ClientConfig struct {
 	DashboardPwd  string           `json:"dashboardPwd"`
 	LogLevel      string           `json:"logLevel"`
 	Proxies       []*msg.ProxyConf `json:"proxies"` // 端口映射列表
+
+	// WireGuard 客户端配置。私钥只保存到 WireGuardPrivateKeyPath，不进入普通配置 JSON。
+	WireGuardEnabled          bool     `json:"wireguardEnabled,omitempty"`
+	WireGuardInterface        string   `json:"wireguardInterface,omitempty"`
+	WireGuardPrivateKeyPath   string   `json:"wireguardPrivateKeyPath,omitempty"`
+	WireGuardServerKey        string   `json:"wireguardServerKey,omitempty"`
+	WireGuardEndpoint         string   `json:"wireguardEndpoint,omitempty"`
+	WireGuardAllowedIPs       []string `json:"wireguardAllowedIps,omitempty"`
+	WireGuardAddress4         string   `json:"wireguardAddress4,omitempty"`
+	WireGuardAddress6         string   `json:"wireguardAddress6,omitempty"`
+	WireGuardListenPort       int      `json:"wireguardListenPort,omitempty"`
+	WireGuardKeepaliveSeconds int      `json:"wireguardKeepaliveSeconds,omitempty"`
+	WireGuardEnrollmentToken  string   `json:"wireguardEnrollmentToken,omitempty"`
+	WireGuardUserID           string   `json:"wireguardUserId,omitempty"`
+	WireGuardDeviceID         string   `json:"wireguardDeviceId,omitempty"`
+	WireGuardAutoConnect      bool     `json:"wireguardAutoConnect,omitempty"`
 }
 
 // DefaultClientConfig 返回带默认值的客户端配置。
 func DefaultClientConfig() ClientConfig {
 	return ClientConfig{
-		ServerAddr:    "127.0.0.1",
-		ServerPort:    7000,
-		Token:         "",
-		DashboardPort: 7400,
-		DashboardUser: "admin",
-		DashboardPwd:  "",
-		LogLevel:      "info",
-		Proxies:       []*msg.ProxyConf{},
+		ServerAddr:                "127.0.0.1",
+		ServerPort:                7000,
+		Token:                     "",
+		DashboardPort:             7400,
+		DashboardUser:             "admin",
+		DashboardPwd:              "",
+		LogLevel:                  "info",
+		Proxies:                   []*msg.ProxyConf{},
+		WireGuardPrivateKeyPath:   "wireguard-client.key",
+		WireGuardKeepaliveSeconds: 25,
 	}
 }
 
@@ -178,10 +198,10 @@ func cloneConfig[T any](cfg T) T {
 	switch value := any(cfg).(type) {
 	case ServerConfig:
 		clone := value
-		clone.VLESSNodes = append([]VLESSNode(nil), value.VLESSNodes...)
 		return any(clone).(T)
 	case ClientConfig:
 		clone := value
+		clone.WireGuardAllowedIPs = append([]string(nil), value.WireGuardAllowedIPs...)
 		clone.Proxies = make([]*msg.ProxyConf, len(value.Proxies))
 		for i, proxy := range value.Proxies {
 			if proxy == nil {

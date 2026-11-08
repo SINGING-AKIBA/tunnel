@@ -244,10 +244,6 @@
           {id:'ntp',name:'NTP',type:'udp',port:123,description:'Network Time Protocol'},
           {id:'syslog-udp',name:'Syslog UDP',type:'udp',port:514,description:'Syslog UDP'},
           {id:'wireguard',name:'WireGuard',type:'udp',port:51820,description:'WireGuard 默认 UDP 端口'},
-          {id:'vless-reality-tcp',name:'V2RayN · VLESS + REALITY (TCP)',type:'tcp',port:443,description:'Xray / sing-box VLESS TCP；Tunnel 只透明转发 TCP，不解密 REALITY'},
-          {id:'vmess-tcp',name:'V2RayN · VMess (TCP)',type:'tcp',port:10086,description:'VMess TCP 入站；Tunnel 只透明转发 TCP'},
-          {id:'trojan-tcp',name:'V2RayN · Trojan (TCP/TLS)',type:'tcp',port:443,description:'Trojan TCP/TLS 入站；Tunnel 不终止或修改 TLS'},
-          {id:'shadowsocks-tcp',name:'V2RayN · Shadowsocks (TCP)',type:'tcp',port:8388,description:'Shadowsocks TCP 入站；UDP 需单独配置'},
           {id:'socks5-tcp',name:'代理入口 · SOCKS5 (TCP)',type:'tcp',port:1080,description:'SOCKS5 TCP 入口；Tunnel 不解析认证或代理请求'},
           {id:'http-proxy-tcp',name:'代理入口 · HTTP Proxy (TCP)',type:'tcp',port:8080,description:'HTTP 正向代理 TCP 入口；Tunnel 不解析代理请求或处理认证'}
         ];

@@ -33,6 +33,7 @@
     });
     if (name === 'overview') loadOverview();
     if (name === 'proxies') loadProxies();
+    if (name === 'wireguard') loadWireGuard();
     if (name === 'config') loadConfig();
     if (name === 'logs') loadLogs();
   }
@@ -517,6 +518,18 @@
       document.getElementById('cfgDashboardUser').value = c.dashboardUser || '';
       document.getElementById('cfgDashboardPwd').value = c.dashboardPwd || '';
       document.getElementById('cfgLogLevel').value = c.logLevel || 'info';
+      document.getElementById('cfgWireGuardEnabled').checked = !!c.wireguardEnabled;
+      document.getElementById('cfgWireGuardUserID').value = c.wireguardUserId || '';
+      document.getElementById('cfgWireGuardDeviceID').value = c.wireguardDeviceId || '';
+      document.getElementById('cfgWireGuardEnrollmentToken').value = c.wireguardEnrollmentToken || '';
+      document.getElementById('cfgWireGuardInterface').value = c.wireguardInterface || '';
+      document.getElementById('cfgWireGuardServerKey').value = c.wireguardServerKey || '';
+      document.getElementById('cfgWireGuardEndpoint').value = c.wireguardEndpoint || '';
+      document.getElementById('cfgWireGuardAllowedIPs').value = (c.wireguardAllowedIps || []).join(', ');
+      document.getElementById('cfgWireGuardAddress4').value = c.wireguardAddress4 || '';
+      document.getElementById('cfgWireGuardAddress6').value = c.wireguardAddress6 || '';
+      document.getElementById('cfgWireGuardPrivateKeyPath').value = c.wireguardPrivateKeyPath || 'wireguard-client.key';
+      document.getElementById('cfgWireGuardKeepalive').value = c.wireguardKeepaliveSeconds || 25;
     } catch (err) {
       if (handleAuthError(err)) return;
       configMsg.innerHTML = A.inlineError('配置加载失败', err.message);
@@ -563,6 +576,19 @@
       dashboardUser: document.getElementById('cfgDashboardUser').value.trim(),
       dashboardPwd: document.getElementById('cfgDashboardPwd').value,
       logLevel: document.getElementById('cfgLogLevel').value,
+      wireguardEnabled: document.getElementById('cfgWireGuardEnabled').checked,
+      wireguardUserId: document.getElementById('cfgWireGuardUserID').value.trim(),
+      wireguardDeviceId: document.getElementById('cfgWireGuardDeviceID').value.trim(),
+      wireguardEnrollmentToken: document.getElementById('cfgWireGuardEnrollmentToken').value.trim(),
+      wireguardAutoConnect: true,
+      wireguardInterface: document.getElementById('cfgWireGuardInterface').value.trim(),
+      wireguardPrivateKeyPath: document.getElementById('cfgWireGuardPrivateKeyPath').value.trim(),
+      wireguardServerKey: document.getElementById('cfgWireGuardServerKey').value.trim(),
+      wireguardEndpoint: document.getElementById('cfgWireGuardEndpoint').value.trim(),
+      wireguardAllowedIps: document.getElementById('cfgWireGuardAllowedIPs').value.split(',').map((x) => x.trim()).filter(Boolean),
+      wireguardAddress4: document.getElementById('cfgWireGuardAddress4').value.trim(),
+      wireguardAddress6: document.getElementById('cfgWireGuardAddress6').value.trim(),
+      wireguardKeepaliveSeconds: +document.getElementById('cfgWireGuardKeepalive').value || 0,
       proxies: [], // 隧道由专用接口维护，此处不覆盖
     };
 
@@ -597,6 +623,111 @@
       A.toast('保存失败：' + err.message, 'error');
     }
     void curDashPort;
+  });
+
+  /* ============================================================
+     WireGuard
+     ============================================================ */
+  const wireguardStatusBody = document.getElementById('wireguardStatusBody');
+
+  function renderWireGuardStatus(status) {
+    if (!wireguardStatusBody) return;
+    const state = status.state || 'disconnected';
+    const meta = {
+      connected: ['已连接', 'badge--success'],
+      connecting: ['连接中', 'badge--warning'],
+      error: ['错误', 'badge--error'],
+      disconnected: ['未连接', 'badge--neutral'],
+    }[state] || [state, 'badge--neutral'];
+    wireguardStatusBody.innerHTML =
+      '<table class="ui-table"><tbody>' +
+      '<tr><td style="width:150px">状态</td><td><span class="badge ' + meta[1] + '">' + meta[0] + '</span></td></tr>' +
+      '<tr><td>接口</td><td class="mono">' + A.escapeHtml(status.interface || '—') + '</td></tr>' +
+      '<tr><td>服务端 endpoint</td><td class="mono">' + A.escapeHtml(status.endpoint || '—') + '</td></tr>' +
+      '<tr><td>本机公钥</td><td><span class="mono">' + A.escapeHtml(status.publicKey || '连接后生成') + '</span></td></tr>' +
+      (status.lastError ? '<tr><td>最近错误</td><td class="error-text">' + A.escapeHtml(status.lastError) + '</td></tr>' : '') +
+      '</tbody></table>';
+  }
+
+  async function loadWireGuard() {
+    if (!wireguardStatusBody) return;
+    try {
+      const status = await A.api('/api/wireguard/status');
+      renderWireGuardStatus(status);
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      wireguardStatusBody.innerHTML = A.inlineError('WireGuard 状态加载失败', err.message);
+    }
+  }
+
+  document.getElementById('generateWireGuardKeyBtn').addEventListener('click', async () => {
+    if (!window.confirm('生成新密钥会使当前公钥失效，需要重新在服务端登记。确认继续吗？')) return;
+    const btn = document.getElementById('generateWireGuardKeyBtn');
+    A.btnLoading(btn, true);
+    try {
+      const result = await A.api('/api/wireguard/keygen', { method: 'POST' });
+      A.toast('密钥已生成，请复制公钥到服务端设备页面', 'success');
+      await loadWireGuard();
+      if (result.publicKey && navigator.clipboard) {
+        await navigator.clipboard.writeText(result.publicKey);
+        A.toast('公钥已复制到剪贴板', 'success');
+      }
+    } catch (err) {
+      if (!handleAuthError(err)) A.toast('密钥生成失败：' + err.message, 'error');
+    } finally {
+      A.btnLoading(btn, false);
+    }
+  });
+
+  document.getElementById('connectWireGuardBtn').addEventListener('click', async () => {
+    const btn = document.getElementById('connectWireGuardBtn');
+    A.btnLoading(btn, true);
+    try {
+      await A.api('/api/config', {
+        method: 'POST',
+        body: {
+          config: {
+            ...(configBaseline || {}),
+            wireguardEnabled: true,
+            wireguardUserId: document.getElementById('cfgWireGuardUserID').value.trim(),
+            wireguardDeviceId: document.getElementById('cfgWireGuardDeviceID').value.trim(),
+            wireguardEnrollmentToken: document.getElementById('cfgWireGuardEnrollmentToken').value.trim(),
+            wireguardAutoConnect: true,
+            wireguardInterface: document.getElementById('cfgWireGuardInterface').value.trim(),
+            wireguardPrivateKeyPath: document.getElementById('cfgWireGuardPrivateKeyPath').value.trim(),
+            wireguardServerKey: document.getElementById('cfgWireGuardServerKey').value.trim(),
+            wireguardEndpoint: document.getElementById('cfgWireGuardEndpoint').value.trim(),
+            wireguardAllowedIps: document.getElementById('cfgWireGuardAllowedIPs').value.split(',').map((x) => x.trim()).filter(Boolean),
+            wireguardAddress4: document.getElementById('cfgWireGuardAddress4').value.trim(),
+            wireguardAddress6: document.getElementById('cfgWireGuardAddress6').value.trim(),
+            wireguardKeepaliveSeconds: +document.getElementById('cfgWireGuardKeepalive').value || 0,
+          },
+          baseline: configBaseline || null,
+        },
+      });
+      await A.api('/api/wireguard/connect', { method: 'POST' });
+      A.toast('WireGuard 已连接', 'success');
+      await loadWireGuard();
+    } catch (err) {
+      if (!handleAuthError(err)) A.toast('WireGuard 连接失败：' + err.message, 'error');
+      await loadWireGuard();
+    } finally {
+      A.btnLoading(btn, false);
+    }
+  });
+
+  document.getElementById('disconnectWireGuardBtn').addEventListener('click', async () => {
+    const btn = document.getElementById('disconnectWireGuardBtn');
+    A.btnLoading(btn, true);
+    try {
+      await A.api('/api/wireguard/disconnect', { method: 'POST' });
+      A.toast('WireGuard 已断开', 'success');
+      await loadWireGuard();
+    } catch (err) {
+      if (!handleAuthError(err)) A.toast('WireGuard 断开失败：' + err.message, 'error');
+    } finally {
+      A.btnLoading(btn, false);
+    }
   });
 
   /* ============================================================
@@ -685,6 +816,7 @@
     if (document.hidden || !navigator.onLine) return;
     if (currentView === 'overview') loadOverview();
     else if (currentView === 'proxies') loadProxies();
+    else if (currentView === 'wireguard') loadWireGuard();
     else if (currentView === 'logs') loadLogs();
   }, 5000);
 

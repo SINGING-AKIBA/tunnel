@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"path/filepath"
 	"sync"
@@ -177,5 +178,53 @@ func TestReportProxiesNormalizesOnlyItsSnapshot(t *testing.T) {
 	stored := cli.store.Get()
 	if len(stored.Proxies) != 1 || stored.Proxies[0].LocalIP != "" || stored.Proxies[0].Name != "" {
 		t.Fatalf("reportProxies 不应修改 Store 中的配置对象: %+v", stored.Proxies)
+	}
+}
+
+func TestLoginAutoEnrollmentSavesWireGuardConfig(t *testing.T) {
+	cli := newClientForLifecycleTest(t)
+	keyPath := filepath.Join(t.TempDir(), "client.key")
+	if err := cli.store.Set(config.ClientConfig{
+		ServerAddr: "server.example", ServerPort: 7000, Token: "control-token",
+		WireGuardPrivateKeyPath:  keyPath,
+		WireGuardEnrollmentToken: "invite-code", WireGuardUserID: "alice", WireGuardDeviceID: "alice-laptop",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	clientConn, peer := net.Pipe()
+	defer clientConn.Close()
+	defer peer.Close()
+	serverDone := make(chan error, 1)
+	go func() {
+		login, err := msg.ReadMsg(peer)
+		if err != nil {
+			serverDone <- err
+			return
+		}
+		if login.WireGuardEnrollmentToken != "invite-code" || login.WireGuardUserID != "alice" ||
+			login.WireGuardDeviceID != "alice-laptop" || login.WireGuardPublicKey == "" {
+			serverDone <- fmt.Errorf("unexpected enrollment login: %+v", login)
+			return
+		}
+		serverDone <- msg.WriteMsg(peer, &msg.Message{
+			Type: msg.TypeLoginResp, RunID: "run-1", Server: "server.example:7000",
+			WireGuardServerKey: "server-public-key", WireGuardEndpoint: "server.example:51820",
+			WireGuardAllowedIPs: []string{"10.240.0.1/32"}, WireGuardAddress4: "10.240.1.1",
+			WireGuardKeepaliveSeconds: 25,
+		})
+	}()
+	if err := cli.login(clientConn); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-serverDone; err != nil {
+		t.Fatal(err)
+	}
+	got := cli.Config()
+	if got.WireGuardEnrollmentToken != "" || !got.WireGuardEnabled || !got.WireGuardAutoConnect {
+		t.Fatalf("enrollment state not updated: %+v", got)
+	}
+	if got.WireGuardServerKey != "server-public-key" || got.WireGuardEndpoint != "server.example:51820" ||
+		got.WireGuardAddress4 != "10.240.1.1" || len(got.WireGuardAllowedIPs) != 1 {
+		t.Fatalf("WireGuard config not saved: %+v", got)
 	}
 }

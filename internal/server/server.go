@@ -5,6 +5,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -17,6 +18,7 @@ import (
 	"tunnel/internal/log"
 	"tunnel/internal/msg"
 	"tunnel/internal/util"
+	"tunnel/internal/wireguard"
 )
 
 // Version 程序版本号。
@@ -48,7 +50,13 @@ type pendingWork struct {
 
 // Server 服务端实例。
 type Server struct {
-	store *config.Store[config.ServerConfig]
+	store                    *config.Store[config.ServerConfig]
+	wireguardRegistry        *wireguard.Registry
+	wireguardBackend         wireguard.Backend
+	wireguardBackendErr      error
+	wireguardNetwork         *wireguard.LinuxNetworkManager
+	wireguardNetworkErr      error
+	wireguardNetworkSnapshot wireguard.NetworkSnapshot
 
 	bindListener net.Listener
 	vhostHTTP    net.Listener // HTTP 域名路由监听
@@ -80,14 +88,48 @@ type Server struct {
 func New(store *config.Store[config.ServerConfig]) *Server {
 	cfg := store.Get()
 	log.SetLevel(log.ParseLevel(cfg.LogLevel))
+	registry, err := wireguard.NewRegistry(cfg.WireGuardStatePath, cfg.WireGuardIPv4Pool, cfg.WireGuardIPv6Pool)
+	if err != nil {
+		log.Errorf("初始化 WireGuard 控制面失败: %v", err)
+	}
+	var backend wireguard.Backend
+	var backendErr error
+	var networkManager *wireguard.LinuxNetworkManager
+	var networkErr error
+	if cfg.WireGuardEnableForwarding || cfg.WireGuardEnableNAT {
+		networkManager = wireguard.NewLinuxNetworkManager()
+	}
+	if strings.TrimSpace(cfg.WireGuardInterface) != "" {
+		addresses := make([]string, 0, 2)
+		if strings.TrimSpace(cfg.WireGuardIPv4Address) != "" {
+			addresses = append(addresses, cfg.WireGuardIPv4Address)
+		}
+		if strings.TrimSpace(cfg.WireGuardIPv6Address) != "" {
+			addresses = append(addresses, cfg.WireGuardIPv6Address)
+		}
+		backend, backendErr = wireguard.NewBackend(wireguard.BackendConfig{
+			InterfaceName:  cfg.WireGuardInterface,
+			PrivateKeyPath: cfg.WireGuardPrivateKeyPath,
+			ListenPort:     cfg.WireGuardListenPort,
+			Addresses:      addresses,
+		})
+		if backendErr != nil {
+			log.Errorf("初始化 WireGuard 数据面失败: %v", backendErr)
+		}
+	}
 	return &Server{
-		store:         store,
-		ctlHub:        newControlHub(),
-		pendingWork:   make(map[string]*pendingWork),
-		portUsed:      make(map[portKey]string),
-		vhostHTTPmap:  make(map[string]*Proxy),
-		vhostHTTPSmap: make(map[string]*Proxy),
-		closeCh:       make(chan struct{}),
+		store:               store,
+		wireguardRegistry:   registry,
+		wireguardBackend:    backend,
+		wireguardBackendErr: backendErr,
+		wireguardNetwork:    networkManager,
+		wireguardNetworkErr: networkErr,
+		ctlHub:              newControlHub(),
+		pendingWork:         make(map[string]*pendingWork),
+		portUsed:            make(map[portKey]string),
+		vhostHTTPmap:        make(map[string]*Proxy),
+		vhostHTTPSmap:       make(map[string]*Proxy),
+		closeCh:             make(chan struct{}),
 	}
 }
 
@@ -97,9 +139,86 @@ func (s *Server) Config() config.ServerConfig { return s.store.Get() }
 // Hub 暴露控制中枢给面板使用。
 func (s *Server) Hub() *ControlHub { return s.ctlHub }
 
+// WireGuardRegistry 返回服务端 WireGuard 控制面状态。
+func (s *Server) WireGuardRegistry() *wireguard.Registry { return s.wireguardRegistry }
+
+func (s *Server) syncWireGuard(state wireguard.State) error {
+	if s.wireguardBackend == nil {
+		return nil
+	}
+	return s.wireguardBackend.Sync(state)
+}
+
+func (s *Server) enrollWireGuard(m *msg.Message, cfg config.ServerConfig) (msg.Message, error) {
+	if s.wireguardRegistry == nil || s.wireguardBackend == nil {
+		return msg.Message{}, errors.New("WireGuard 服务端数据面未启用")
+	}
+	if strings.TrimSpace(cfg.WireGuardPrivateKeyPath) == "" {
+		return msg.Message{}, errors.New("WireGuard 服务端私钥路径未配置")
+	}
+	if strings.TrimSpace(cfg.WireGuardEndpoint) == "" {
+		return msg.Message{}, errors.New("WireGuard 公网 endpoint 未配置")
+	}
+	serverKey, err := wireguard.PublicKeyFromPrivateKeyFile(cfg.WireGuardPrivateKeyPath)
+	if err != nil {
+		return msg.Message{}, err
+	}
+	if strings.TrimSpace(m.WireGuardUserID) == "" || strings.TrimSpace(m.WireGuardDeviceID) == "" || strings.TrimSpace(m.WireGuardPublicKey) == "" {
+		return msg.Message{}, errors.New("WireGuard 自动注册缺少用户、设备或公钥")
+	}
+	device, err := s.wireguardRegistry.ConsumeEnrollment(m.WireGuardEnrollmentToken, m.WireGuardUserID, m.WireGuardDeviceID, m.WireGuardPublicKey)
+	if err != nil {
+		return msg.Message{}, err
+	}
+	if err := s.syncWireGuard(s.wireguardRegistry.Snapshot()); err != nil {
+		_ = s.wireguardRegistry.Revoke(device.ID)
+		return msg.Message{}, fmt.Errorf("同步 WireGuard peer 失败: %w", err)
+	}
+	return msg.Message{
+		WireGuardServerKey:        serverKey,
+		WireGuardEndpoint:         cfg.WireGuardEndpoint,
+		WireGuardAllowedIPs:       append([]string(nil), device.AllowedIPs...),
+		WireGuardAddress4:         device.Address4,
+		WireGuardAddress6:         device.Address6,
+		WireGuardKeepaliveSeconds: 25,
+	}, nil
+}
+
 // Run 启动所有监听并阻塞运行，直到出错或被 Close。
 func (s *Server) Run() error {
 	cfg := s.store.Get()
+	if strings.TrimSpace(cfg.WireGuardInterface) != "" {
+		if s.wireguardBackendErr != nil {
+			return fmt.Errorf("WireGuard 数据面不可用: %w", s.wireguardBackendErr)
+		}
+		if s.wireguardBackend == nil {
+			return errors.New("WireGuard 数据面未初始化")
+		}
+		if err := s.wireguardBackend.Sync(s.wireguardRegistry.Snapshot()); err != nil {
+			return fmt.Errorf("同步 WireGuard peer 失败: %w", err)
+		}
+	}
+	if cfg.WireGuardEnableForwarding || cfg.WireGuardEnableNAT {
+		if s.wireguardNetworkErr != nil {
+			return fmt.Errorf("初始化 Linux 网络 backend 失败: %w", s.wireguardNetworkErr)
+		}
+		if s.wireguardNetwork == nil {
+			return errors.New("Linux 网络 backend 未初始化")
+		}
+		snapshot, err := s.wireguardNetwork.Apply(context.Background(), wireguard.LinuxNetworkConfig{
+			WANInterface:       cfg.WireGuardWANInterface,
+			WireGuardInterface: cfg.WireGuardInterface,
+			IPv4Network:        cfg.WireGuardIPv4Pool,
+			IPv6Network:        cfg.WireGuardIPv6Pool,
+			EnableForwarding:   cfg.WireGuardEnableForwarding || cfg.WireGuardEnableNAT,
+			EnableNAT:          cfg.WireGuardEnableNAT,
+			EnableIPv6:         cfg.WireGuardEnableIPv6,
+		})
+		if err != nil {
+			return fmt.Errorf("应用 Linux 网络配置失败: %w", err)
+		}
+		s.wireguardNetworkSnapshot = snapshot
+	}
 	vhostBindAddr := strings.TrimSpace(cfg.VhostBindAddr)
 	if vhostBindAddr == "" {
 		vhostBindAddr = "127.0.0.1"
@@ -136,9 +255,41 @@ func (s *Server) Run() error {
 	}
 
 	go s.acceptLoop(ln)
+	s.startWireGuardStatsPoll()
 
 	<-s.closeCh
 	return nil
+}
+
+func (s *Server) startWireGuardStatsPoll() {
+	backend, ok := s.wireguardBackend.(wireguard.StatsBackend)
+	if !ok {
+		return
+	}
+	go func() {
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-s.closeCh:
+				return
+			case <-ticker.C:
+				stats, err := backend.PeerStats()
+				if err != nil {
+					log.Debugf("读取 WireGuard peer 统计失败: %v", err)
+					continue
+				}
+				for _, peer := range stats {
+					if peer.LastHandshake.IsZero() {
+						continue
+					}
+					if err := s.wireguardRegistry.RecordPeerStats(peer.PublicKey, peer.LastHandshake, peer.ReceiveBytes, peer.TransmitBytes); err != nil && !errors.Is(err, wireguard.ErrQuotaExceeded) {
+						log.Debugf("保存 WireGuard peer 统计失败: %v", err)
+					}
+				}
+			}
+		}
+	}()
 }
 
 // acceptLoop 接受客户端连接，读取首包类型后分发。
@@ -197,6 +348,17 @@ func (s *Server) handleLogin(conn net.Conn, m *msg.Message) {
 		_ = conn.Close()
 		return
 	}
+	var enrollmentResp msg.Message
+	if strings.TrimSpace(m.WireGuardEnrollmentToken) != "" {
+		var err error
+		enrollmentResp, err = s.enrollWireGuard(m, cfg)
+		if err != nil {
+			log.Warnf("WireGuard 自动注册失败 from %s: %v", remote, err)
+			_ = msg.WriteMsg(conn, &msg.Message{Type: msg.TypeLoginResp, Error: err.Error()})
+			_ = conn.Close()
+			return
+		}
+	}
 
 	runID := util.RandomToken(8)
 	ctl := newControl(s, runID, conn, m)
@@ -218,6 +380,12 @@ func (s *Server) handleLogin(conn net.Conn, m *msg.Message) {
 		RunID:  runID,
 		Server: fmt.Sprintf("%s:%d", cfg.BindAddr, cfg.BindPort),
 	}
+	resp.WireGuardServerKey = enrollmentResp.WireGuardServerKey
+	resp.WireGuardEndpoint = enrollmentResp.WireGuardEndpoint
+	resp.WireGuardAllowedIPs = enrollmentResp.WireGuardAllowedIPs
+	resp.WireGuardAddress4 = enrollmentResp.WireGuardAddress4
+	resp.WireGuardAddress6 = enrollmentResp.WireGuardAddress6
+	resp.WireGuardKeepaliveSeconds = enrollmentResp.WireGuardKeepaliveSeconds
 	if err := msg.WriteMsg(conn, resp); err != nil {
 		log.Errorf("发送登录响应失败: %v", err)
 		s.ctlHub.Unregister(ctl)
@@ -577,5 +745,16 @@ func (s *Server) Close() {
 		_ = s.vhostHTTPS.Close()
 	}
 	s.ctlHub.CloseAll()
+	if s.wireguardNetworkSnapshot != nil {
+		if err := s.wireguardNetworkSnapshot.Restore(context.Background()); err != nil {
+			log.Warnf("恢复 Linux 网络配置失败: %v", err)
+		}
+		s.wireguardNetworkSnapshot = nil
+	}
+	if s.wireguardBackend != nil {
+		if err := s.wireguardBackend.Close(); err != nil {
+			log.Warnf("关闭 WireGuard 数据面失败: %v", err)
+		}
+	}
 	log.Infof("服务端已关闭")
 }

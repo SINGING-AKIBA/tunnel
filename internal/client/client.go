@@ -10,6 +10,7 @@ import (
 	"math/rand"
 	"net"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -17,10 +18,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 	"tunnel/internal/config"
 	"tunnel/internal/log"
 	"tunnel/internal/msg"
 	"tunnel/internal/util"
+	"tunnel/internal/wireguard"
 )
 
 // Version 客户端版本号。
@@ -68,6 +71,12 @@ type Client struct {
 
 	closeCh   chan struct{}
 	closeOnce sync.Once
+
+	wireguardMu        sync.Mutex
+	wireguardClient    *wireguard.Client
+	wireguardBackend   wireguard.ClientBackend
+	wireguardPublicKey string
+	wireguardLastErr   string
 }
 
 // ProxyStatus 单条隧道在客户端侧的运行状态。
@@ -119,6 +128,198 @@ func (c *Client) LastError() string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.lastErr
+}
+
+func closeWireGuardBackend(backend wireguard.ClientBackend) error {
+	if closer, ok := backend.(interface{ Close() error }); ok {
+		return closer.Close()
+	}
+	return nil
+}
+
+// WireGuardStatus 是客户端面板展示用的本地 WireGuard 状态。
+type WireGuardStatus struct {
+	Enabled   bool                  `json:"enabled"`
+	State     wireguard.ClientState `json:"state"`
+	Interface string                `json:"interface"`
+	PublicKey string                `json:"publicKey"`
+	Endpoint  string                `json:"endpoint"`
+	LastError string                `json:"lastError"`
+}
+
+// WireGuardStatus 返回当前本地 WireGuard 会话状态。
+func (c *Client) WireGuardStatus() WireGuardStatus {
+	cfg := c.Config()
+	c.wireguardMu.Lock()
+	defer c.wireguardMu.Unlock()
+	state := wireguard.ClientDisconnected
+	if c.wireguardClient != nil {
+		state = c.wireguardClient.State()
+	}
+	return WireGuardStatus{
+		Enabled:   cfg.WireGuardEnabled,
+		State:     state,
+		Interface: cfg.WireGuardInterface,
+		PublicKey: c.wireguardPublicKey,
+		Endpoint:  cfg.WireGuardEndpoint,
+		LastError: c.wireguardLastErr,
+	}
+}
+
+// ConnectWireGuard 从客户端配置建立原生 WireGuard 会话。
+// 私钥自动生成并写入独立的 0600 key store，普通配置和日志不保存私钥。
+func (c *Client) ConnectWireGuard(ctx context.Context) error {
+	cfg := c.Config()
+	if !cfg.WireGuardEnabled {
+		return errors.New("WireGuard 客户端未启用")
+	}
+	if strings.TrimSpace(cfg.WireGuardServerKey) == "" || strings.TrimSpace(cfg.WireGuardEndpoint) == "" {
+		return errors.New("WireGuard 服务端公钥和 endpoint 不能为空")
+	}
+	interfaceName := strings.TrimSpace(cfg.WireGuardInterface)
+	if interfaceName == "" && runtime.GOOS == "linux" {
+		interfaceName = "wg-tunnel"
+	}
+	backend, err := wireguard.NewClientBackend(interfaceName)
+	if err != nil {
+		return err
+	}
+	privateKey, key, err := c.loadOrCreateWireGuardKey()
+	if err != nil {
+		_ = closeWireGuardBackend(backend)
+		return err
+	}
+	keepalive := time.Duration(cfg.WireGuardKeepaliveSeconds) * time.Second
+	wgClient, err := wireguard.NewClient(backend)
+	if err != nil {
+		_ = closeWireGuardBackend(backend)
+		return err
+	}
+	if err := wgClient.Connect(ctx, wireguard.ClientConfig{
+		InterfaceName: interfaceName,
+		PrivateKey:    privateKey,
+		ServerKey:     cfg.WireGuardServerKey,
+		Endpoint:      cfg.WireGuardEndpoint,
+		AllowedIPs:    append([]string(nil), cfg.WireGuardAllowedIPs...),
+		Address4:      cfg.WireGuardAddress4,
+		Address6:      cfg.WireGuardAddress6,
+		ListenPort:    cfg.WireGuardListenPort,
+		Keepalive:     keepalive,
+	}); err != nil {
+		_ = wgClient.Close(context.Background())
+		_ = closeWireGuardBackend(backend)
+		c.wireguardMu.Lock()
+		c.wireguardLastErr = err.Error()
+		c.wireguardMu.Unlock()
+		return err
+	}
+	c.wireguardMu.Lock()
+	c.wireguardClient = wgClient
+	c.wireguardBackend = backend
+	c.wireguardPublicKey = key.PublicKey().String()
+	c.wireguardLastErr = ""
+	c.wireguardMu.Unlock()
+	return nil
+}
+
+func (c *Client) loadOrCreateWireGuardKey() (string, wgtypes.Key, error) {
+	cfg := c.Config()
+	keyPath := strings.TrimSpace(cfg.WireGuardPrivateKeyPath)
+	if keyPath == "" {
+		keyPath = "wireguard-client.key"
+	}
+	if !filepath.IsAbs(keyPath) {
+		keyPath = filepath.Join(ConfigDir(), keyPath)
+	}
+	store, err := wireguard.NewFileKeyStore(keyPath)
+	if err != nil {
+		return "", wgtypes.Key{}, err
+	}
+	privateKey, err := store.Load()
+	if errors.Is(err, os.ErrNotExist) {
+		key, genErr := wgtypes.GeneratePrivateKey()
+		if genErr != nil {
+			return "", wgtypes.Key{}, genErr
+		}
+		privateKey = key.String()
+		if err := store.Save(privateKey); err != nil {
+			return "", wgtypes.Key{}, err
+		}
+	} else if err != nil {
+		return "", wgtypes.Key{}, fmt.Errorf("读取 WireGuard 私钥失败: %w", err)
+	}
+	key, err := wgtypes.ParseKey(privateKey)
+	if err != nil {
+		return "", wgtypes.Key{}, fmt.Errorf("解析 WireGuard 私钥失败: %w", err)
+	}
+	return privateKey, key, nil
+}
+
+// GenerateWireGuardKey 在独立 0600 key store 中生成新私钥，并返回对应公钥。
+// 连接中的会话不能轮换，避免新旧公钥与服务端登记不一致。
+func (c *Client) GenerateWireGuardKey() (string, error) {
+	c.wireguardMu.Lock()
+	if c.wireguardClient != nil && c.wireguardClient.State() == wireguard.ClientConnected {
+		c.wireguardMu.Unlock()
+		return "", errors.New("请先断开当前 WireGuard 会话")
+	}
+	c.wireguardMu.Unlock()
+
+	cfg := c.Config()
+	keyPath := strings.TrimSpace(cfg.WireGuardPrivateKeyPath)
+	if keyPath == "" {
+		keyPath = "wireguard-client.key"
+	}
+	if !filepath.IsAbs(keyPath) {
+		keyPath = filepath.Join(ConfigDir(), keyPath)
+	}
+	store, err := wireguard.NewFileKeyStore(keyPath)
+	if err != nil {
+		return "", err
+	}
+	key, err := wgtypes.GeneratePrivateKey()
+	if err != nil {
+		return "", err
+	}
+	if err := store.Save(key.String()); err != nil {
+		return "", fmt.Errorf("保存 WireGuard 私钥失败: %w", err)
+	}
+	publicKey := key.PublicKey().String()
+	c.wireguardMu.Lock()
+	c.wireguardPublicKey = publicKey
+	c.wireguardLastErr = ""
+	c.wireguardMu.Unlock()
+	return publicKey, nil
+}
+
+// DisconnectWireGuard 清理本地 WireGuard 接口、地址和路由。
+func (c *Client) DisconnectWireGuard(ctx context.Context) error {
+	c.wireguardMu.Lock()
+	wgClient := c.wireguardClient
+	backend := c.wireguardBackend
+	c.wireguardClient = nil
+	c.wireguardBackend = nil
+	c.wireguardMu.Unlock()
+	if wgClient == nil {
+		return nil
+	}
+	err := wgClient.Disconnect(ctx)
+	closeErr := wgClient.Close(context.Background())
+	if err == nil {
+		err = closeErr
+	}
+	if backend != nil {
+		backendErr := closeWireGuardBackend(backend)
+		if err == nil {
+			err = backendErr
+		}
+	}
+	if err != nil {
+		c.wireguardMu.Lock()
+		c.wireguardLastErr = err.Error()
+		c.wireguardMu.Unlock()
+	}
+	return err
 }
 
 // RunID 当前会话 ID。
@@ -236,6 +437,11 @@ func (c *Client) connectAndRun() error {
 
 	c.setStatus(StatusOnline, "")
 	log.Infof("已连接服务端，runID=%s", c.runID)
+	if c.Config().WireGuardAutoConnect {
+		if err := c.ConnectWireGuard(context.Background()); err != nil {
+			log.Warnf("自动连接 WireGuard 失败: %v", err)
+		}
+	}
 
 	// 上报当前配置中的全部隧道
 	if err := c.reportProxies(); err != nil {
@@ -249,17 +455,30 @@ func (c *Client) connectAndRun() error {
 func (c *Client) login(conn net.Conn) error {
 	cfg := c.store.Get()
 	host := hostname()
+	var wireGuardPublicKey string
+	var err error
+	if strings.TrimSpace(cfg.WireGuardEnrollmentToken) != "" {
+		_, key, keyErr := c.loadOrCreateWireGuardKey()
+		if keyErr != nil {
+			return fmt.Errorf("准备 WireGuard 自动注册密钥失败: %w", keyErr)
+		}
+		wireGuardPublicKey = key.PublicKey().String()
+	}
 
 	_ = conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
-	err := msg.WriteMsg(conn, &msg.Message{
-		Type:       msg.TypeLogin,
-		Token:      cfg.Token,
-		Hostname:   host,
-		OS:         runtime.GOOS,
-		Arch:       runtime.GOARCH,
-		Version:    Version,
-		Timestamp:  time.Now().Unix(),
-		InstanceID: c.instanceID,
+	err = msg.WriteMsg(conn, &msg.Message{
+		Type:                     msg.TypeLogin,
+		Token:                    cfg.Token,
+		Hostname:                 host,
+		OS:                       runtime.GOOS,
+		Arch:                     runtime.GOARCH,
+		Version:                  Version,
+		Timestamp:                time.Now().Unix(),
+		InstanceID:               c.instanceID,
+		WireGuardEnrollmentToken: cfg.WireGuardEnrollmentToken,
+		WireGuardUserID:          cfg.WireGuardUserID,
+		WireGuardDeviceID:        cfg.WireGuardDeviceID,
+		WireGuardPublicKey:       wireGuardPublicKey,
 	})
 	_ = conn.SetWriteDeadline(time.Time{})
 	if err != nil {
@@ -277,6 +496,23 @@ func (c *Client) login(conn net.Conn) error {
 	}
 	if resp.Error != "" {
 		return errors.New(resp.Error)
+	}
+	if resp.WireGuardServerKey != "" {
+		if err := c.store.Update(func(next *config.ClientConfig) {
+			next.WireGuardEnabled = true
+			next.WireGuardAutoConnect = true
+			next.WireGuardServerKey = resp.WireGuardServerKey
+			next.WireGuardEndpoint = resp.WireGuardEndpoint
+			next.WireGuardAllowedIPs = append([]string(nil), resp.WireGuardAllowedIPs...)
+			next.WireGuardAddress4 = resp.WireGuardAddress4
+			next.WireGuardAddress6 = resp.WireGuardAddress6
+			if resp.WireGuardKeepaliveSeconds > 0 {
+				next.WireGuardKeepaliveSeconds = resp.WireGuardKeepaliveSeconds
+			}
+			next.WireGuardEnrollmentToken = ""
+		}); err != nil {
+			return fmt.Errorf("保存 WireGuard 自动配置失败: %w", err)
+		}
 	}
 
 	c.mu.Lock()
@@ -667,6 +903,7 @@ func (c *Client) startWorker() (context.Context, bool) {
 // Close 关闭客户端，并按「会话读取协程 -> 工作连接协程」顺序等待退出。
 func (c *Client) Close() {
 	c.closeOnce.Do(func() {
+		_ = c.DisconnectWireGuard(context.Background())
 		c.workerMu.Lock()
 		c.closing = true
 		close(c.closeCh)

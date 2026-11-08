@@ -93,7 +93,8 @@ sudo -u tunnel ./tunnel-server -gen-config -c /opt/tunnel/server.json
   "maxPortsPerClient": 0,
   "logLevel": "info",
   "vhostHttpPort": 0,
-  "vhostHttpsPort": 0
+  "vhostHttpsPort": 0,
+  "wireguardEndpoint": "vpn.example.com:51820"
 }
 ```
 
@@ -109,6 +110,38 @@ sudo -u tunnel ./tunnel-server -gen-config -c /opt/tunnel/server.json
 | `subDomainHost` | 空 | 域名路由的根域，如 `example.com`。不用域名路由就留空 |
 | `vhostHttpPort` / `vhostHttpsPort` | `0`（关闭） | HTTP/HTTPS 域名路由监听端口，见第五节 |
 | `vhostBindAddr` | `127.0.0.1` | 域名路由监听地址；默认仅本机 Nginx 可访问 |
+| `wireguardInterface` | 空 | WireGuard 服务端接口名；填写后启用 Linux WireGuard backend |
+| `wireguardEndpoint` | 空 | 客户端自动注册后使用的公网 WireGuard 地址，格式为 `域名或 IP:端口` |
+| `wireguardWANInterface` | 空 | NAT 出口网卡，例如 `eth0`；启用 NAT 时必填 |
+| `wireguardEnableForwarding` | `false` | 启用 IPv4/可选 IPv6 转发，并在退出时恢复原值 |
+| `wireguardEnableNAT` | `false` | 通过 nftables 为 WireGuard 地址池配置 masquerade；需要 root/CAP_NET_ADMIN |
+| `wireguardEnableIPv6` | `false` | 同时启用 IPv6 转发和 IPv6 NAT；必须明确开启，不会默认放行 IPv6 |
+
+配置文件中已经移除的历史字段会被当前版本忽略，不会重新启用旧协议；保存配置后这些字段不会写回。
+
+### 客户端自动注册 WireGuard
+
+服务端启动 WireGuard 数据面并配置 `wireguardEndpoint` 后，打开服务端面板的
+“WireGuard 设备”页面，在“创建客户端连接邀请码”中填写用户 ID、设备 ID 和有效期。
+客户端只需填写服务端地址、TCP 控制端口、接入令牌、用户 ID、设备 ID 和一次性邀请码。
+保存后客户端会在本地生成私钥，通过控制连接登记公钥，并自动接收服务端公钥、UDP endpoint、
+隧道地址和 AllowedIPs；不需要再手动复制公钥或填写 WireGuard 参数。
+
+### WireGuard 服务端数据面
+
+要让 WireGuard peer 能访问公网，需要在具备 `CAP_NET_ADMIN` 的 Linux 服务端显式开启转发和 NAT：
+
+```json
+{
+  "wireguardInterface": "wg0",
+  "wireguardWANInterface": "eth0",
+  "wireguardEnableForwarding": true,
+  "wireguardEnableNAT": true,
+  "wireguardEnableIPv6": false
+}
+```
+
+服务端启动时会保存并修改 forwarding sysctl，安装 nftables masquerade 规则；服务端退出时按快照恢复 sysctl 并删除 Tunnel 创建的 NAT 表。NAT backend 使用固定参数和校验后的接口/CIDR，不通过 shell 拼接执行。启用前确认系统已安装 `nft`，服务进程拥有 root 或 `CAP_NET_ADMIN`。IPv6 默认保持关闭，开启前必须同时验证上游路由、DNS 和 Kill Switch。
 
 ### 4. systemd 托管
 
@@ -152,8 +185,7 @@ ssh -L 7500:127.0.0.1:7500 user@your-server
 # 然后本地浏览器打开 http://127.0.0.1:7500
 ```
 
-**VLESS + REALITY 订阅需要外部客户端可访问的 HTTPS URL。** 推荐保持 `dashboardAddr: 127.0.0.1`，
-由同机 Nginx 终止 TLS 并反向代理到面板；不要为了订阅把 7500 直接暴露到公网：
+面板需要远程访问时，建议由同机 Nginx 终止 TLS 并反向代理到面板；不要直接把 7500 端口暴露到公网：
 
 将 `deploy/nginx-tunnel-dashboard.conf` 复制到 Nginx 的 `http` 上下文配置目录
 （常见为 `/etc/nginx/conf.d/tunnel-dashboard.conf`），修改 `server_name` 和证书路径：
@@ -164,11 +196,8 @@ sudo nginx -t && sudo systemctl reload nginx
 ```
 
 配置默认使用独立的 `8444/tcp`，避免与下方 `deploy/nginx-tunnel-stream.conf` 占用的
-`443/tcp` 冲突。它使用 `$http_host` 保留非标准端口；请通过
-`https://panel.example.com:8444` 打开面板并复制订阅 URL。如果 443 未被 Tunnel stream 使用，
-可以将配置中的监听端口改成 443，并使用不带端口的 HTTPS URL。订阅路径单独关闭 Nginx
-access log，避免把 URL 中的 bearer token 写入访问日志。通过 SSH 隧道访问时，
-面板会按浏览器请求的 Host 生成 localhost 地址，不适合外部 v2rayN 使用。
+`443/tcp` 冲突。通过 `https://panel.example.com:8444` 打开管理面板；如果 443 未被 Tunnel stream 使用，
+可以将配置中的监听端口改成 443，并使用不带端口的 HTTPS URL。
 
 必须让面板直接对外监听时，才考虑把 `dashboardAddr` 改为 `0.0.0.0`，**并且**
 仍需在面板前面套一层带 TLS 和认证的反向代理。面板自身是明文 HTTP，直接暴露等于把管理后台挂在公网上。

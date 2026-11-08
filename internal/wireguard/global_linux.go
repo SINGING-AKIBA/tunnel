@@ -1,0 +1,83 @@
+//go:build linux
+
+package wireguard
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+)
+
+type LinuxGlobalBackend struct {
+	routes        *LinuxRouteBackend
+	resolver      *ResolverBackend
+	killswitch    *LinuxKillSwitchManager
+	interfaceName string
+	endpoint      string
+}
+
+func NewLinuxGlobalBackend(interfaceName, endpoint, resolverPath string) (*LinuxGlobalBackend, error) {
+	if interfaceName == "" || endpoint == "" || resolverPath == "" {
+		return nil, errors.New("Linux global backend requires interface, endpoint and resolver path")
+	}
+	resolver, err := NewFileResolverBackend(resolverPath)
+	if err != nil {
+		return nil, err
+	}
+	return &LinuxGlobalBackend{
+		routes:        NewLinuxRouteBackend(),
+		resolver:      resolver,
+		killswitch:    NewLinuxKillSwitchManager(),
+		interfaceName: interfaceName,
+		endpoint:      endpoint,
+	}, nil
+}
+
+func NewLinuxGlobalBackendWithDependencies(interfaceName, endpoint string, routes *LinuxRouteBackend, resolver *ResolverBackend, killswitch *LinuxKillSwitchManager) (*LinuxGlobalBackend, error) {
+	if routes == nil || resolver == nil || killswitch == nil {
+		return nil, errors.New("Linux global backend dependencies are required")
+	}
+	return &LinuxGlobalBackend{routes: routes, resolver: resolver, killswitch: killswitch, interfaceName: interfaceName, endpoint: endpoint}, nil
+}
+
+func (b *LinuxGlobalBackend) Apply(ctx context.Context, plan GlobalPlan) (NetworkSnapshot, error) {
+	if plan.InterfaceName != b.interfaceName {
+		return nil, fmt.Errorf("global plan interface %q does not match backend %q", plan.InterfaceName, b.interfaceName)
+	}
+	if plan.Endpoint.String() != b.endpoint {
+		return nil, fmt.Errorf("global plan endpoint %q does not match backend %q", plan.Endpoint, b.endpoint)
+	}
+	routeSnapshot, err := b.routes.ApplyRoutes(ctx, plan)
+	if err != nil {
+		return nil, err
+	}
+	resolverSnapshot, err := b.resolver.Apply(ctx, plan.DNSServers)
+	if err != nil {
+		_ = routeSnapshot.Restore(context.Background())
+		return nil, err
+	}
+	killSnapshot, err := b.killswitch.Apply(ctx, LinuxKillSwitchConfig{InterfaceName: b.interfaceName, Endpoint: b.endpoint})
+	if err != nil {
+		_ = resolverSnapshot.Restore(context.Background())
+		_ = routeSnapshot.Restore(context.Background())
+		return nil, err
+	}
+	return &linuxGlobalSnapshot{snapshots: []NetworkSnapshot{routeSnapshot, resolverSnapshot, killSnapshot}}, nil
+}
+
+type linuxGlobalSnapshot struct{ snapshots []NetworkSnapshot }
+
+func (s *linuxGlobalSnapshot) Restore(ctx context.Context) error {
+	var firstErr error
+	for i := len(s.snapshots) - 1; i >= 0; i-- {
+		if err := s.snapshots[i].Restore(ctx); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+func parseGlobalEndpoint(value string) (netip.AddrPort, error) {
+	return netip.ParseAddrPort(value)
+}
