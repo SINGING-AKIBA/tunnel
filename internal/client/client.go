@@ -18,12 +18,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 	"tunnel/internal/config"
 	"tunnel/internal/log"
 	"tunnel/internal/msg"
 	"tunnel/internal/util"
 	"tunnel/internal/wireguard"
-	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
 // Version 客户端版本号。
@@ -132,12 +132,12 @@ func (c *Client) LastError() string {
 
 // WireGuardStatus 是客户端面板展示用的本地 WireGuard 状态。
 type WireGuardStatus struct {
-	Enabled   bool                         `json:"enabled"`
-	State     wireguard.ClientState        `json:"state"`
-	Interface string                       `json:"interface"`
-	PublicKey string                       `json:"publicKey"`
-	Endpoint  string                       `json:"endpoint"`
-	LastError string                       `json:"lastError"`
+	Enabled   bool                  `json:"enabled"`
+	State     wireguard.ClientState `json:"state"`
+	Interface string                `json:"interface"`
+	PublicKey string                `json:"publicKey"`
+	Endpoint  string                `json:"endpoint"`
+	LastError string                `json:"lastError"`
 }
 
 // WireGuardStatus 返回当前本地 WireGuard 会话状态。
@@ -150,11 +150,11 @@ func (c *Client) WireGuardStatus() WireGuardStatus {
 		state = c.wireguardClient.State()
 	}
 	return WireGuardStatus{
-		Enabled: cfg.WireGuardEnabled,
-		State: state,
+		Enabled:   cfg.WireGuardEnabled,
+		State:     state,
 		Interface: cfg.WireGuardInterface,
 		PublicKey: c.wireguardPublicKey,
-		Endpoint: cfg.WireGuardEndpoint,
+		Endpoint:  cfg.WireGuardEndpoint,
 		LastError: c.wireguardLastErr,
 	}
 }
@@ -218,14 +218,14 @@ func (c *Client) ConnectWireGuard(ctx context.Context) error {
 	}
 	if err := wgClient.Connect(ctx, wireguard.ClientConfig{
 		InterfaceName: interfaceName,
-		PrivateKey: privateKey,
-		ServerKey: cfg.WireGuardServerKey,
-		Endpoint: cfg.WireGuardEndpoint,
-		AllowedIPs: append([]string(nil), cfg.WireGuardAllowedIPs...),
-		Address4: cfg.WireGuardAddress4,
-		Address6: cfg.WireGuardAddress6,
-		ListenPort: cfg.WireGuardListenPort,
-		Keepalive: keepalive,
+		PrivateKey:    privateKey,
+		ServerKey:     cfg.WireGuardServerKey,
+		Endpoint:      cfg.WireGuardEndpoint,
+		AllowedIPs:    append([]string(nil), cfg.WireGuardAllowedIPs...),
+		Address4:      cfg.WireGuardAddress4,
+		Address6:      cfg.WireGuardAddress6,
+		ListenPort:    cfg.WireGuardListenPort,
+		Keepalive:     keepalive,
 	}); err != nil {
 		_ = wgClient.Close(context.Background())
 		_ = backend.Close()
