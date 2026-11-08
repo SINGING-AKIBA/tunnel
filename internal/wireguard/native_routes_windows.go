@@ -25,10 +25,10 @@ func configureNativeRoutes(name string, prefixes []netip.Prefix) (func() error, 
 		prefix = prefix.Masked()
 		if prefix.Addr().Is4() {
 			ones := prefix.Bits()
+			mask := net.IPv4Mask(byte(ones>>24), byte(ones>>16), byte(ones>>8), byte(ones)).String()
 			if ones < 0 || prefix.Addr().BitLen() != 32 {
 				return nil, fmt.Errorf("native Windows IPv4 route %s has invalid prefix", prefix)
 			}
-			mask = net.IPv4Mask(byte(ones>>24), byte(ones>>16), byte(ones>>8), byte(ones)).String()
 			destination := prefix.Addr().String()
 			if err := exec.Command("route", "ADD", destination, "MASK", mask, "0.0.0.0", "IF", fmt.Sprint(iface.Index)).Run(); err != nil {
 				return nil, fmt.Errorf("add native Windows route %s: %w", prefix, err)
