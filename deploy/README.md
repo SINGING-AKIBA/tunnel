@@ -115,6 +115,8 @@ sudo -u tunnel ./tunnel-server -gen-config -c /opt/tunnel/server.json
 | `wireguardEnableNAT` | `false` | 通过 nftables 为 WireGuard 地址池配置 masquerade；需要 root/CAP_NET_ADMIN |
 | `wireguardEnableIPv6` | `false` | 同时启用 IPv6 转发和 IPv6 NAT；必须明确开启，不会默认放行 IPv6 |
 
+配置文件中已经移除的历史字段会被当前版本忽略，不会重新启用旧协议；保存配置后这些字段不会写回。
+
 ### WireGuard 服务端数据面
 
 要让 WireGuard peer 能访问公网，需要在具备 `CAP_NET_ADMIN` 的 Linux 服务端显式开启转发和 NAT：
