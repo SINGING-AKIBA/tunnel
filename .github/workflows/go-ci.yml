@@ -190,8 +190,7 @@ jobs:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: 0
-        run: go build ./...
- -count=1 -v
+        run: go build ./... -count=1 -v
 
       - name: Verify Linux WireGuard VPN backend
         timeout-minutes: 5
@@ -308,8 +307,7 @@ jobs:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: 0
-        run: go build ./...
- -count=1 -v
+        run: go build ./... -count=1 -v
 
       - name: Check data races
         run: go test -race ./...
