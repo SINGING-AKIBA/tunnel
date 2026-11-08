@@ -18,7 +18,7 @@ type LinuxKillSwitchConfig struct {
 
 type LinuxKillSwitchManager struct {
 	runner NftRunner
-	table string
+	table  string
 }
 
 func NewLinuxKillSwitchManager() *LinuxKillSwitchManager {
