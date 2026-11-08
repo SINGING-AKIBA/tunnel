@@ -105,6 +105,15 @@ func (d *Dashboard) routes() {
 
 }
 
+// requestUsesHTTPS 判断请求是否直接使用 TLS，或经过反向代理转发 HTTPS。
+func requestUsesHTTPS(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	proto := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])
+	return strings.EqualFold(proto, "https")
+}
+
 // ============================================================
 // 鉴权
 // ============================================================
