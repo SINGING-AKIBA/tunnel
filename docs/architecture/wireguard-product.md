@@ -20,6 +20,7 @@ WireGuard 负责成熟的密钥协商、加密和隧道传输。Tunnel 不自研
 - test/integration/wireguard_test.go 已验证 Linux root 环境下，内核 WireGuard UDP 包可以经现有反向 UDP 隧道传输并完成握手。它不是 Tunnel VPN 服务端或跨平台 TUN 客户端。
 - test/integration/wireguard_vpn_backend_test.go 在 CI 的 root Linux 环境中直接创建服务端和客户端内核接口、同步 peer、安装路由并通过 ping 验证 VPN 数据面；本地普通用户环境只执行受保护的跳过路径。
 - ClientSession 将 WireGuard 连接、全局网络策略和应用代理按“隧道→策略→代理”顺序启动，并按相反顺序回滚；Registry.Backup 提供原子 0600 控制面状态备份。
+- 当前分支新增 Windows Wintun 和 macOS utun 的 wireguard-go 原生数据面 backend，负责加密设备、隧道地址和目标网段路由；默认路由、DNS、Kill Switch 和 macOS Network Extension 分发仍需平台专用实现与实机验收。
 - internal/server/vless.go、config.VLESSNode 和相关面板代码主要管理 VLESS 分享链接/订阅；没有形成完整的生产 VPN 控制面。
 - internal/reality、internal/reality/tls、tools/reality-acceptance 和 v2rayN 验收文档属于旧 VLESS/REALITY PoC 路线。
 - 当前仓库使用 Go 1.27，桌面客户端采用浏览器 UI；Windows/macOS/Linux 交叉编译不等于已经具备三平台 TUN、路由或 DNS 能力。
@@ -77,9 +78,9 @@ Linux Tunnel Server
 
 | 能力 | Linux | Windows | macOS |
 |---|---|---|---|
-| WireGuard 内核/系统数据面 | 已实现并有 privileged CI 测试 | 未实现 | 未实现 |
-| 全局路由、DNS、Kill Switch backend | Linux backend 已实现，实机泄漏验收待做 | 未实现 | 未实现 |
-| SOCKS5/HTTP 显式应用代理 | Linux 接口绑定与会话编排已实现 | 仅通用代理核心，未绑定平台隧道 | 仅通用代理核心，未绑定平台隧道 |
+| WireGuard 内核/系统数据面 | 已实现并有 privileged CI 测试 | wireguard-go/Wintun backend 已实现，需管理员实机验证 | wireguard-go/utun backend 已实现，需权限/entitlement 实机验证 |
+| 全局路由、DNS、Kill Switch backend | Linux backend 已实现，实机泄漏验收待做 | 平台适配未完成 | Network Extension/系统 DNS 适配未完成 |
+| SOCKS5/HTTP 显式应用代理 | Linux 接口绑定与会话编排已实现 | 原生隧道已接入，代理接口绑定待实现 | 原生隧道已接入，代理接口绑定待实现 |
 | 按进程透明代理 | 仅评估 | 需 WFP/驱动签名方案 | 需 Network Extension entitlement |
 
 因此，当前实现不能宣称三平台 VPN 已发布；Issue #24/#26/#27/#28 的真实设备、权限、安装和网络证据仍是 P6 清理的硬前置。
