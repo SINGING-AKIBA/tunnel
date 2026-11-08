@@ -196,3 +196,32 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: 0
         run: go build ./...
+
+  package-native:
+    name: Package native clients
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Install packaging tools
+        run: sudo apt-get update && sudo apt-get install -y zip
+
+      - name: Build native client packages
+        run: VERSION=ci bash tools/package-native-clients.sh
+
+      - name: Verify package checksums
+        run: |
+          test -s dist/SHA256SUMS
+          sha256sum --check dist/SHA256SUMS
+          test -s dist/tunnel-linux-amd64.tar.gz
+          test -s dist/tunnel-windows-amd64.zip
+          test -s dist/tunnel-darwin-arm64.tar.gz
