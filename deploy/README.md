@@ -173,8 +173,7 @@ ssh -L 7500:127.0.0.1:7500 user@your-server
 # 然后本地浏览器打开 http://127.0.0.1:7500
 ```
 
-**VLESS + REALITY 订阅需要外部客户端可访问的 HTTPS URL。** 推荐保持 `dashboardAddr: 127.0.0.1`，
-由同机 Nginx 终止 TLS 并反向代理到面板；不要为了订阅把 7500 直接暴露到公网：
+面板需要远程访问时，建议由同机 Nginx 终止 TLS 并反向代理到面板；不要直接把 7500 端口暴露到公网：
 
 将 `deploy/nginx-tunnel-dashboard.conf` 复制到 Nginx 的 `http` 上下文配置目录
 （常见为 `/etc/nginx/conf.d/tunnel-dashboard.conf`），修改 `server_name` 和证书路径：
@@ -185,11 +184,8 @@ sudo nginx -t && sudo systemctl reload nginx
 ```
 
 配置默认使用独立的 `8444/tcp`，避免与下方 `deploy/nginx-tunnel-stream.conf` 占用的
-`443/tcp` 冲突。它使用 `$http_host` 保留非标准端口；请通过
-`https://panel.example.com:8444` 打开面板并复制订阅 URL。如果 443 未被 Tunnel stream 使用，
-可以将配置中的监听端口改成 443，并使用不带端口的 HTTPS URL。订阅路径单独关闭 Nginx
-access log，避免把 URL 中的 bearer token 写入访问日志。通过 SSH 隧道访问时，
-面板会按浏览器请求的 Host 生成 localhost 地址，不适合外部 v2rayN 使用。
+`443/tcp` 冲突。通过 `https://panel.example.com:8444` 打开管理面板；如果 443 未被 Tunnel stream 使用，
+可以将配置中的监听端口改成 443，并使用不带端口的 HTTPS URL。
 
 必须让面板直接对外监听时，才考虑把 `dashboardAddr` 改为 `0.0.0.0`，**并且**
 仍需在面板前面套一层带 TLS 和认证的反向代理。面板自身是明文 HTTP，直接暴露等于把管理后台挂在公网上。

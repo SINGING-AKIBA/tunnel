@@ -25,8 +25,8 @@ func TestProxyTemplatesEndpointReturnsCatalog(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatalf("解析协议模板响应失败: %v", err)
 	}
-	if len(response.Templates) < 25 {
-		t.Fatalf("协议模板目录不完整: got=%d want>=25", len(response.Templates))
+	if len(response.Templates) < 21 {
+		t.Fatalf("协议模板目录不完整: got=%d want>=21", len(response.Templates))
 	}
 	byID := make(map[string]msg.ProxyTemplate, len(response.Templates))
 	for _, template := range response.Templates {
@@ -51,10 +51,6 @@ func TestProxyTemplatesEndpointReturnsCatalog(t *testing.T) {
 		"mqtt":              {"tcp", 1883},
 		"mqtt-tls":          {"tcp", 8883},
 		"minecraft-java":    {"tcp", 25565},
-		"vless-reality-tcp": {"tcp", 443},
-		"vmess-tcp":         {"tcp", 10086},
-		"trojan-tcp":        {"tcp", 443},
-		"shadowsocks-tcp":   {"tcp", 8388},
 		"socks5-tcp":        {"tcp", 1080},
 		"http-proxy-tcp":    {"tcp", 8080},
 		"dns-udp":           {"udp", 53},
