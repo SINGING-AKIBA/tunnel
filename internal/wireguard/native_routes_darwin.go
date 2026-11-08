@@ -11,8 +11,14 @@ import (
 
 func configureNativeRoutes(name string, prefixes []netip.Prefix) (func() error, error) {
 	var restores []func() error
+	rollback := func() {
+		for i := len(restores) - 1; i >= 0; i-- {
+			_ = restores[i]()
+		}
+	}
 	for _, prefix := range prefixes {
 		if prefix.Addr().IsUnspecified() && prefix.Bits() == 0 {
+			rollback()
 			return nil, fmt.Errorf("native macOS backend does not install default routes; use the global policy backend")
 		}
 		prefix = prefix.Masked()
@@ -22,7 +28,7 @@ func configureNativeRoutes(name string, prefixes []netip.Prefix) (func() error, 
 			if ones < 0 || prefix.Addr().BitLen() != 32 {
 				return nil, fmt.Errorf("native macOS IPv4 route %s has invalid prefix", prefix)
 			}
-			mask := net.IPv4Mask(byte(ones>>24), byte(ones>>16), byte(ones>>8), byte(ones)).String()
+			mask := net.IP(net.CIDRMask(ones, 32)).String()
 			destination := prefix.Addr().String()
 			addArgs = []string{"-n", "add", "-inet", "-net", destination, "-netmask", mask, "-interface", name}
 			delArgs = []string{"-n", "delete", "-inet", "-net", destination, "-netmask", mask, "-interface", name}
@@ -32,6 +38,7 @@ func configureNativeRoutes(name string, prefixes []netip.Prefix) (func() error, 
 			delArgs = []string{"-n", "delete", "-inet6", destination, "-interface", name}
 		}
 		if err := exec.Command("route", addArgs...).Run(); err != nil {
+			rollback()
 			return nil, fmt.Errorf("add native macOS route %s: %w", prefix, err)
 		}
 		restores = append(restores, func() error {
