@@ -597,13 +597,13 @@ func (d *Dashboard) handleReload(w http.ResponseWriter, r *http.Request) {
 }
 
 type clientSettingsInput struct {
-	ServerAddr    string `json:"serverAddr"`
-	ServerPort    int    `json:"serverPort"`
-	Token         string `json:"token"`
-	DashboardPort int    `json:"dashboardPort"`
-	DashboardUser string `json:"dashboardUser"`
-	DashboardPwd  string `json:"dashboardPwd"`
-	LogLevel      string `json:"logLevel"`
+	ServerAddr                string   `json:"serverAddr"`
+	ServerPort                int      `json:"serverPort"`
+	Token                     string   `json:"token"`
+	DashboardPort             int      `json:"dashboardPort"`
+	DashboardUser             string   `json:"dashboardUser"`
+	DashboardPwd              string   `json:"dashboardPwd"`
+	LogLevel                  string   `json:"logLevel"`
 	WireGuardEnabled          bool     `json:"wireguardEnabled"`
 	WireGuardInterface        string   `json:"wireguardInterface"`
 	WireGuardPrivateKeyPath   string   `json:"wireguardPrivateKeyPath"`
@@ -714,16 +714,16 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 			ServerAddr: current.ServerAddr, ServerPort: current.ServerPort,
 			Token: current.Token, DashboardPort: current.DashboardPort,
 			DashboardUser: current.DashboardUser, DashboardPwd: current.DashboardPwd,
-			LogLevel: current.LogLevel,
-			WireGuardEnabled: current.WireGuardEnabled,
-			WireGuardInterface: current.WireGuardInterface,
-			WireGuardPrivateKeyPath: current.WireGuardPrivateKeyPath,
-			WireGuardServerKey: current.WireGuardServerKey,
-			WireGuardEndpoint: current.WireGuardEndpoint,
-			WireGuardAllowedIPs: append([]string(nil), current.WireGuardAllowedIPs...),
-			WireGuardAddress4: current.WireGuardAddress4,
-			WireGuardAddress6: current.WireGuardAddress6,
-			WireGuardListenPort: current.WireGuardListenPort,
+			LogLevel:                  current.LogLevel,
+			WireGuardEnabled:          current.WireGuardEnabled,
+			WireGuardInterface:        current.WireGuardInterface,
+			WireGuardPrivateKeyPath:   current.WireGuardPrivateKeyPath,
+			WireGuardServerKey:        current.WireGuardServerKey,
+			WireGuardEndpoint:         current.WireGuardEndpoint,
+			WireGuardAllowedIPs:       append([]string(nil), current.WireGuardAllowedIPs...),
+			WireGuardAddress4:         current.WireGuardAddress4,
+			WireGuardAddress6:         current.WireGuardAddress6,
+			WireGuardListenPort:       current.WireGuardListenPort,
 			WireGuardKeepaliveSeconds: current.WireGuardKeepaliveSeconds,
 		}
 		var incoming clientSettingsInput
