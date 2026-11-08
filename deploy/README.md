@@ -109,6 +109,11 @@ sudo -u tunnel ./tunnel-server -gen-config -c /opt/tunnel/server.json
 | `subDomainHost` | 空 | 域名路由的根域，如 `example.com`。不用域名路由就留空 |
 | `vhostHttpPort` / `vhostHttpsPort` | `0`（关闭） | HTTP/HTTPS 域名路由监听端口，见第五节 |
 | `vhostBindAddr` | `127.0.0.1` | 域名路由监听地址；默认仅本机 Nginx 可访问 |
+| `wireguardInterface` | 空 | WireGuard 服务端接口名；填写后启用 Linux WireGuard backend |
+| `wireguardWANInterface` | 空 | NAT 出口网卡，例如 `eth0`；启用 NAT 时必填 |
+| `wireguardEnableForwarding` | `false` | 启用 IPv4/可选 IPv6 转发，并在退出时恢复原值 |
+| `wireguardEnableNAT` | `false` | 通过 nftables 为 WireGuard 地址池配置 masquerade；需要 root/CAP_NET_ADMIN |
+| `wireguardEnableIPv6` | `false` | 同时启用 IPv6 转发和 IPv6 NAT；必须明确开启，不会默认放行 IPv6 |
 
 ### 4. systemd 托管
 
