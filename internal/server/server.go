@@ -5,6 +5,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -49,10 +50,13 @@ type pendingWork struct {
 
 // Server 服务端实例。
 type Server struct {
-	store               *config.Store[config.ServerConfig]
-	wireguardRegistry   *wireguard.Registry
-	wireguardBackend    wireguard.Backend
-	wireguardBackendErr error
+	store                    *config.Store[config.ServerConfig]
+	wireguardRegistry        *wireguard.Registry
+	wireguardBackend         wireguard.Backend
+	wireguardBackendErr      error
+	wireguardNetwork         *wireguard.LinuxNetworkManager
+	wireguardNetworkErr      error
+	wireguardNetworkSnapshot wireguard.NetworkSnapshot
 
 	bindListener net.Listener
 	vhostHTTP    net.Listener // HTTP 域名路由监听
@@ -90,6 +94,11 @@ func New(store *config.Store[config.ServerConfig]) *Server {
 	}
 	var backend wireguard.Backend
 	var backendErr error
+	var networkManager *wireguard.LinuxNetworkManager
+	var networkErr error
+	if cfg.WireGuardEnableForwarding || cfg.WireGuardEnableNAT {
+		networkManager = wireguard.NewLinuxNetworkManager()
+	}
 	if strings.TrimSpace(cfg.WireGuardInterface) != "" {
 		addresses := make([]string, 0, 2)
 		if strings.TrimSpace(cfg.WireGuardIPv4Address) != "" {
@@ -113,6 +122,8 @@ func New(store *config.Store[config.ServerConfig]) *Server {
 		wireguardRegistry:   registry,
 		wireguardBackend:    backend,
 		wireguardBackendErr: backendErr,
+		wireguardNetwork:    networkManager,
+		wireguardNetworkErr: networkErr,
 		ctlHub:              newControlHub(),
 		pendingWork:         make(map[string]*pendingWork),
 		portUsed:            make(map[portKey]string),
@@ -151,6 +162,27 @@ func (s *Server) Run() error {
 		if err := s.wireguardBackend.Sync(s.wireguardRegistry.Snapshot()); err != nil {
 			return fmt.Errorf("同步 WireGuard peer 失败: %w", err)
 		}
+	}
+	if cfg.WireGuardEnableForwarding || cfg.WireGuardEnableNAT {
+		if s.wireguardNetworkErr != nil {
+			return fmt.Errorf("初始化 Linux 网络 backend 失败: %w", s.wireguardNetworkErr)
+		}
+		if s.wireguardNetwork == nil {
+			return errors.New("Linux 网络 backend 未初始化")
+		}
+		snapshot, err := s.wireguardNetwork.Apply(context.Background(), wireguard.LinuxNetworkConfig{
+			WANInterface:       cfg.WireGuardWANInterface,
+			WireGuardInterface: cfg.WireGuardInterface,
+			IPv4Network:        cfg.WireGuardIPv4Pool,
+			IPv6Network:        cfg.WireGuardIPv6Pool,
+			EnableForwarding:   cfg.WireGuardEnableForwarding || cfg.WireGuardEnableNAT,
+			EnableNAT:          cfg.WireGuardEnableNAT,
+			EnableIPv6:         cfg.WireGuardEnableIPv6,
+		})
+		if err != nil {
+			return fmt.Errorf("应用 Linux 网络配置失败: %w", err)
+		}
+		s.wireguardNetworkSnapshot = snapshot
 	}
 	vhostBindAddr := strings.TrimSpace(cfg.VhostBindAddr)
 	if vhostBindAddr == "" {
@@ -661,6 +693,12 @@ func (s *Server) Close() {
 		_ = s.vhostHTTPS.Close()
 	}
 	s.ctlHub.CloseAll()
+	if s.wireguardNetworkSnapshot != nil {
+		if err := s.wireguardNetworkSnapshot.Restore(context.Background()); err != nil {
+			log.Warnf("恢复 Linux 网络配置失败: %v", err)
+		}
+		s.wireguardNetworkSnapshot = nil
+	}
 	if s.wireguardBackend != nil {
 		if err := s.wireguardBackend.Close(); err != nil {
 			log.Warnf("关闭 WireGuard 数据面失败: %v", err)

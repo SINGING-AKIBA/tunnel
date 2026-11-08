@@ -109,6 +109,27 @@ sudo -u tunnel ./tunnel-server -gen-config -c /opt/tunnel/server.json
 | `subDomainHost` | 空 | 域名路由的根域，如 `example.com`。不用域名路由就留空 |
 | `vhostHttpPort` / `vhostHttpsPort` | `0`（关闭） | HTTP/HTTPS 域名路由监听端口，见第五节 |
 | `vhostBindAddr` | `127.0.0.1` | 域名路由监听地址；默认仅本机 Nginx 可访问 |
+| `wireguardInterface` | 空 | WireGuard 服务端接口名；填写后启用 Linux WireGuard backend |
+| `wireguardWANInterface` | 空 | NAT 出口网卡，例如 `eth0`；启用 NAT 时必填 |
+| `wireguardEnableForwarding` | `false` | 启用 IPv4/可选 IPv6 转发，并在退出时恢复原值 |
+| `wireguardEnableNAT` | `false` | 通过 nftables 为 WireGuard 地址池配置 masquerade；需要 root/CAP_NET_ADMIN |
+| `wireguardEnableIPv6` | `false` | 同时启用 IPv6 转发和 IPv6 NAT；必须明确开启，不会默认放行 IPv6 |
+
+### WireGuard 服务端数据面
+
+要让 WireGuard peer 能访问公网，需要在具备 `CAP_NET_ADMIN` 的 Linux 服务端显式开启转发和 NAT：
+
+```json
+{
+  "wireguardInterface": "wg0",
+  "wireguardWANInterface": "eth0",
+  "wireguardEnableForwarding": true,
+  "wireguardEnableNAT": true,
+  "wireguardEnableIPv6": false
+}
+```
+
+服务端启动时会保存并修改 forwarding sysctl，安装 nftables masquerade 规则；服务端退出时按快照恢复 sysctl 并删除 Tunnel 创建的 NAT 表。NAT backend 使用固定参数和校验后的接口/CIDR，不通过 shell 拼接执行。启用前确认系统已安装 `nft`，服务进程拥有 root 或 `CAP_NET_ADMIN`。IPv6 默认保持关闭，开启前必须同时验证上游路由、DNS 和 Kill Switch。
 
 ### 4. systemd 托管
 

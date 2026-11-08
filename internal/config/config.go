@@ -46,14 +46,18 @@ type ServerConfig struct {
 	VhostHTTPSPort int `json:"vhostHttpsPort"`
 
 	// WireGuard 控制面状态与地址池。空地址池表示不启用对应地址族。
-	WireGuardStatePath      string `json:"wireguardStatePath,omitempty"`
-	WireGuardIPv4Pool       string `json:"wireguardIPv4Pool,omitempty"`
-	WireGuardIPv6Pool       string `json:"wireguardIPv6Pool,omitempty"`
-	WireGuardInterface      string `json:"wireguardInterface,omitempty"`
-	WireGuardPrivateKeyPath string `json:"wireguardPrivateKeyPath,omitempty"`
-	WireGuardListenPort     int    `json:"wireguardListenPort,omitempty"`
-	WireGuardIPv4Address    string `json:"wireguardIPv4Address,omitempty"`
-	WireGuardIPv6Address    string `json:"wireguardIPv6Address,omitempty"`
+	WireGuardStatePath        string `json:"wireguardStatePath,omitempty"`
+	WireGuardIPv4Pool         string `json:"wireguardIPv4Pool,omitempty"`
+	WireGuardIPv6Pool         string `json:"wireguardIPv6Pool,omitempty"`
+	WireGuardInterface        string `json:"wireguardInterface,omitempty"`
+	WireGuardPrivateKeyPath   string `json:"wireguardPrivateKeyPath,omitempty"`
+	WireGuardListenPort       int    `json:"wireguardListenPort,omitempty"`
+	WireGuardIPv4Address      string `json:"wireguardIPv4Address,omitempty"`
+	WireGuardIPv6Address      string `json:"wireguardIPv6Address,omitempty"`
+	WireGuardWANInterface     string `json:"wireguardWANInterface,omitempty"`
+	WireGuardEnableForwarding bool   `json:"wireguardEnableForwarding,omitempty"`
+	WireGuardEnableNAT        bool   `json:"wireguardEnableNAT,omitempty"`
+	WireGuardEnableIPv6       bool   `json:"wireguardEnableIPv6,omitempty"`
 
 	// VLESSNodes 保存由服务端管理的 VLESS + REALITY 订阅节点。
 	// UUID 等订阅凭据只保存在服务端配置文件，不通过客户端控制连接传输。
