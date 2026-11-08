@@ -50,12 +50,12 @@ type pendingWork struct {
 
 // Server 服务端实例。
 type Server struct {
-	store               *config.Store[config.ServerConfig]
-	wireguardRegistry   *wireguard.Registry
-	wireguardBackend    wireguard.Backend
-	wireguardBackendErr error
-	wireguardNetwork *wireguard.LinuxNetworkManager
-	wireguardNetworkErr error
+	store                    *config.Store[config.ServerConfig]
+	wireguardRegistry        *wireguard.Registry
+	wireguardBackend         wireguard.Backend
+	wireguardBackendErr      error
+	wireguardNetwork         *wireguard.LinuxNetworkManager
+	wireguardNetworkErr      error
 	wireguardNetworkSnapshot wireguard.NetworkSnapshot
 
 	bindListener net.Listener
