@@ -52,6 +52,7 @@ type ServerConfig struct {
 	WireGuardInterface        string `json:"wireguardInterface,omitempty"`
 	WireGuardPrivateKeyPath   string `json:"wireguardPrivateKeyPath,omitempty"`
 	WireGuardListenPort       int    `json:"wireguardListenPort,omitempty"`
+	WireGuardEndpoint         string `json:"wireguardEndpoint,omitempty"`
 	WireGuardIPv4Address      string `json:"wireguardIPv4Address,omitempty"`
 	WireGuardIPv6Address      string `json:"wireguardIPv6Address,omitempty"`
 	WireGuardWANInterface     string `json:"wireguardWANInterface,omitempty"`
@@ -117,6 +118,10 @@ type ClientConfig struct {
 	WireGuardAddress6         string   `json:"wireguardAddress6,omitempty"`
 	WireGuardListenPort       int      `json:"wireguardListenPort,omitempty"`
 	WireGuardKeepaliveSeconds int      `json:"wireguardKeepaliveSeconds,omitempty"`
+	WireGuardEnrollmentToken  string   `json:"wireguardEnrollmentToken,omitempty"`
+	WireGuardUserID           string   `json:"wireguardUserId,omitempty"`
+	WireGuardDeviceID         string   `json:"wireguardDeviceId,omitempty"`
+	WireGuardAutoConnect      bool     `json:"wireguardAutoConnect,omitempty"`
 }
 
 // DefaultClientConfig 返回带默认值的客户端配置。
