@@ -58,27 +58,6 @@ type ServerConfig struct {
 	WireGuardEnableForwarding bool   `json:"wireguardEnableForwarding,omitempty"`
 	WireGuardEnableNAT        bool   `json:"wireguardEnableNAT,omitempty"`
 	WireGuardEnableIPv6       bool   `json:"wireguardEnableIPv6,omitempty"`
-
-	// VLESSNodes 保存由服务端管理的 VLESS + REALITY 订阅节点。
-	// UUID 等订阅凭据只保存在服务端配置文件，不通过客户端控制连接传输。
-	VLESSNodes []VLESSNode `json:"vlessNodes,omitempty"`
-	// VLESSSubscriptionToken 是公开订阅 URL 的高熵访问令牌。
-	VLESSSubscriptionToken string `json:"vlessSubscriptionToken,omitempty"`
-}
-
-// VLESSNode 是服务端生成 v2rayN VLESS + REALITY 分享链接所需的节点参数。
-type VLESSNode struct {
-	Name          string `json:"name"`
-	ServerAddress string `json:"serverAddress"`
-	RemotePort    int    `json:"remotePort"`
-	UUID          string `json:"uuid"`
-	Flow          string `json:"flow,omitempty"`
-	ServerName    string `json:"serverName"`
-	PublicKey     string `json:"publicKey"`
-	ShortID       string `json:"shortId,omitempty"`
-	Fingerprint   string `json:"fingerprint"`
-	SpiderX       string `json:"spiderX,omitempty"`
-	Enabled       bool   `json:"enabled"`
 }
 
 // DefaultServerConfig 返回带默认值的服务端配置。
@@ -214,7 +193,6 @@ func cloneConfig[T any](cfg T) T {
 	switch value := any(cfg).(type) {
 	case ServerConfig:
 		clone := value
-		clone.VLESSNodes = append([]VLESSNode(nil), value.VLESSNodes...)
 		return any(clone).(T)
 	case ClientConfig:
 		clone := value

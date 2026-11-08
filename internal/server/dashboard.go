@@ -102,14 +102,15 @@ func (d *Dashboard) routes() {
 	d.mux.HandleFunc("/api/logs", d.auth(d.handleLogs))
 	d.mux.HandleFunc("/api/config", d.auth(d.handleConfig))
 	d.mux.HandleFunc("/api/kick", d.auth(d.handleKick))
+}
 
-	// VLESS + REALITY 节点与 v2rayN 订阅。
-	d.mux.HandleFunc("/api/vless/nodes", d.auth(d.handleVLESSNodes))
-	d.mux.HandleFunc("/api/vless/nodes/save", d.auth(d.handleVLESSNodeSave))
-	d.mux.HandleFunc("/api/vless/nodes/delete", d.auth(d.handleVLESSNodeDelete))
-	d.mux.HandleFunc("/api/vless/subscription/rotate", d.auth(d.handleVLESSSubscriptionRotate))
-	d.mux.HandleFunc("/api/vless/uuid", d.auth(d.handleVLESSUUID))
-	d.mux.HandleFunc("/sub/vless/", d.handleVLESSSubscription)
+// requestUsesHTTPS 判断请求是否直接使用 TLS，或经过反向代理转发 HTTPS。
+func requestUsesHTTPS(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	proto := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])
+	return strings.EqualFold(proto, "https")
 }
 
 // ============================================================
@@ -432,9 +433,6 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 		if view.Token != "" {
 			view.Token = "********"
 		}
-		// 节点 UUID 与订阅令牌仅通过专用的已鉴权 API 管理，不随通用配置接口返回。
-		view.VLESSNodes = nil
-		view.VLESSSubscriptionToken = ""
 		writeJSON(w, http.StatusOK, view)
 	case http.MethodPost:
 		// 请求体限长，避免超大 JSON 吃满内存

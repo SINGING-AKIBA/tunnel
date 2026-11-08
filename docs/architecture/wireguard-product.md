@@ -8,7 +8,7 @@
 
 ## 1. 产品方向
 
-Tunnel 从以 v2rayN/VLESS/REALITY 兼容为目标的尝试，转向自有 WireGuard VPN/代理产品。客户端和服务端由 Tunnel 自己管理，客户端不再依赖 v2rayN 或 Xray。
+Tunnel 已确定为自有 WireGuard VPN/代理产品。客户端和服务端由 Tunnel 自己管理，代理流量统一经过 WireGuard 数据平面。
 
 WireGuard 负责成熟的密钥协商、加密和隧道传输。Tunnel 不自研密码学，不实现“兼容 WireGuard 但不兼容 WireGuard”的私有加密协议。
 
@@ -21,8 +21,6 @@ WireGuard 负责成熟的密钥协商、加密和隧道传输。Tunnel 不自研
 - test/integration/wireguard_vpn_backend_test.go 在 CI 的 root Linux 环境中直接创建服务端和客户端内核接口、同步 peer、安装路由并通过 ping 验证 VPN 数据面；本地普通用户环境只执行受保护的跳过路径。
 - ClientSession 将 WireGuard 连接、全局网络策略和应用代理按“隧道→策略→代理”顺序启动，并按相反顺序回滚；Registry.Backup 提供原子 0600 控制面状态备份。
 - 当前分支新增 Windows Wintun 和 macOS utun 的 wireguard-go 原生数据面 backend，负责加密设备、隧道地址和目标网段路由；默认路由、DNS、Kill Switch 和 macOS Network Extension 分发仍需平台专用实现与实机验收。
-- internal/server/vless.go、config.VLESSNode 和相关面板代码主要管理 VLESS 分享链接/订阅；没有形成完整的生产 VPN 控制面。
-- internal/reality、internal/reality/tls、tools/reality-acceptance 和 v2rayN 验收文档属于旧 VLESS/REALITY PoC 路线。
 - 当前仓库使用 Go 1.27，桌面客户端采用浏览器 UI；Windows/macOS/Linux 交叉编译不等于已经具备三平台 TUN、路由或 DNS 能力。
 
 ## 3. 目标架构
@@ -94,10 +92,8 @@ Linux Tunnel Server
 - 全局模式必须具备幂等网络配置、回滚和 kill switch；客户端崩溃、系统休眠、网络切换、服务端不可达都必须有确定行为。
 - 服务端部署文档必须说明 UDP 监听、防火墙、转发、NAT、CAP_NET_ADMIN、/dev/net/tun、systemd 权限和内核模块要求。
 
-## 6. 旧架构处理
+## 6. 遗留路线处理
 
-- VLESS/v2rayN/REALITY 不再是产品路线。Issue #15 已关闭并由 Epic #23 取代。
-- 旧 VLESS/REALITY 源码、配置、UI、订阅、测试、文档和专用 CI 由 Issue #29 在新 WireGuard 路线验收后清理；清理前禁止继续扩展或作为新部署方案。
 - 已关闭的旧 Issue/PR 是 GitHub 审计历史，不能通过常规 Issue API 物理删除；保留并标注 superseded，而不是伪称已删除。
 - 现有 TCP/UDP/HTTP/HTTPS 反向隧道默认保留，作为独立能力，不与新的 VPN 数据平面混合。任何删除反向隧道功能的决定都需要单独产品确认。
 
@@ -112,7 +108,7 @@ Linux Tunnel Server
 | P3 | #27 | 全局路由、DNS、IPv6、kill switch 与回滚 |
 | P4 | #28 | SOCKS5/HTTP 应用代理及按平台透明分流能力矩阵 |
 | P5 | #30 | 用户/设备配额、流量、限速、审计和运营安全 |
-| P6 | #29 | 清理旧 VLESS/v2rayN/REALITY 实现与依赖 |
+| P6 | #29 | 清理早期兼容性 PoC 与专用依赖 |
 
 执行顺序以 Issue 依赖和 P0 Spike 结论为准。P0 完成前不大规模改代码。
 
