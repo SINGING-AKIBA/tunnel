@@ -54,6 +54,10 @@ type ServerConfig struct {
 	WireGuardListenPort     int    `json:"wireguardListenPort,omitempty"`
 	WireGuardIPv4Address    string `json:"wireguardIPv4Address,omitempty"`
 	WireGuardIPv6Address    string `json:"wireguardIPv6Address,omitempty"`
+	WireGuardWANInterface   string `json:"wireguardWANInterface,omitempty"`
+	WireGuardEnableForwarding bool  `json:"wireguardEnableForwarding,omitempty"`
+	WireGuardEnableNAT        bool  `json:"wireguardEnableNAT,omitempty"`
+	WireGuardEnableIPv6       bool  `json:"wireguardEnableIPv6,omitempty"`
 
 	// VLESSNodes 保存由服务端管理的 VLESS + REALITY 订阅节点。
 	// UUID 等订阅凭据只保存在服务端配置文件，不通过客户端控制连接传输。
