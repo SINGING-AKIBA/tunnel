@@ -185,6 +185,38 @@
       <div class="card" style="margin-top:var(--space-4);padding:0;overflow:hidden">
         <div id="wireguardBody"></div>
       </div>
+
+      <div class="card" style="margin-top:var(--space-4)">
+        <div class="card__head">
+          <div>
+            <div class="card__title">创建客户端连接邀请码</div>
+            <div class="card__sub">用户端只需填写服务端地址、控制端口和这个一次性邀请码。</div>
+          </div>
+        </div>
+        <form id="wireguardEnrollmentForm" novalidate>
+          <div class="form-grid">
+            <div class="field">
+              <label class="field__label" for="wireguardEnrollmentUserID">用户 ID<span class="req">*</span></label>
+              <input class="input" id="wireguardEnrollmentUserID" required placeholder="例如：alice">
+            </div>
+            <div class="field">
+              <label class="field__label" for="wireguardEnrollmentDeviceID">设备 ID<span class="req">*</span></label>
+              <input class="input" id="wireguardEnrollmentDeviceID" required placeholder="例如：alice-laptop">
+            </div>
+            <div class="field">
+              <label class="field__label" for="wireguardEnrollmentTTL">有效期（秒）</label>
+              <input class="input input--mono" id="wireguardEnrollmentTTL" type="number" min="60" max="86400" value="600">
+            </div>
+          </div>
+          <div class="row" style="margin-top:var(--space-4)">
+            <button class="btn btn--primary" type="submit" id="wireguardEnrollmentCreateBtn">生成邀请码</button>
+          </div>
+          <div class="field" style="margin-top:var(--space-4)">
+            <label class="field__label" for="wireguardEnrollmentCode">邀请码（仅显示本次）</label>
+            <input class="input input--mono" id="wireguardEnrollmentCode" readonly placeholder="生成后复制给客户端">
+          </div>
+        </form>
+      </div>
     </section>
 
     <!-- ---------- 配置 ---------- -->
