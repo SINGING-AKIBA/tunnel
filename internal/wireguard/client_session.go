@@ -27,8 +27,8 @@ type ClientSession struct {
 	mu         sync.Mutex
 	connecting bool
 	cancel     context.CancelFunc
-	proxyDone chan error
-	applied  bool
+	proxyDone  chan error
+	applied    bool
 }
 
 // NewClientSession creates a lifecycle coordinator. network and proxy are
