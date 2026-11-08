@@ -56,4 +56,3 @@ func configureNativeRoutes(name string, prefixes []netip.Prefix) (func() error, 
 		return firstErr
 	}, nil
 }
-
