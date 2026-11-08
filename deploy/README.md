@@ -119,6 +119,14 @@ sudo -u tunnel ./tunnel-server -gen-config -c /opt/tunnel/server.json
 
 配置文件中已经移除的历史字段会被当前版本忽略，不会重新启用旧协议；保存配置后这些字段不会写回。
 
+### 客户端自动注册 WireGuard
+
+服务端启动 WireGuard 数据面并配置 `wireguardEndpoint` 后，打开服务端面板的
+“WireGuard 设备”页面，在“创建客户端连接邀请码”中填写用户 ID、设备 ID 和有效期。
+客户端只需填写服务端地址、TCP 控制端口、接入令牌、用户 ID、设备 ID 和一次性邀请码。
+保存后客户端会在本地生成私钥，通过控制连接登记公钥，并自动接收服务端公钥、UDP endpoint、
+隧道地址和 AllowedIPs；不需要再手动复制公钥或填写 WireGuard 参数。
+
 ### WireGuard 服务端数据面
 
 要让 WireGuard peer 能访问公网，需要在具备 `CAP_NET_ADMIN` 的 Linux 服务端显式开启转发和 NAT：
