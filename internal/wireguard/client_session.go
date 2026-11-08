@@ -24,8 +24,9 @@ type ClientSession struct {
 	network *GlobalManager
 	proxy   AppProxyRunner
 
-	mu       sync.Mutex
-	cancel   context.CancelFunc
+	mu         sync.Mutex
+	connecting bool
+	cancel     context.CancelFunc
 	proxyDone chan error
 	applied  bool
 }
@@ -54,13 +55,20 @@ func (s *ClientSession) Connect(ctx context.Context, clientConfig ClientConfig, 
 	}
 
 	s.mu.Lock()
-	if s.cancel != nil {
+	if s.cancel != nil || s.connecting {
 		s.mu.Unlock()
 		return errors.New("client session is already connected")
 	}
+	s.connecting = true
 	s.mu.Unlock()
+	finishConnect := func() {
+		s.mu.Lock()
+		s.connecting = false
+		s.mu.Unlock()
+	}
 
 	if err := s.client.Connect(ctx, clientConfig); err != nil {
+		finishConnect()
 		return err
 	}
 
@@ -74,6 +82,7 @@ func (s *ClientSession) Connect(ctx context.Context, clientConfig ClientConfig, 
 	if s.network != nil {
 		if err := s.network.Apply(ctx, *plan); err != nil {
 			rollback()
+			finishConnect()
 			return fmt.Errorf("apply global network policy: %w", err)
 		}
 		applied = true
@@ -100,8 +109,10 @@ func (s *ClientSession) Connect(ctx context.Context, clientConfig ClientConfig, 
 			<-proxyDone
 		}
 		rollback()
+		finishConnect()
 		return errors.New("client session is already connected")
 	}
+	s.connecting = false
 	s.cancel = proxyCancel
 	s.proxyDone = proxyDone
 	s.applied = applied
