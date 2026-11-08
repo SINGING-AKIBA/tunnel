@@ -628,6 +628,10 @@ type clientSettingsInput struct {
 	WireGuardAddress6         string   `json:"wireguardAddress6"`
 	WireGuardListenPort       int      `json:"wireguardListenPort"`
 	WireGuardKeepaliveSeconds int      `json:"wireguardKeepaliveSeconds"`
+	WireGuardEnrollmentToken  string   `json:"wireguardEnrollmentToken"`
+	WireGuardUserID           string   `json:"wireguardUserId"`
+	WireGuardDeviceID         string   `json:"wireguardDeviceId"`
+	WireGuardAutoConnect      bool     `json:"wireguardAutoConnect"`
 }
 
 // updateClientSettings 仅更新连接与面板设置，保留并发更新的隧道配置。
@@ -688,6 +692,18 @@ func updateClientSettings(store *config.Store[config.ClientConfig], baseline, in
 		if incoming.WireGuardKeepaliveSeconds != baseline.WireGuardKeepaliveSeconds {
 			cfg.WireGuardKeepaliveSeconds = incoming.WireGuardKeepaliveSeconds
 		}
+		if incoming.WireGuardEnrollmentToken != baseline.WireGuardEnrollmentToken {
+			cfg.WireGuardEnrollmentToken = strings.TrimSpace(incoming.WireGuardEnrollmentToken)
+		}
+		if incoming.WireGuardUserID != baseline.WireGuardUserID {
+			cfg.WireGuardUserID = strings.TrimSpace(incoming.WireGuardUserID)
+		}
+		if incoming.WireGuardDeviceID != baseline.WireGuardDeviceID {
+			cfg.WireGuardDeviceID = strings.TrimSpace(incoming.WireGuardDeviceID)
+		}
+		if incoming.WireGuardAutoConnect != baseline.WireGuardAutoConnect {
+			cfg.WireGuardAutoConnect = incoming.WireGuardAutoConnect
+		}
 		needRestart = cfg.DashboardPort != before.DashboardPort
 	})
 	return needRestart, err
@@ -739,6 +755,10 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 			WireGuardAddress6:         current.WireGuardAddress6,
 			WireGuardListenPort:       current.WireGuardListenPort,
 			WireGuardKeepaliveSeconds: current.WireGuardKeepaliveSeconds,
+			WireGuardEnrollmentToken:  current.WireGuardEnrollmentToken,
+			WireGuardUserID:           current.WireGuardUserID,
+			WireGuardDeviceID:         current.WireGuardDeviceID,
+			WireGuardAutoConnect:      current.WireGuardAutoConnect,
 		}
 		var incoming clientSettingsInput
 		if request.Config != nil {
