@@ -115,3 +115,16 @@ func TestNftScriptUsesValidatedCanonicalInputs(t *testing.T) {
 		t.Fatalf("networks: %s", script)
 	}
 }
+
+
+func TestLinuxGlobalBackendRejectsMismatchedPlan(t *testing.T) {
+	backend := &LinuxGlobalBackend{interfaceName: "wg0", endpoint: "198.51.100.10:51820"}
+	plan, err := BuildGlobalPlan(GlobalPolicy{
+		InterfaceName: "tun0", Endpoint: "198.51.100.10:51820",
+		IPv4Tunnel: true, DNSServers: []string{"1.1.1.1"}, KillSwitch: true,
+	})
+	if err != nil { t.Fatal(err) }
+	if _, err := backend.Apply(context.Background(), plan); err == nil {
+		t.Fatal("expected interface mismatch")
+	}
+}
