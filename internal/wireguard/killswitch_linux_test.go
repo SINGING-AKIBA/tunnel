@@ -31,13 +31,19 @@ func TestKillSwitchRestoreUsesDeleteTable(t *testing.T) {
 		return nil
 	}
 	manager, err := NewLinuxKillSwitchManagerWithRunner(runner)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	snapshot, err := manager.Apply(context.Background(), LinuxKillSwitchConfig{
 		InterfaceName: "wg0",
-		Endpoint: "198.51.100.10:51820",
+		Endpoint:      "198.51.100.10:51820",
 	})
-	if err != nil { t.Fatal(err) }
-	if err := snapshot.Restore(context.Background()); err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := snapshot.Restore(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	if len(args) != 4 || args[0] != "delete" || args[1] != "table" || args[3] != "tunnel_killswitch" {
 		t.Fatalf("unexpected restore args: %v", args)
 	}
@@ -45,6 +51,8 @@ func TestKillSwitchRestoreUsesDeleteTable(t *testing.T) {
 
 func mustEndpoint(value string) netip.AddrPort {
 	endpoint, err := netip.ParseAddrPort(value)
-	if err != nil { panic(err) }
+	if err != nil {
+		panic(err)
+	}
 	return endpoint
 }
