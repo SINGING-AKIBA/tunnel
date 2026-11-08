@@ -8,13 +8,13 @@ import (
 )
 
 type LinuxNetworkConfig struct {
-	WANInterface string
+	WANInterface       string
 	WireGuardInterface string
-	IPv4Network string
-	IPv6Network string
-	EnableForwarding bool
-	EnableNAT bool
-	EnableIPv6 bool
+	IPv4Network        string
+	IPv6Network        string
+	EnableForwarding   bool
+	EnableNAT          bool
+	EnableIPv6         bool
 }
 
 type LinuxNetworkManager struct{}
