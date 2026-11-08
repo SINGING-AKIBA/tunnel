@@ -441,6 +441,7 @@ func (r *Registry) saveLocked() error {
 	}
 	return writeRegistryState(r.path, data)
 }
+
 func validatePublicKey(value string) error {
 	decoded, err := base64.StdEncoding.DecodeString(value)
 	if err != nil || len(decoded) != 32 {
