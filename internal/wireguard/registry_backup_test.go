@@ -13,7 +13,7 @@ func TestRegistryBackupRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	created, err := registry.CreateDevice("user-1", "device-1", testPublicKey(41))
+	created, err := registry.CreateDevice("user-1", "device-1", testPublicKeyFor("backup"))
 	if err != nil {
 		t.Fatal(err)
 	}
