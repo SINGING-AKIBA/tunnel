@@ -519,6 +519,9 @@
       document.getElementById('cfgDashboardPwd').value = c.dashboardPwd || '';
       document.getElementById('cfgLogLevel').value = c.logLevel || 'info';
       document.getElementById('cfgWireGuardEnabled').checked = !!c.wireguardEnabled;
+      document.getElementById('cfgWireGuardUserID').value = c.wireguardUserId || '';
+      document.getElementById('cfgWireGuardDeviceID').value = c.wireguardDeviceId || '';
+      document.getElementById('cfgWireGuardEnrollmentToken').value = c.wireguardEnrollmentToken || '';
       document.getElementById('cfgWireGuardInterface').value = c.wireguardInterface || '';
       document.getElementById('cfgWireGuardServerKey').value = c.wireguardServerKey || '';
       document.getElementById('cfgWireGuardEndpoint').value = c.wireguardEndpoint || '';
@@ -574,6 +577,10 @@
       dashboardPwd: document.getElementById('cfgDashboardPwd').value,
       logLevel: document.getElementById('cfgLogLevel').value,
       wireguardEnabled: document.getElementById('cfgWireGuardEnabled').checked,
+      wireguardUserId: document.getElementById('cfgWireGuardUserID').value.trim(),
+      wireguardDeviceId: document.getElementById('cfgWireGuardDeviceID').value.trim(),
+      wireguardEnrollmentToken: document.getElementById('cfgWireGuardEnrollmentToken').value.trim(),
+      wireguardAutoConnect: true,
       wireguardInterface: document.getElementById('cfgWireGuardInterface').value.trim(),
       wireguardPrivateKeyPath: document.getElementById('cfgWireGuardPrivateKeyPath').value.trim(),
       wireguardServerKey: document.getElementById('cfgWireGuardServerKey').value.trim(),
@@ -682,6 +689,10 @@
           config: {
             ...(configBaseline || {}),
             wireguardEnabled: true,
+            wireguardUserId: document.getElementById('cfgWireGuardUserID').value.trim(),
+            wireguardDeviceId: document.getElementById('cfgWireGuardDeviceID').value.trim(),
+            wireguardEnrollmentToken: document.getElementById('cfgWireGuardEnrollmentToken').value.trim(),
+            wireguardAutoConnect: true,
             wireguardInterface: document.getElementById('cfgWireGuardInterface').value.trim(),
             wireguardPrivateKeyPath: document.getElementById('cfgWireGuardPrivateKeyPath').value.trim(),
             wireguardServerKey: document.getElementById('cfgWireGuardServerKey').value.trim(),
