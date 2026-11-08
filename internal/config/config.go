@@ -126,19 +126,33 @@ type ClientConfig struct {
 	DashboardPwd  string           `json:"dashboardPwd"`
 	LogLevel      string           `json:"logLevel"`
 	Proxies       []*msg.ProxyConf `json:"proxies"` // 端口映射列表
+
+	// WireGuard 客户端配置。私钥只保存到 WireGuardPrivateKeyPath，不进入普通配置 JSON。
+	WireGuardEnabled          bool     `json:"wireguardEnabled,omitempty"`
+	WireGuardInterface        string   `json:"wireguardInterface,omitempty"`
+	WireGuardPrivateKeyPath   string   `json:"wireguardPrivateKeyPath,omitempty"`
+	WireGuardServerKey        string   `json:"wireguardServerKey,omitempty"`
+	WireGuardEndpoint         string   `json:"wireguardEndpoint,omitempty"`
+	WireGuardAllowedIPs       []string `json:"wireguardAllowedIps,omitempty"`
+	WireGuardAddress4         string   `json:"wireguardAddress4,omitempty"`
+	WireGuardAddress6         string   `json:"wireguardAddress6,omitempty"`
+	WireGuardListenPort       int      `json:"wireguardListenPort,omitempty"`
+	WireGuardKeepaliveSeconds int      `json:"wireguardKeepaliveSeconds,omitempty"`
 }
 
 // DefaultClientConfig 返回带默认值的客户端配置。
 func DefaultClientConfig() ClientConfig {
 	return ClientConfig{
-		ServerAddr:    "127.0.0.1",
-		ServerPort:    7000,
-		Token:         "",
-		DashboardPort: 7400,
-		DashboardUser: "admin",
-		DashboardPwd:  "",
-		LogLevel:      "info",
-		Proxies:       []*msg.ProxyConf{},
+		ServerAddr:                "127.0.0.1",
+		ServerPort:                7000,
+		Token:                     "",
+		DashboardPort:             7400,
+		DashboardUser:             "admin",
+		DashboardPwd:              "",
+		LogLevel:                  "info",
+		Proxies:                   []*msg.ProxyConf{},
+		WireGuardPrivateKeyPath:   "wireguard-client.key",
+		WireGuardKeepaliveSeconds: 25,
 	}
 }
 
@@ -204,6 +218,7 @@ func cloneConfig[T any](cfg T) T {
 		return any(clone).(T)
 	case ClientConfig:
 		clone := value
+		clone.WireGuardAllowedIPs = append([]string(nil), value.WireGuardAllowedIPs...)
 		clone.Proxies = make([]*msg.ProxyConf, len(value.Proxies))
 		for i, proxy := range value.Proxies {
 			if proxy == nil {

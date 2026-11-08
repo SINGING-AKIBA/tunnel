@@ -40,6 +40,7 @@
     if (name === 'clients') loadClients();
     if (name === 'proxies') loadProxies();
     if (name === 'vless') loadVLESS();
+    if (name === 'wireguard') loadWireGuard();
     if (name === 'config') loadConfig();
     if (name === 'logs') loadLogs();
   }
@@ -423,6 +424,145 @@
     });
   }
 
+  /* ============================================================
+     WireGuard 设备
+     ============================================================ */
+  const wireguardBody = document.getElementById('wireguardBody');
+  const wireguardForm = document.getElementById('wireguardDeviceForm');
+  let wireguardFirst = true;
+
+  function wgField(device, upper, lower) {
+    return device[upper] !== undefined ? device[upper] : (device[lower] !== undefined ? device[lower] : '');
+  }
+
+  async function loadWireGuard() {
+    if (!wireguardBody) return;
+    if (wireguardFirst) {
+      wireguardBody.innerHTML = '<div class="table-wrap">' + A.skeletonRows(3) + '</div>';
+    } else {
+      A.progressStart();
+    }
+    try {
+      const list = await A.api('/api/wireguard/devices');
+      wireguardFirst = false;
+      renderWireGuard(list || []);
+    } catch (err) {
+      wireguardFirst = false;
+      if (handleAuthError(err)) return;
+      wireguardBody.innerHTML = A.errorState({
+        title: 'WireGuard 设备加载失败',
+        desc: '无法读取设备注册表，请确认服务端 WireGuard 控制面已启用',
+        code: 'HTTP ' + (err.code || 'ERR') + ' · ' + err.message,
+      });
+      const retry = wireguardBody.querySelector('[data-retry]');
+      if (retry) retry.addEventListener('click', loadWireGuard);
+    } finally {
+      A.progressEnd();
+    }
+  }
+
+  function renderWireGuard(list) {
+    const navCount = document.getElementById('navWireGuard');
+    if (navCount) navCount.textContent = String(list.length);
+    if (!list.length) {
+      wireguardBody.innerHTML = A.emptyState({
+        icon: 'link',
+        title: '还没有 WireGuard 设备',
+        desc: '在客户端生成密钥后，提交公钥登记第一台设备。',
+      });
+      return;
+    }
+    const rows = list.map((device) => {
+      const id = String(wgField(device, 'ID', 'id'));
+      const user = String(wgField(device, 'UserID', 'userId'));
+      const publicKey = String(wgField(device, 'PublicKey', 'publicKey'));
+      const address4 = String(wgField(device, 'Address4', 'address4') || '—');
+      const address6 = String(wgField(device, 'Address6', 'address6') || '—');
+      const enabled = Boolean(wgField(device, 'Enabled', 'enabled'));
+      const revoked = Boolean(wgField(device, 'RevokedAt', 'revokedAt'));
+      const status = revoked
+        ? '<span class="badge badge--error"><span class="badge__dot"></span>已撤销</span>'
+        : enabled
+          ? '<span class="badge badge--success"><span class="badge__dot"></span>启用</span>'
+          : '<span class="badge badge--warning"><span class="badge__dot"></span>已停用</span>';
+      const actionDisabled = revoked ? ' disabled' : '';
+      return '<tr>' +
+        '<td><div class="strong">' + A.escapeHtml(id) + '</div><div class="muted">' + A.escapeHtml(user) + '</div></td>' +
+        '<td><div class="mono" style="font-size:11px;max-width:260px;overflow:hidden;text-overflow:ellipsis">' + A.escapeHtml(publicKey) + '</div></td>' +
+        '<td><div class="mono">' + A.escapeHtml(address4) + '</div><div class="mono muted">' + A.escapeHtml(address6) + '</div></td>' +
+        '<td>' + status + '</td>' +
+        '<td style="white-space:nowrap">' +
+          '<button class="btn btn--secondary btn--sm" data-wg-action="toggle" data-wg-id="' + A.escapeHtml(id) + '"' + actionDisabled + '>' + (enabled ? '停用' : '启用') + '</button> ' +
+          '<button class="btn btn--secondary btn--sm" data-wg-action="rotate" data-wg-id="' + A.escapeHtml(id) + '"' + actionDisabled + '>轮换公钥</button> ' +
+          '<button class="btn btn--ghost-danger btn--sm" data-wg-action="revoke" data-wg-id="' + A.escapeHtml(id) + '"' + (revoked ? ' disabled' : '') + '>撤销</button>' +
+        '</td>' +
+      '</tr>';
+    }).join('');
+    wireguardBody.innerHTML = '<div class="table-wrap"><table class="ui-table"><thead><tr><th>设备</th><th>公钥</th><th>隧道地址</th><th>状态</th><th>操作</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+  }
+
+  async function mutateWireGuardDevice(deviceID, method, body, successMessage) {
+    try {
+      await A.api('/api/wireguard/devices/' + encodeURIComponent(deviceID), {
+        method,
+        body,
+      });
+      A.toast(successMessage, 'success');
+      await loadWireGuard();
+    } catch (err) {
+      if (!handleAuthError(err)) A.toast('WireGuard 操作失败：' + err.message, 'error');
+    }
+  }
+
+  if (wireguardBody) {
+    wireguardBody.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-wg-action]');
+      if (!button || button.disabled) return;
+      const deviceID = button.dataset.wgId;
+      const action = button.dataset.wgAction;
+      if (action === 'toggle') {
+        const enable = button.textContent.trim() === '启用';
+        mutateWireGuardDevice(deviceID, 'PATCH', { enabled: enable }, enable ? '设备已启用' : '设备已停用');
+      } else if (action === 'rotate') {
+        const publicKey = window.prompt('输入新的 WireGuard 公钥（Base64）');
+        if (publicKey && publicKey.trim()) {
+          mutateWireGuardDevice(deviceID, 'PATCH', { publicKey: publicKey.trim() }, '公钥已轮换');
+        }
+      } else if (action === 'revoke' && window.confirm('撤销后该设备将无法重新建立隧道，确认继续吗？')) {
+        mutateWireGuardDevice(deviceID, 'DELETE', undefined, '设备已撤销');
+      }
+    });
+  }
+
+  if (wireguardForm) {
+    wireguardForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const userID = document.getElementById('wireguardUserID').value.trim();
+      const deviceID = document.getElementById('wireguardDeviceID').value.trim();
+      const publicKey = document.getElementById('wireguardPublicKey').value.trim();
+      if (!userID || !deviceID || !publicKey) {
+        A.toast('用户 ID、设备 ID 和公钥不能为空', 'warning');
+        return;
+      }
+      const button = document.getElementById('wireguardCreateBtn');
+      A.btnLoading(button, true);
+      try {
+        await A.api('/api/wireguard/devices', {
+          method: 'POST',
+          body: { userID, deviceID, publicKey },
+        });
+        A.toast('WireGuard 设备已登记', 'success');
+        wireguardForm.reset();
+        await loadWireGuard();
+      } catch (err) {
+        if (!handleAuthError(err)) A.toast('设备登记失败：' + err.message, 'error');
+      } finally {
+        A.btnLoading(button, false);
+      }
+    });
+    document.getElementById('wireguardClearBtn').addEventListener('click', () => wireguardForm.reset());
+  }
+
   async function loadVLESS() {
     if (!vlessLoaded) vlessNodesBody.innerHTML = '<div class="table-wrap">' + A.skeletonRows(2) + '</div>';
     else A.progressStart();
@@ -714,6 +854,7 @@
     else if (currentView === 'clients' && document.getElementById('autoRefreshClients').checked) loadClients();
     else if (currentView === 'proxies') loadProxies();
     else if (currentView === 'vless') loadVLESS();
+    else if (currentView === 'wireguard') loadWireGuard();
     else if (currentView === 'logs') loadLogs();
   }, 5000);
 
