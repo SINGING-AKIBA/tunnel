@@ -437,6 +437,35 @@
     document.getElementById('wireguardClearBtn').addEventListener('click', () => wireguardForm.reset());
   }
 
+  const wireguardEnrollmentForm = document.getElementById('wireguardEnrollmentForm');
+  if (wireguardEnrollmentForm) {
+    wireguardEnrollmentForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const userId = document.getElementById('wireguardEnrollmentUserID').value.trim();
+      const deviceId = document.getElementById('wireguardEnrollmentDeviceID').value.trim();
+      const ttlSeconds = Number(document.getElementById('wireguardEnrollmentTTL').value) || 600;
+      if (!userId || !deviceId || ttlSeconds < 60 || ttlSeconds > 86400) {
+        A.toast('请输入有效的用户、设备和有效期', 'warning');
+        return;
+      }
+      const button = document.getElementById('wireguardEnrollmentCreateBtn');
+      A.btnLoading(button, true);
+      try {
+        const result = await A.api('/api/wireguard/enrollments', {
+          method: 'POST',
+          body: { userId, deviceId, ttlSeconds },
+        });
+        document.getElementById('wireguardEnrollmentCode').value = result.code || '';
+        if (result.code) A.copyText(result.code);
+        A.toast('邀请码已生成并复制', 'success');
+      } catch (err) {
+        if (!handleAuthError(err)) A.toast('生成邀请码失败：' + err.message, 'error');
+      } finally {
+        A.btnLoading(button, false);
+      }
+    });
+  }
+
 
   /* ============================================================
      配置
