@@ -653,6 +653,25 @@
     }
   }
 
+  document.getElementById('generateWireGuardKeyBtn').addEventListener('click', async () => {
+    if (!window.confirm('生成新密钥会使当前公钥失效，需要重新在服务端登记。确认继续吗？')) return;
+    const btn = document.getElementById('generateWireGuardKeyBtn');
+    A.btnLoading(btn, true);
+    try {
+      const result = await A.api('/api/wireguard/keygen', { method: 'POST' });
+      A.toast('密钥已生成，请复制公钥到服务端设备页面', 'success');
+      await loadWireGuard();
+      if (result.publicKey && navigator.clipboard) {
+        await navigator.clipboard.writeText(result.publicKey);
+        A.toast('公钥已复制到剪贴板', 'success');
+      }
+    } catch (err) {
+      if (!handleAuthError(err)) A.toast('密钥生成失败：' + err.message, 'error');
+    } finally {
+      A.btnLoading(btn, false);
+    }
+  });
+
   document.getElementById('connectWireGuardBtn').addEventListener('click', async () => {
     const btn = document.getElementById('connectWireGuardBtn');
     A.btnLoading(btn, true);
