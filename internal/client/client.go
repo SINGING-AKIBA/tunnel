@@ -250,6 +250,43 @@ func (c *Client) ConnectWireGuard(ctx context.Context) error {
 	return nil
 }
 
+// GenerateWireGuardKey 在独立 0600 key store 中生成新私钥，并返回对应公钥。
+// 连接中的会话不能轮换，避免新旧公钥与服务端登记不一致。
+func (c *Client) GenerateWireGuardKey() (string, error) {
+	c.wireguardMu.Lock()
+	if c.wireguardClient != nil && c.wireguardClient.State() == wireguard.ClientConnected {
+		c.wireguardMu.Unlock()
+		return "", errors.New("请先断开当前 WireGuard 会话")
+	}
+	c.wireguardMu.Unlock()
+
+	cfg := c.Config()
+	keyPath := strings.TrimSpace(cfg.WireGuardPrivateKeyPath)
+	if keyPath == "" {
+		keyPath = "wireguard-client.key"
+	}
+	if !filepath.IsAbs(keyPath) {
+		keyPath = filepath.Join(ConfigDir(), keyPath)
+	}
+	store, err := wireguard.NewFileKeyStore(keyPath)
+	if err != nil {
+		return "", err
+	}
+	key, err := wgtypes.GeneratePrivateKey()
+	if err != nil {
+		return "", err
+	}
+	if err := store.Save(key.String()); err != nil {
+		return "", fmt.Errorf("保存 WireGuard 私钥失败: %w", err)
+	}
+	publicKey := key.PublicKey().String()
+	c.wireguardMu.Lock()
+	c.wireguardPublicKey = publicKey
+	c.wireguardLastErr = ""
+	c.wireguardMu.Unlock()
+	return publicKey, nil
+}
+
 // DisconnectWireGuard 清理本地 WireGuard 接口、地址和路由。
 func (c *Client) DisconnectWireGuard(ctx context.Context) error {
 	c.wireguardMu.Lock()
