@@ -68,31 +68,39 @@ func TestRouteForSpec(t *testing.T) {
 	}
 }
 
-
 type fakeSysctlForNetwork struct {
 	values map[string]string
 	writes map[string]string
 }
+
 func (f *fakeSysctlForNetwork) Read(path string) (string, error) { return f.values[path], nil }
 func (f *fakeSysctlForNetwork) Write(path, value string) error {
-	if f.writes == nil { f.writes = map[string]string{} }
+	if f.writes == nil {
+		f.writes = map[string]string{}
+	}
 	f.writes[path] = value
 	return nil
 }
 
 func TestLinuxForwardingRestoresSysctls(t *testing.T) {
 	store := &fakeSysctlForNetwork{values: map[string]string{
-		"/proc/sys/net/ipv4/ip_forward": "0",
+		"/proc/sys/net/ipv4/ip_forward":          "0",
 		"/proc/sys/net/ipv6/conf/all/forwarding": "0",
 	}}
 	forwarding, err := NewLinuxForwardingWithStore(store)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	snapshot, err := forwarding.Apply(context.Background(), true)
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	if store.writes["/proc/sys/net/ipv4/ip_forward"] != "1" || store.writes["/proc/sys/net/ipv6/conf/all/forwarding"] != "1" {
 		t.Fatalf("writes: %+v", store.writes)
 	}
-	if err := snapshot.Restore(context.Background()); err != nil { t.Fatal(err) }
+	if err := snapshot.Restore(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	if store.writes["/proc/sys/net/ipv4/ip_forward"] != "0" || store.writes["/proc/sys/net/ipv6/conf/all/forwarding"] != "0" {
 		t.Fatalf("restore: %+v", store.writes)
 	}
