@@ -1,6 +1,6 @@
 # Tunnel WireGuard VPN 产品架构与迁移契约
 
-状态：架构契约已确认；P0 决策、Linux 服务端/客户端基础已合并，三平台实机验证和完整 VPN 验收仍未关闭
+状态：架构契约已确认；Linux 服务端/客户端基础、全局网络 backend、应用代理会话编排和备份能力已合并，三平台实机验证和完整 VPN 验收仍未关闭
 决策日期：2026-11-07
 目标平台：Windows、macOS、Linux
 代理模式：全局代理 + 应用代理
@@ -12,12 +12,14 @@ Tunnel 从以 v2rayN/VLESS/REALITY 兼容为目标的尝试，转向自有 WireG
 
 WireGuard 负责成熟的密钥协商、加密和隧道传输。Tunnel 不自研密码学，不实现“兼容 WireGuard 但不兼容 WireGuard”的私有加密协议。
 
-## 2. 仓库现状（master，2026-11-07）
+## 2. 仓库现状（dev，2026-11-08）
 
 - 当前主产品是 Go 反向隧道：一个客户端接入监听器、控制连接和按需工作连接。
 - WireGuard 控制面已包含 peer 注册、地址池、AllowedIPs、撤销、配额、审计、统计和公钥轮换；Linux backend 已能创建接口、配置网关地址和同步 peer。
 - 已有 TCP/UDP/HTTP/HTTPS 端口映射、域名路由、Web 管理面板和桌面模式。
 - test/integration/wireguard_test.go 已验证 Linux root 环境下，内核 WireGuard UDP 包可以经现有反向 UDP 隧道传输并完成握手。它不是 Tunnel VPN 服务端或跨平台 TUN 客户端。
+- test/integration/wireguard_vpn_backend_test.go 在 CI 的 root Linux 环境中直接创建服务端和客户端内核接口、同步 peer、安装路由并通过 ping 验证 VPN 数据面；本地普通用户环境只执行受保护的跳过路径。
+- ClientSession 将 WireGuard 连接、全局网络策略和应用代理按“隧道→策略→代理”顺序启动，并按相反顺序回滚；Registry.Backup 提供原子 0600 控制面状态备份。
 - internal/server/vless.go、config.VLESSNode 和相关面板代码主要管理 VLESS 分享链接/订阅；没有形成完整的生产 VPN 控制面。
 - internal/reality、internal/reality/tls、tools/reality-acceptance 和 v2rayN 验收文档属于旧 VLESS/REALITY PoC 路线。
 - 当前仓库使用 Go 1.27，桌面客户端采用浏览器 UI；Windows/macOS/Linux 交叉编译不等于已经具备三平台 TUN、路由或 DNS 能力。
@@ -70,6 +72,17 @@ Linux Tunnel Server
 - Linux：策略路由、cgroup/eBPF 和本地代理集成。
 
 在平台 Spike 和真实验收完成前，不得宣称三个平台都能透明接管任意应用。UI 必须清晰区分显式代理、系统代理和透明按进程代理。
+
+## 5. 当前平台支持边界
+
+| 能力 | Linux | Windows | macOS |
+|---|---|---|---|
+| WireGuard 内核/系统数据面 | 已实现并有 privileged CI 测试 | 未实现 | 未实现 |
+| 全局路由、DNS、Kill Switch backend | Linux backend 已实现，实机泄漏验收待做 | 未实现 | 未实现 |
+| SOCKS5/HTTP 显式应用代理 | Linux 接口绑定与会话编排已实现 | 仅通用代理核心，未绑定平台隧道 | 仅通用代理核心，未绑定平台隧道 |
+| 按进程透明代理 | 仅评估 | 需 WFP/驱动签名方案 | 需 Network Extension entitlement |
+
+因此，当前实现不能宣称三平台 VPN 已发布；Issue #24/#26/#27/#28 的真实设备、权限、安装和网络证据仍是 P6 清理的硬前置。
 
 ## 5. 安全与运维基线
 
