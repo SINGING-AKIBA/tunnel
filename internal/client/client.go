@@ -130,6 +130,13 @@ func (c *Client) LastError() string {
 	return c.lastErr
 }
 
+func closeWireGuardBackend(backend wireguard.ClientBackend) error {
+	if closer, ok := backend.(interface{ Close() error }); ok {
+		return closer.Close()
+	}
+	return nil
+}
+
 // WireGuardStatus 是客户端面板展示用的本地 WireGuard 状态。
 type WireGuardStatus struct {
 	Enabled   bool                  `json:"enabled"`
@@ -186,34 +193,34 @@ func (c *Client) ConnectWireGuard(ctx context.Context) error {
 	}
 	store, err := wireguard.NewFileKeyStore(keyPath)
 	if err != nil {
-		_ = backend.Close()
+		_ = closeWireGuardBackend(backend)
 		return err
 	}
 	privateKey, err := store.Load()
 	if errors.Is(err, os.ErrNotExist) {
 		key, genErr := wgtypes.GeneratePrivateKey()
 		if genErr != nil {
-			_ = backend.Close()
+			_ = closeWireGuardBackend(backend)
 			return genErr
 		}
 		privateKey = key.String()
 		if err := store.Save(privateKey); err != nil {
-			_ = backend.Close()
+			_ = closeWireGuardBackend(backend)
 			return err
 		}
 	} else if err != nil {
-		_ = backend.Close()
+		_ = closeWireGuardBackend(backend)
 		return fmt.Errorf("读取 WireGuard 私钥失败: %w", err)
 	}
 	key, err := wgtypes.ParseKey(privateKey)
 	if err != nil {
-		_ = backend.Close()
+		_ = closeWireGuardBackend(backend)
 		return fmt.Errorf("解析 WireGuard 私钥失败: %w", err)
 	}
 	keepalive := time.Duration(cfg.WireGuardKeepaliveSeconds) * time.Second
 	wgClient, err := wireguard.NewClient(backend)
 	if err != nil {
-		_ = backend.Close()
+		_ = closeWireGuardBackend(backend)
 		return err
 	}
 	if err := wgClient.Connect(ctx, wireguard.ClientConfig{
@@ -228,7 +235,7 @@ func (c *Client) ConnectWireGuard(ctx context.Context) error {
 		Keepalive:     keepalive,
 	}); err != nil {
 		_ = wgClient.Close(context.Background())
-		_ = backend.Close()
+		_ = closeWireGuardBackend(backend)
 		c.wireguardMu.Lock()
 		c.wireguardLastErr = err.Error()
 		c.wireguardMu.Unlock()
@@ -260,7 +267,7 @@ func (c *Client) DisconnectWireGuard(ctx context.Context) error {
 		err = closeErr
 	}
 	if backend != nil {
-		backendErr := backend.Close()
+		backendErr := closeWireGuardBackend(backend)
 		if err == nil {
 			err = backendErr
 		}
