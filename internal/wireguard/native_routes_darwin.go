@@ -26,6 +26,7 @@ func configureNativeRoutes(name string, prefixes []netip.Prefix) (func() error, 
 		if prefix.Addr().Is4() {
 			ones := prefix.Bits()
 			if ones < 0 || prefix.Addr().BitLen() != 32 {
+				rollback()
 				return nil, fmt.Errorf("native macOS IPv4 route %s has invalid prefix", prefix)
 			}
 			mask := net.IP(net.CIDRMask(ones, 32)).String()
