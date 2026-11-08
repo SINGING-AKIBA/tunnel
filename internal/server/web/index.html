@@ -34,6 +34,9 @@
       </button>
 
       <div class="nav__group">管理</div>
+      <button class="nav__item" data-view="wireguard">
+        <span data-icon="link"></span>WireGuard 设备<span class="nav__count" id="navWireGuard">0</span>
+      </button>
       <button class="nav__item" data-view="vless">
         <span data-icon="link"></span>VLESS 订阅
       </button>
@@ -139,6 +142,51 @@
       </div>
       <div class="card" style="padding:0;overflow:hidden">
         <div id="proxiesBody"></div>
+      </div>
+    </section>
+
+    <!-- ---------- WireGuard 设备 ---------- -->
+    <section class="view hidden" data-view-panel="wireguard">
+      <div class="topbar">
+        <div>
+          <div class="topbar__title">WireGuard 设备</div>
+          <div class="topbar__sub">登记客户端公钥、分配隧道地址并管理设备生命周期</div>
+        </div>
+        <div class="topbar__spacer"></div>
+        <button class="btn btn--secondary btn--sm" data-refresh="wireguard"><span data-icon="refresh"></span>刷新</button>
+      </div>
+
+      <div class="card">
+        <div class="card__head">
+          <div>
+            <div class="card__title">登记设备</div>
+            <div class="card__sub">客户端应先在本机生成密钥，只提交公钥；私钥不会经过服务端页面。</div>
+          </div>
+        </div>
+        <form id="wireguardDeviceForm" novalidate>
+          <div class="form-grid">
+            <div class="field">
+              <label class="field__label" for="wireguardUserID">用户 ID<span class="req">*</span></label>
+              <input class="input" id="wireguardUserID" required placeholder="例如：alice">
+            </div>
+            <div class="field">
+              <label class="field__label" for="wireguardDeviceID">设备 ID<span class="req">*</span></label>
+              <input class="input" id="wireguardDeviceID" required placeholder="例如：alice-laptop">
+            </div>
+            <div class="field" style="grid-column:1/-1">
+              <label class="field__label" for="wireguardPublicKey">WireGuard 公钥<span class="req">*</span></label>
+              <input class="input input--mono" id="wireguardPublicKey" required placeholder="Base64 编码的 32 字节公钥">
+            </div>
+          </div>
+          <div class="row" style="margin-top:var(--space-4)">
+            <button class="btn btn--primary" type="submit" id="wireguardCreateBtn"><span data-icon="plus"></span>登记设备</button>
+            <button class="btn btn--secondary" type="button" id="wireguardClearBtn">清空</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="card" style="margin-top:var(--space-4);padding:0;overflow:hidden">
+        <div id="wireguardBody"></div>
       </div>
     </section>
 
