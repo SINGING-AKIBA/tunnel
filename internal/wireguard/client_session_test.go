@@ -50,7 +50,7 @@ func (s sessionSnapshot) Restore(context.Context) error {
 }
 
 type sessionProxy struct {
-	events *[]string
+	events  *[]string
 	started chan struct{}
 }
 
