@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -56,7 +57,7 @@ func TestLinuxWireGuardVPNBackend(t *testing.T) {
 		InterfaceName:  "wg-tunnel-srv",
 		PrivateKeyPath: privatePath,
 		ListenPort:     51820,
-		Addresses:      []string{"10.250.0.1/24"},
+		Addresses:      []string{"10.250.0.254/24"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -78,7 +79,7 @@ func TestLinuxWireGuardVPNBackend(t *testing.T) {
 		PrivateKey:    clientPrivate.String(),
 		ServerKey:     serverPrivate.PublicKey().String(),
 		Endpoint:      net.JoinHostPort("127.0.0.1", "51820"),
-		AllowedIPs:    []string{"10.250.0.1/32"},
+		AllowedIPs:    []string{"10.250.0.254/32"},
 		Address4:      device.Address4 + "/32",
 		Keepalive:     time.Second,
 	}); err != nil {
@@ -89,17 +90,17 @@ func TestLinuxWireGuardVPNBackend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, routeNetwork, err := net.ParseCIDR("10.250.0.1/32")
+	_, routeNetwork, err := net.ParseCIDR("10.250.0.254/32")
 	if err != nil {
 		t.Fatal(err)
 	}
 	route := &netlink.Route{LinkIndex: link.Attrs().Index, Dst: routeNetwork}
-	if err := netlink.RouteAdd(route); err != nil && !errors.Is(err, os.ErrExist) {
+	if err := netlink.RouteAdd(route); err != nil && !errors.Is(err, syscall.EEXIST) {
 		t.Fatal(err)
 	}
 	defer netlink.RouteDel(route)
 
-	cmd := exec.CommandContext(ctx, "ping", "-c", "1", "-W", "3", "-I", "wg-tunnel-cli", "10.250.0.1")
+	cmd := exec.CommandContext(ctx, "ping", "-c", "1", "-W", "3", "-I", "wg-tunnel-cli", "10.250.0.254")
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("WireGuard backend ping failed: %v\n%s", err, output)
