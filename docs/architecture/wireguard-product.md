@@ -108,6 +108,7 @@ Linux Tunnel Server
 | P3 | #27 | 全局路由、DNS、IPv6、kill switch 与回滚 |
 | P4 | #28 | SOCKS5/HTTP 应用代理及按平台透明分流能力矩阵 |
 | P5 | #30 | 用户/设备配额、流量、限速、审计和运营安全 |
+| P6 | #29 | 清理早期兼容性 PoC 与专用依赖 |
 
 执行顺序以 Issue 依赖和 P0 Spike 结论为准。P0 完成前不大规模改代码。
 
