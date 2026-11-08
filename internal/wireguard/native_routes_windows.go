@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/netip"
 	"os/exec"
-	"strings"
 )
 
 func configureNativeRoutes(name string, prefixes []netip.Prefix) (func() error, error) {
@@ -25,7 +24,6 @@ func configureNativeRoutes(name string, prefixes []netip.Prefix) (func() error, 
 		}
 		prefix = prefix.Masked()
 		if prefix.Addr().Is4() {
-			mask := net.IPMask(prefix.Addr().AsSlice()[0:0]).String()
 			ones := prefix.Bits()
 			if ones < 0 || prefix.Addr().BitLen() != 32 {
 				return nil, fmt.Errorf("native Windows IPv4 route %s has invalid prefix", prefix)
@@ -59,4 +57,3 @@ func configureNativeRoutes(name string, prefixes []netip.Prefix) (func() error, 
 	}, nil
 }
 
-var _ = strings.TrimSpace
