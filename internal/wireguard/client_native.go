@@ -26,12 +26,12 @@ import (
 // Route, DNS, and kill-switch policy remain separate layers. This backend only
 // owns the encrypted WireGuard device and its tunnel addresses.
 type NativeClientBackend struct {
-	mu       sync.Mutex
-	name     string
-	tun      tun.Device
-	device   *device.Device
-	restore  func() error
-	closed   bool
+	mu      sync.Mutex
+	name    string
+	tun     tun.Device
+	device  *device.Device
+	restore func() error
+	closed  bool
 }
 
 func NewNativeClientBackend(interfaceName string) (*NativeClientBackend, error) {
