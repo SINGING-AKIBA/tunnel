@@ -10,11 +10,11 @@ import (
 )
 
 type LinuxGlobalBackend struct {
-	routes *LinuxRouteBackend
-	resolver *ResolverBackend
-	killswitch *LinuxKillSwitchManager
+	routes        *LinuxRouteBackend
+	resolver      *ResolverBackend
+	killswitch    *LinuxKillSwitchManager
 	interfaceName string
-	endpoint string
+	endpoint      string
 }
 
 func NewLinuxGlobalBackend(interfaceName, endpoint, resolverPath string) (*LinuxGlobalBackend, error) {
@@ -22,13 +22,15 @@ func NewLinuxGlobalBackend(interfaceName, endpoint, resolverPath string) (*Linux
 		return nil, errors.New("Linux global backend requires interface, endpoint and resolver path")
 	}
 	resolver, err := NewFileResolverBackend(resolverPath)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	return &LinuxGlobalBackend{
-		routes: NewLinuxRouteBackend(),
-		resolver: resolver,
-		killswitch: NewLinuxKillSwitchManager(),
+		routes:        NewLinuxRouteBackend(),
+		resolver:      resolver,
+		killswitch:    NewLinuxKillSwitchManager(),
 		interfaceName: interfaceName,
-		endpoint: endpoint,
+		endpoint:      endpoint,
 	}, nil
 }
 
@@ -47,7 +49,9 @@ func (b *LinuxGlobalBackend) Apply(ctx context.Context, plan GlobalPlan) (Networ
 		return nil, fmt.Errorf("global plan endpoint %q does not match backend %q", plan.Endpoint, b.endpoint)
 	}
 	routeSnapshot, err := b.routes.ApplyRoutes(ctx, plan)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	resolverSnapshot, err := b.resolver.Apply(ctx, plan.DNSServers)
 	if err != nil {
 		_ = routeSnapshot.Restore(context.Background())
@@ -62,12 +66,14 @@ func (b *LinuxGlobalBackend) Apply(ctx context.Context, plan GlobalPlan) (Networ
 	return &linuxGlobalSnapshot{snapshots: []NetworkSnapshot{routeSnapshot, resolverSnapshot, killSnapshot}}, nil
 }
 
-type linuxGlobalSnapshot struct { snapshots []NetworkSnapshot }
+type linuxGlobalSnapshot struct{ snapshots []NetworkSnapshot }
 
 func (s *linuxGlobalSnapshot) Restore(ctx context.Context) error {
 	var firstErr error
-	for i := len(s.snapshots)-1; i >= 0; i-- {
-		if err := s.snapshots[i].Restore(ctx); err != nil && firstErr == nil { firstErr = err }
+	for i := len(s.snapshots) - 1; i >= 0; i-- {
+		if err := s.snapshots[i].Restore(ctx); err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
 	return firstErr
 }
