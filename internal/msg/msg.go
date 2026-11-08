@@ -102,10 +102,23 @@ type Message struct {
 	// 服务端用它区分「同一客户端重连」与「同主机上的不同客户端」，
 	// 避免后者被误判为重复登录而互相踢除。
 	InstanceID string `json:"instanceId,omitempty"`
+	// WireGuardEnrollmentToken 是一次性设备注册邀请码；只在首次自动注册时使用。
+	WireGuardEnrollmentToken string `json:"wireguardEnrollmentToken,omitempty"`
+	WireGuardUserID          string `json:"wireguardUserId,omitempty"`
+	WireGuardDeviceID        string `json:"wireguardDeviceId,omitempty"`
+	WireGuardPublicKey       string `json:"wireguardPublicKey,omitempty"`
 
 	// LoginResp
 	RunID  string `json:"runId,omitempty"`
 	Server string `json:"server,omitempty"`
+
+	// WireGuard 自动注册响应；私钥永远不通过控制连接返回。
+	WireGuardServerKey        string   `json:"wireguardServerKey,omitempty"`
+	WireGuardEndpoint         string   `json:"wireguardEndpoint,omitempty"`
+	WireGuardAllowedIPs       []string `json:"wireguardAllowedIps,omitempty"`
+	WireGuardAddress4         string   `json:"wireguardAddress4,omitempty"`
+	WireGuardAddress6         string   `json:"wireguardAddress6,omitempty"`
+	WireGuardKeepaliveSeconds int      `json:"wireguardKeepaliveSeconds,omitempty"`
 
 	// Proxy 配置
 	Proxies []*ProxyConf `json:"proxies,omitempty"`

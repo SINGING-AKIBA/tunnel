@@ -57,6 +57,37 @@ func TestRegistryRejectsDuplicateAndRevokes(t *testing.T) {
 	}
 }
 
+func TestRegistryEnrollmentIsOneTimeAndPersistent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	registry, err := NewRegistry(path, "10.246.0.0/29", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, code, err := registry.CreateEnrollment("alice", "alice-laptop", time.Minute)
+	if err != nil || code == "" || view.DeviceID != "alice-laptop" {
+		t.Fatalf("create enrollment = %#v %q %v", view, code, err)
+	}
+	device, err := registry.ConsumeEnrollment(code, "alice", "alice-laptop", testPublicKeyFor("enroll"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if device.UserID != "alice" || device.ID != "alice-laptop" || device.Address4 == "" {
+		t.Fatalf("unexpected enrolled device: %#v", device)
+	}
+	if _, err := registry.ConsumeEnrollment(code, "alice", "alice-laptop", testPublicKeyFor("enroll-2")); err == nil {
+		t.Fatal("enrollment token should be single-use")
+	}
+
+	reloaded, err := NewRegistry(path, "10.246.0.0/29", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := reloaded.Get("alice-laptop")
+	if err != nil || loaded.PublicKey != device.PublicKey {
+		t.Fatalf("enrolled device was not persisted: %#v %v", loaded, err)
+	}
+}
+
 func TestRegistryPoolExhaustion(t *testing.T) {
 	registry, err := NewRegistry("", "10.242.0.0/30", "")
 	if err != nil {

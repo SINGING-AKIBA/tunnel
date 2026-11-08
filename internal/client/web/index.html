@@ -129,6 +129,19 @@
               <label class="field__label"><input type="checkbox" id="cfgWireGuardEnabled"> 启用 WireGuard</label>
             </div>
             <div class="field">
+              <label class="field__label" for="cfgWireGuardUserID">用户 ID</label>
+              <input class="input" id="cfgWireGuardUserID" placeholder="例如：alice">
+            </div>
+            <div class="field">
+              <label class="field__label" for="cfgWireGuardDeviceID">设备 ID</label>
+              <input class="input" id="cfgWireGuardDeviceID" placeholder="例如：alice-laptop">
+            </div>
+            <div class="field" style="grid-column:1/-1">
+              <label class="field__label" for="cfgWireGuardEnrollmentToken">一次性注册邀请码</label>
+              <input class="input input--mono" id="cfgWireGuardEnrollmentToken" placeholder="从服务端面板复制，注册成功后自动清空">
+              <div class="field__hint">填写邀请码后保存配置，客户端会自动生成密钥、登记设备并接收 WireGuard 参数。</div>
+            </div>
+            <div class="field">
               <label class="field__label" for="cfgWireGuardInterface">接口名称</label>
               <input class="input input--mono" id="cfgWireGuardInterface" placeholder="Linux: wg-tunnel；macOS 可留空">
             </div>

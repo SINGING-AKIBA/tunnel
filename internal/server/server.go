@@ -149,6 +149,41 @@ func (s *Server) syncWireGuard(state wireguard.State) error {
 	return s.wireguardBackend.Sync(state)
 }
 
+func (s *Server) enrollWireGuard(m *msg.Message, cfg config.ServerConfig) (msg.Message, error) {
+	if s.wireguardRegistry == nil || s.wireguardBackend == nil {
+		return msg.Message{}, errors.New("WireGuard 服务端数据面未启用")
+	}
+	if strings.TrimSpace(cfg.WireGuardPrivateKeyPath) == "" {
+		return msg.Message{}, errors.New("WireGuard 服务端私钥路径未配置")
+	}
+	if strings.TrimSpace(cfg.WireGuardEndpoint) == "" {
+		return msg.Message{}, errors.New("WireGuard 公网 endpoint 未配置")
+	}
+	serverKey, err := wireguard.PublicKeyFromPrivateKeyFile(cfg.WireGuardPrivateKeyPath)
+	if err != nil {
+		return msg.Message{}, err
+	}
+	if strings.TrimSpace(m.WireGuardUserID) == "" || strings.TrimSpace(m.WireGuardDeviceID) == "" || strings.TrimSpace(m.WireGuardPublicKey) == "" {
+		return msg.Message{}, errors.New("WireGuard 自动注册缺少用户、设备或公钥")
+	}
+	device, err := s.wireguardRegistry.ConsumeEnrollment(m.WireGuardEnrollmentToken, m.WireGuardUserID, m.WireGuardDeviceID, m.WireGuardPublicKey)
+	if err != nil {
+		return msg.Message{}, err
+	}
+	if err := s.syncWireGuard(s.wireguardRegistry.Snapshot()); err != nil {
+		_ = s.wireguardRegistry.Revoke(device.ID)
+		return msg.Message{}, fmt.Errorf("同步 WireGuard peer 失败: %w", err)
+	}
+	return msg.Message{
+		WireGuardServerKey:        serverKey,
+		WireGuardEndpoint:         cfg.WireGuardEndpoint,
+		WireGuardAllowedIPs:       append([]string(nil), device.AllowedIPs...),
+		WireGuardAddress4:         device.Address4,
+		WireGuardAddress6:         device.Address6,
+		WireGuardKeepaliveSeconds: 25,
+	}, nil
+}
+
 // Run 启动所有监听并阻塞运行，直到出错或被 Close。
 func (s *Server) Run() error {
 	cfg := s.store.Get()
@@ -313,6 +348,17 @@ func (s *Server) handleLogin(conn net.Conn, m *msg.Message) {
 		_ = conn.Close()
 		return
 	}
+	var enrollmentResp msg.Message
+	if strings.TrimSpace(m.WireGuardEnrollmentToken) != "" {
+		var err error
+		enrollmentResp, err = s.enrollWireGuard(m, cfg)
+		if err != nil {
+			log.Warnf("WireGuard 自动注册失败 from %s: %v", remote, err)
+			_ = msg.WriteMsg(conn, &msg.Message{Type: msg.TypeLoginResp, Error: err.Error()})
+			_ = conn.Close()
+			return
+		}
+	}
 
 	runID := util.RandomToken(8)
 	ctl := newControl(s, runID, conn, m)
@@ -334,6 +380,12 @@ func (s *Server) handleLogin(conn net.Conn, m *msg.Message) {
 		RunID:  runID,
 		Server: fmt.Sprintf("%s:%d", cfg.BindAddr, cfg.BindPort),
 	}
+	resp.WireGuardServerKey = enrollmentResp.WireGuardServerKey
+	resp.WireGuardEndpoint = enrollmentResp.WireGuardEndpoint
+	resp.WireGuardAllowedIPs = enrollmentResp.WireGuardAllowedIPs
+	resp.WireGuardAddress4 = enrollmentResp.WireGuardAddress4
+	resp.WireGuardAddress6 = enrollmentResp.WireGuardAddress6
+	resp.WireGuardKeepaliveSeconds = enrollmentResp.WireGuardKeepaliveSeconds
 	if err := msg.WriteMsg(conn, resp); err != nil {
 		log.Errorf("发送登录响应失败: %v", err)
 		s.ctlHub.Unregister(ctl)

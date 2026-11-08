@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 )
 
 type API struct {
@@ -47,6 +48,15 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.userQuota(w, r, strings.TrimPrefix(r.URL.Path, usersPrefix))
 		return
 	}
+	const enrollmentsPrefix = "/api/wireguard/enrollments"
+	if r.URL.Path == enrollmentsPrefix || r.URL.Path == enrollmentsPrefix+"/" {
+		a.enrollments(w, r, "")
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, enrollmentsPrefix+"/") {
+		a.enrollments(w, r, strings.TrimPrefix(r.URL.Path, enrollmentsPrefix+"/"))
+		return
+	}
 	const prefix = "/api/wireguard/devices"
 	if r.URL.Path == prefix || r.URL.Path == prefix+"/" {
 		a.collection(w, r)
@@ -57,6 +67,57 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.NotFound(w, r)
+}
+
+func (a *API) enrollments(w http.ResponseWriter, r *http.Request, id string) {
+	if id != "" && strings.Contains(id, "/") {
+		http.NotFound(w, r)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		if id != "" {
+			http.NotFound(w, r)
+			return
+		}
+		writeJSON(w, http.StatusOK, a.registry.ListEnrollments())
+	case http.MethodPost:
+		if id != "" {
+			http.NotFound(w, r)
+			return
+		}
+		var request struct {
+			UserID     string `json:"userId"`
+			DeviceID   string `json:"deviceId"`
+			TTLSeconds int    `json:"ttlSeconds"`
+		}
+		if !decodeJSON(w, r, &request) {
+			return
+		}
+		ttl := 10 * time.Minute
+		if request.TTLSeconds > 0 {
+			ttl = time.Duration(request.TTLSeconds) * time.Second
+		}
+		view, code, err := a.registry.CreateEnrollment(request.UserID, request.DeviceID, ttl)
+		if err != nil {
+			writeRegistryError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{"code": code, "enrollment": view})
+	case http.MethodDelete:
+		if id == "" {
+			http.Error(w, "enrollment id is required", http.StatusBadRequest)
+			return
+		}
+		if err := a.registry.RevokeEnrollment(id); err != nil {
+			writeRegistryError(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		w.Header().Set("Allow", "GET, POST, DELETE")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
 }
 
 func (a *API) userQuota(w http.ResponseWriter, r *http.Request, userID string) {
