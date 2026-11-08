@@ -102,7 +102,6 @@ func (d *Dashboard) routes() {
 	d.mux.HandleFunc("/api/logs", d.auth(d.handleLogs))
 	d.mux.HandleFunc("/api/config", d.auth(d.handleConfig))
 	d.mux.HandleFunc("/api/kick", d.auth(d.handleKick))
-
 }
 
 // requestUsesHTTPS 判断请求是否直接使用 TLS，或经过反向代理转发 HTTPS。
