@@ -124,14 +124,29 @@ func (b *NativeClientBackend) Connect(ctx context.Context, cfg ClientConfig) err
 		return fmt.Errorf("configure native WireGuard device: %w", err)
 	}
 
-	restore, err := configureNativeInterface(b.name, []string{cfg.Address4, cfg.Address6})
+	restoreAddresses, err := configureNativeInterface(b.name, []string{cfg.Address4, cfg.Address6})
 	if err != nil {
 		cleanup()
 		return fmt.Errorf("configure native WireGuard addresses: %w", err)
 	}
+	restoreRoutes, err := configureNativeRoutes(b.name, allowed)
+	if err != nil {
+		_ = restoreAddresses()
+		cleanup()
+		return fmt.Errorf("configure native WireGuard routes: %w", err)
+	}
 	b.tun = tunnel
 	b.device = engine
-	b.restore = restore
+	b.restore = func() error {
+		var firstErr error
+		if err := restoreRoutes(); err != nil {
+			firstErr = err
+		}
+		if err := restoreAddresses(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		return firstErr
+	}
 	return nil
 }
 
