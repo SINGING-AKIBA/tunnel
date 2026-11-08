@@ -100,7 +100,7 @@ func TestLinuxForwardingRestoresSysctls(t *testing.T) {
 
 func TestNftScriptUsesValidatedCanonicalInputs(t *testing.T) {
 	script := buildNftScript("tunnel", "eth0", "wg0", "10.240.0.0/16", "fd00:240::/48")
-	if !strings.Contains(script, "oifname \\"eth0\\"") || !strings.Contains(script, "masquerade") {
+	if !strings.Contains(script, `oifname "eth0"`) || !strings.Contains(script, "masquerade") {
 		t.Fatalf("script: %s", script)
 	}
 	if !strings.Contains(script, "10.240.0.0/16") || !strings.Contains(script, "fd00:240::/48") {
