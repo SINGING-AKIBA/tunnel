@@ -76,6 +76,7 @@ func (d *Dashboard) routes() {
 	d.mux.HandleFunc("/api/status", d.auth(d.handleStatus))
 	d.mux.HandleFunc("/api/wireguard/status", d.auth(d.handleWireGuardStatus))
 	d.mux.HandleFunc("/api/wireguard/connect", d.auth(d.handleWireGuardConnect))
+	d.mux.HandleFunc("/api/wireguard/keygen", d.auth(d.handleWireGuardKeygen))
 	d.mux.HandleFunc("/api/wireguard/disconnect", d.auth(d.handleWireGuardDisconnect))
 	d.mux.HandleFunc("/api/proxies", d.auth(d.handleProxies))
 	d.mux.HandleFunc("/api/logs", d.auth(d.handleLogs))
@@ -514,6 +515,19 @@ func (d *Dashboard) handleWireGuardStatus(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusOK, d.client.WireGuardStatus())
+}
+
+func (d *Dashboard) handleWireGuardKeygen(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		return
+	}
+	publicKey, err := d.client.GenerateWireGuardKey()
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"publicKey": publicKey})
 }
 
 func (d *Dashboard) handleWireGuardConnect(w http.ResponseWriter, r *http.Request) {
