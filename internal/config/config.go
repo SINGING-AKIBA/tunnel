@@ -58,7 +58,6 @@ type ServerConfig struct {
 	WireGuardEnableForwarding bool   `json:"wireguardEnableForwarding,omitempty"`
 	WireGuardEnableNAT        bool   `json:"wireguardEnableNAT,omitempty"`
 	WireGuardEnableIPv6       bool   `json:"wireguardEnableIPv6,omitempty"`
-
 }
 
 // DefaultServerConfig 返回带默认值的服务端配置。
