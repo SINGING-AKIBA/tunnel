@@ -20,14 +20,14 @@ func configureNativeRoutes(name string, prefixes []netip.Prefix) (func() error, 
 	}
 	var restores []func() error
 	for _, prefix := range prefixes {
-		if prefix.IsUnspecified() {
+		if prefix.Addr().IsUnspecified() && prefix.Bits() == 0 {
 			return nil, fmt.Errorf("native Windows backend does not install default routes; use the global policy backend")
 		}
 		prefix = prefix.Masked()
 		if prefix.Addr().Is4() {
 			mask := net.IPMask(prefix.Addr().AsSlice()[0:0]).String()
-			ones, bits := prefix.Bits()
-			if bits != 32 {
+			ones := prefix.Bits()
+			if ones < 0 || prefix.Addr().BitLen() != 32 {
 				return nil, fmt.Errorf("native Windows IPv4 route %s has invalid prefix", prefix)
 			}
 			mask = net.IPv4Mask(byte(ones>>24), byte(ones>>16), byte(ones>>8), byte(ones)).String()
