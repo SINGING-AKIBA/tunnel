@@ -18,19 +18,27 @@ func configureNativeRoutes(name string, prefixes []netip.Prefix) (func() error, 
 		return nil, fmt.Errorf("find native Windows interface %q: %w", name, err)
 	}
 	var restores []func() error
+	rollback := func() {
+		for i := len(restores) - 1; i >= 0; i-- {
+			_ = restores[i]()
+		}
+	}
 	for _, prefix := range prefixes {
 		if prefix.Addr().IsUnspecified() && prefix.Bits() == 0 {
+			rollback()
 			return nil, fmt.Errorf("native Windows backend does not install default routes; use the global policy backend")
 		}
 		prefix = prefix.Masked()
 		if prefix.Addr().Is4() {
 			ones := prefix.Bits()
-			mask := net.IPv4Mask(byte(ones>>24), byte(ones>>16), byte(ones>>8), byte(ones)).String()
+			mask := net.IP(net.CIDRMask(ones, 32)).String()
 			if ones < 0 || prefix.Addr().BitLen() != 32 {
+				rollback()
 				return nil, fmt.Errorf("native Windows IPv4 route %s has invalid prefix", prefix)
 			}
 			destination := prefix.Addr().String()
 			if err := exec.Command("route", "ADD", destination, "MASK", mask, "0.0.0.0", "IF", fmt.Sprint(iface.Index)).Run(); err != nil {
+				rollback()
 				return nil, fmt.Errorf("add native Windows route %s: %w", prefix, err)
 			}
 			restores = append(restores, func() error {
@@ -40,6 +48,7 @@ func configureNativeRoutes(name string, prefixes []netip.Prefix) (func() error, 
 		}
 		destination := prefix.String()
 		if err := exec.Command("route", "ADD", destination, "IF", fmt.Sprint(iface.Index)).Run(); err != nil {
+			rollback()
 			return nil, fmt.Errorf("add native Windows IPv6 route %s: %w", prefix, err)
 		}
 		restores = append(restores, func() error {
