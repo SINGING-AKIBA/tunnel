@@ -127,4 +127,3 @@ func TestLegacyServerConfigWithoutVhostBindAddrRemainsCompatible(t *testing.T) {
 		t.Fatalf("旧配置未提供的 vhostBindAddr 应保持空值供运行时安全回退，得到 %q", cfg.VhostBindAddr)
 	}
 }
-
