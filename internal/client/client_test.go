@@ -209,7 +209,7 @@ func TestLoginAutoEnrollmentSavesWireGuardConfig(t *testing.T) {
 		serverDone <- msg.WriteMsg(peer, &msg.Message{
 			Type: msg.TypeLoginResp, RunID: "run-1", Server: "server.example:7000",
 			WireGuardServerKey: "server-public-key", WireGuardEndpoint: "server.example:51820",
-			WireGuardAllowedIPs: []string{"10.240.0.1/32"}, WireGuardAddress4: "10.240.1.1",
+			WireGuardAllowedIPs: []string{"10.240.0.1/32"}, WireGuardAddress4: "10.240.1.1/32",
 			WireGuardKeepaliveSeconds: 25,
 		})
 	}()
@@ -224,7 +224,7 @@ func TestLoginAutoEnrollmentSavesWireGuardConfig(t *testing.T) {
 		t.Fatalf("enrollment state not updated: %+v", got)
 	}
 	if got.WireGuardServerKey != "server-public-key" || got.WireGuardEndpoint != "server.example:51820" ||
-		got.WireGuardAddress4 != "10.240.1.1" || len(got.WireGuardAllowedIPs) != 1 {
+		got.WireGuardAddress4 != "10.240.1.1/32" || len(got.WireGuardAllowedIPs) != 1 {
 		t.Fatalf("WireGuard config not saved: %+v", got)
 	}
 }
