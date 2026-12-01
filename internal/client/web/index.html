@@ -126,7 +126,7 @@
         <div class="card__head">
           <div>
             <div class="card__title">快速连接</div>
-            <div class="card__sub">普通用户只需填写服务端信息和一次性邀请码，其余参数由服务端自动下发</div>
+            <div class="card__sub">普通用户只需填写服务端地址、控制端口和一次性邀请码；无需服务端全局令牌</div>
           </div>
         </div>
         <form id="wireguardForm" novalidate>
@@ -140,16 +140,12 @@
               <input class="input input--mono" id="cfgQuickServerPort" type="number" min="1" max="65535" placeholder="7000">
             </div>
             <div class="field">
-              <label class="field__label" for="cfgQuickToken">服务端接入令牌<span class="req">*</span></label>
-              <input class="input input--mono" id="cfgQuickToken" type="password" autocomplete="off" placeholder="由服务端管理员提供；已保存可留空">
-            </div>
-            <div class="field">
               <label class="field__label" for="cfgWireGuardEnrollmentToken">一次性设备邀请码<span class="req">*</span></label>
               <input class="input input--mono" id="cfgWireGuardEnrollmentToken" autocomplete="off" placeholder="粘贴服务端面板生成的邀请码">
             </div>
           </div>
           <div class="field__hint" style="margin-top:var(--space-3)">
-            点击连接后，客户端会在本机生成并保存私钥，服务端根据邀请码识别用户和设备，再自动下发公钥、隧道地址和路由参数。无需手动填写用户 ID、设备 ID 或 WireGuard 公钥。
+            点击连接后，客户端会在本机生成并保存私钥，邀请码用于绑定用户和设备。服务端自动下发 VPN 配置与设备级凭证；无需服务端全局令牌，也无需手动填写用户 ID、设备 ID、公钥或路由参数。
           </div>
           <div class="row" style="margin-top:var(--space-4)">
             <button class="btn btn--primary" type="button" id="connectWireGuardBtn">连接并自动配置</button>
