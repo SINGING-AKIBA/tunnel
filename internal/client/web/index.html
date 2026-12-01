@@ -143,8 +143,18 @@
               <label class="field__label" for="cfgWireGuardEnrollmentToken">一次性设备邀请码<span class="req">*</span></label>
               <input class="input input--mono" id="cfgWireGuardEnrollmentToken" autocomplete="off" placeholder="粘贴服务端面板生成的邀请码">
             </div>
+            <div class="field">
+              <label class="field__label" for="cfgWireGuardMode">代理模式</label>
+              <select class="input" id="cfgWireGuardMode">
+                <option value="app-proxy">应用代理（推荐）</option>
+                <option value="global" id="cfgWireGuardModeGlobal">全局代理（仅 Linux）</option>
+              </select>
+            </div>
           </div>
-          <div class="field__hint" style="margin-top:var(--space-3)">
+          <div class="field__hint" id="wireguardModeHint" style="margin-top:var(--space-3)">
+            应用代理会提供本机 SOCKS5 和 HTTP CONNECT 入口；只需在需要走 VPN 的应用中配置代理，不影响电脑上的其他应用。
+          </div>
+          <div class="field__hint" style="margin-top:var(--space-2)">
             点击连接后，客户端会在本机生成并保存私钥，邀请码用于绑定用户和设备。服务端自动下发 VPN 配置与设备级凭证；无需服务端全局令牌，也无需手动填写用户 ID、设备 ID、公钥或路由参数。
           </div>
           <div class="row" style="margin-top:var(--space-4)">
