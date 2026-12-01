@@ -119,6 +119,21 @@ sudo -u tunnel ./tunnel-server -gen-config -c /opt/tunnel/server.json
 
 配置文件中已经移除的历史字段会被当前版本忽略，不会重新启用旧协议；保存配置后这些字段不会写回。
 
+### 一键生成 WireGuard 服务端配置
+
+在有 WireGuard 内核支持的 Linux 服务器上，安装 `iproute2` 和 `nftables`。
+从二进制所在目录运行，域名换成客户端能访问的域名或 IP：
+
+```bash
+sudo ./tunnel-server -gen-config -c /opt/tunnel/server.json -wireguard-host vpn.example.com
+sudo ./tunnel-server -c /opt/tunnel/server.json
+```
+
+初始化会识别 IPv4 默认出口，生成 WireGuard 私钥、设备状态文件路径、接入令牌和管理面板密码，
+并配置 IPv4 转发及 NAT。默认放行需求为 TCP 7000 和 UDP 51820，请在主机防火墙及云安全组
+放行这两个端口。管理面板仅监听本机。初始化与运行应使用同一账户，运行时需要配置网络的权限。
+已有配置文件时，初始化会拒绝覆盖，可指定新的配置路径单独试用。
+
 ### 客户端自动注册 WireGuard
 
 服务端启动 WireGuard 数据面并配置 `wireguardEndpoint` 后，打开服务端面板的

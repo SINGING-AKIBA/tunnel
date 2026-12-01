@@ -200,7 +200,8 @@ func parseLinkAddress(value string) (*netlink.Addr, error) {
 }
 
 func isMissingLink(err error) bool {
-	return errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENODEV) || errors.Is(err, syscall.ENOENT)
+	var missing netlink.LinkNotFoundError
+	return errors.As(err, &missing) || errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENODEV) || errors.Is(err, syscall.ENOENT)
 }
 
 var _ ClientBackend = (*LinuxClientBackend)(nil)

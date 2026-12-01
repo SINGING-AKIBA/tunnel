@@ -42,7 +42,7 @@ func NewBackend(cfg BackendConfig) (Backend, error) {
 	backend := &LinuxBackend{client: client, name: name}
 	link, err := netlink.LinkByName(name)
 	if err != nil {
-		if !os.IsNotExist(err) && !errors.Is(err, syscall.ENODEV) && !errors.Is(err, syscall.ENOENT) {
+		if !isMissingLink(err) {
 			_ = client.Close()
 			return nil, fmt.Errorf("inspect wireguard interface %q: %w", name, err)
 		}
