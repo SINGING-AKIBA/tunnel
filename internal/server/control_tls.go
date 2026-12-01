@@ -38,6 +38,16 @@ func (c *replayFirstByteConn) Read(buffer []byte) (int, error) {
 	return c.Conn.Read(buffer)
 }
 
+// CloseWrite preserves TCP half-close semantics through the protocol-sniffing
+// wrapper. Reverse-tunnel streams rely on EOF propagation for uploads and
+// request/response protocols such as FTP.
+func (c *replayFirstByteConn) CloseWrite() error {
+	if conn, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return conn.CloseWrite()
+	}
+	return nil
+}
+
 func (s *Server) ensureControlTLS() error {
 	s.controlTLSOnce.Do(func() {
 		cfg := s.store.Get()
