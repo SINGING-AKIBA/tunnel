@@ -1,6 +1,8 @@
 package server
 
 import (
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,5 +53,34 @@ func TestLoadOrCreateControlTLSRejectsInsecurePrivateKey(t *testing.T) {
 	}
 	if _, _, err := loadOrCreateControlTLS(certPath, keyPath, "vpn.example.test:51820"); err == nil {
 		t.Fatal("expected insecure control TLS private key permissions to be rejected")
+	}
+}
+
+
+func TestReplayFirstByteConnPreservesTCPHalfClose(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	clientConn, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientConn.Close()
+	serverConn, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer serverConn.Close()
+
+	wrapped := &replayFirstByteConn{Conn: serverConn}
+	if err := wrapped.CloseWrite(); err != nil {
+		t.Fatalf("forward TCP CloseWrite: %v", err)
+	}
+	_ = clientConn.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := io.Copy(io.Discard, clientConn); err != nil {
+		t.Fatalf("read after half-close: %v", err)
 	}
 }
