@@ -59,6 +59,7 @@ func TestEnrollWireGuardUsesIdentityBoundToInvitation(t *testing.T) {
 	}, config.ServerConfig{
 		WireGuardPrivateKeyPath: privateKeyPath,
 		WireGuardEndpoint:       "vpn.example.com:51820",
+		WireGuardIPv4Address:    "10.250.0.254/24",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -73,7 +74,9 @@ func TestEnrollWireGuardUsesIdentityBoundToInvitation(t *testing.T) {
 	}
 	if response.WireGuardServerKey != serverPrivate.PublicKey().String() ||
 		response.WireGuardEndpoint != "vpn.example.com:51820" ||
-		response.WireGuardAddress4 != device.Address4 {
+		response.WireGuardAddress4 != device.Address4+"/32" ||
+		len(response.WireGuardAllowedIPs) != 1 ||
+		response.WireGuardAllowedIPs[0] != "10.250.0.254/32" {
 		t.Fatalf("unexpected enrollment response: %+v", response)
 	}
 	if backend.syncCalls != 1 || backend.state.Devices["alice-laptop"].PublicKey != clientPrivate.PublicKey().String() {
