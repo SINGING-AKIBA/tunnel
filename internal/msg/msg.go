@@ -104,6 +104,7 @@ type Message struct {
 	InstanceID string `json:"instanceId,omitempty"`
 	// WireGuardEnrollmentToken 是一次性设备注册邀请码；只在首次自动注册时使用。
 	WireGuardEnrollmentToken string `json:"wireguardEnrollmentToken,omitempty"`
+	WireGuardDeviceToken     string `json:"wireguardDeviceToken,omitempty"`
 	WireGuardUserID          string `json:"wireguardUserId,omitempty"`
 	WireGuardDeviceID        string `json:"wireguardDeviceId,omitempty"`
 	WireGuardPublicKey       string `json:"wireguardPublicKey,omitempty"`
@@ -119,6 +120,7 @@ type Message struct {
 	WireGuardAddress4         string   `json:"wireguardAddress4,omitempty"`
 	WireGuardAddress6         string   `json:"wireguardAddress6,omitempty"`
 	WireGuardKeepaliveSeconds int      `json:"wireguardKeepaliveSeconds,omitempty"`
+	WireGuardOnly              bool     `json:"wireguardOnly,omitempty"`
 
 	// Proxy 配置
 	Proxies []*ProxyConf `json:"proxies,omitempty"`
