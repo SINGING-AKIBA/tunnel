@@ -715,6 +715,12 @@ func (c *Client) login(conn net.Conn) error {
 			if serverFingerprint != "" {
 				next.WireGuardServerFingerprint = serverFingerprint
 			}
+			if resp.WireGuardUserID != "" {
+				next.WireGuardUserID = resp.WireGuardUserID
+			}
+			if resp.WireGuardDeviceID != "" {
+				next.WireGuardDeviceID = resp.WireGuardDeviceID
+			}
 			next.WireGuardOnly = resp.WireGuardOnly
 		}); err != nil {
 			return fmt.Errorf("保存 WireGuard 自动配置失败: %w", err)
