@@ -11,8 +11,8 @@ import (
 func TestSyncWireGuardDisconnectsDisabledDeviceControlSession(t *testing.T) {
 	hub := newControlHub()
 	srv := &Server{
-		ctlHub:    hub,
-		portUsed:  make(map[portKey]string),
+		ctlHub:           hub,
+		portUsed:         make(map[portKey]string),
 		wireguardBackend: &captureWireGuardBackend{},
 	}
 	previous := wireguard.State{
