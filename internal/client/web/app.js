@@ -651,7 +651,9 @@
       '<tr><td style="width:150px">状态</td><td><span class="badge ' + meta[1] + '">' + meta[0] + '</span></td></tr>' +
       '<tr><td>接口</td><td class="mono">' + A.escapeHtml(status.interface || '—') + '</td></tr>' +
       '<tr><td>服务端 endpoint</td><td class="mono">' + A.escapeHtml(status.endpoint || '—') + '</td></tr>' +
-      '<tr><td>本机公钥</td><td><span class="mono">' + A.escapeHtml(status.publicKey || '连接后生成') + '</span></td></tr>' +
+      '<tr><td>本机公钥</td><td><span class="mono">' + A.escapeHtml(status.publicKey || '连接后自动生成') + '</span></td></tr>' +
+      '<tr><td>首次握手</td><td>' + (status.hasHandshake ? A.escapeHtml(new Date(status.lastHandshake).toLocaleString()) : '等待服务端响应') + '</td></tr>' +
+      '<tr><td>接收 / 发送</td><td class="mono">' + Number(status.receiveBytes || 0).toLocaleString() + ' B / ' + Number(status.transmitBytes || 0).toLocaleString() + ' B</td></tr>' +
       (status.lastError ? '<tr><td>最近错误</td><td class="error-text">' + A.escapeHtml(status.lastError) + '</td></tr>' : '') +
       '</tbody></table>';
   }
@@ -726,6 +728,10 @@
         method: 'POST',
         body: { config: nextConfig, baseline: configBaseline },
       });
+      if (!result.reconnecting) {
+        // 配置未变化也允许用户主动重试之前失败的 VPN 握手。
+        await A.api('/api/reload', { method: 'POST' });
+      }
       await loadConfig();
 
       hint.textContent = result.reconnecting
@@ -740,7 +746,7 @@
         renderWireGuardStatus(status);
         if (status.state === 'connected') {
           connected = true;
-          hint.textContent = 'WireGuard 接口已配置，正在等待首次握手并验证数据通道。';
+          hint.textContent = 'WireGuard 已完成首次握手，VPN 数据通道可用。';
           break;
         }
         if (status.state === 'error' && status.lastError) {
@@ -751,7 +757,7 @@
       }
       if (connected) {
         await loadConfig();
-        A.toast('WireGuard 接口已建立', 'success');
+        A.toast('WireGuard 隧道已连接并完成握手', 'success');
       } else if (!hint.textContent.startsWith('VPN 连接失败')) {
         hint.textContent = '请求仍在处理。请检查服务端地址、令牌和邀请码，或稍后刷新状态。';
       }
