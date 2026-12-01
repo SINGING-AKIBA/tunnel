@@ -19,6 +19,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"tunnel/internal/log"
 )
 
 type replayFirstByteConn struct {
