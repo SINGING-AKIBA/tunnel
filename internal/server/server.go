@@ -472,8 +472,10 @@ func (s *Server) handleLogin(conn net.Conn, m *msg.Message) {
 		return
 	}
 	usesWireGuardCredential := hasEnrollment || hasDeviceToken
-	tokenAuthorized := cfg.Token == "" || m.Token == cfg.Token
-	if usesWireGuardCredential && !tokenAuthorized {
+	hasGlobalToken := cfg.Token != "" && m.Token == cfg.Token
+	tokenAuthorized := cfg.Token == "" || hasGlobalToken
+	wireguardOnly := usesWireGuardCredential && !hasGlobalToken
+	if wireguardOnly {
 		if _, ok := conn.(*tls.Conn); !ok {
 			_ = msg.WriteMsg(conn, &msg.Message{
 				Type:  msg.TypeLoginResp,
@@ -491,7 +493,6 @@ func (s *Server) handleLogin(conn net.Conn, m *msg.Message) {
 	}
 
 	var enrollmentResp msg.Message
-	wireguardOnly := usesWireGuardCredential && !tokenAuthorized
 	if usesWireGuardCredential {
 		if allowed, wait := s.wireGuardAuthLimiter.allow(remoteIP); !allowed {
 			_ = msg.WriteMsg(conn, &msg.Message{
