@@ -736,20 +736,14 @@ func updateClientSettings(store *config.Store[config.ClientConfig], baseline, in
 		if incoming.WireGuardMode != baseline.WireGuardMode {
 			cfg.WireGuardMode = strings.TrimSpace(incoming.WireGuardMode)
 		}
-		if incoming.WireGuardProxySOCKS5Addr != baseline.WireGuardProxySOCKS5Addr {
+		if incoming.WireGuardProxySOCKS5Addr != baseline.WireGuardProxySOCKS5Addr && strings.TrimSpace(incoming.WireGuardProxySOCKS5Addr) != "" {
 			cfg.WireGuardProxySOCKS5Addr = strings.TrimSpace(incoming.WireGuardProxySOCKS5Addr)
 		}
-		if incoming.WireGuardProxyHTTPAddr != baseline.WireGuardProxyHTTPAddr {
+		if incoming.WireGuardProxyHTTPAddr != baseline.WireGuardProxyHTTPAddr && strings.TrimSpace(incoming.WireGuardProxyHTTPAddr) != "" {
 			cfg.WireGuardProxyHTTPAddr = strings.TrimSpace(incoming.WireGuardProxyHTTPAddr)
 		}
 		if incoming.WireGuardDNSServers != nil {
 			cfg.WireGuardDNSServers = append([]string(nil), incoming.WireGuardDNSServers...)
-		}
-		if incoming.WireGuardKillSwitch != baseline.WireGuardKillSwitch {
-			cfg.WireGuardKillSwitch = incoming.WireGuardKillSwitch
-		}
-		if incoming.WireGuardIPv6Policy != baseline.WireGuardIPv6Policy {
-			cfg.WireGuardIPv6Policy = strings.TrimSpace(incoming.WireGuardIPv6Policy)
 		}
 		if incoming.WireGuardInterface != baseline.WireGuardInterface {
 			cfg.WireGuardInterface = strings.TrimSpace(incoming.WireGuardInterface)
