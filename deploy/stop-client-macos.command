@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-data_dir="/Library/Application Support/TunnelClient"
+data_dir="$HOME/Library/Application Support/TunnelClient"
 osascript - "$data_dir" <<'APPLESCRIPT'
 on run argv
 	set dataPath to quoted form of (item 1 of argv)
