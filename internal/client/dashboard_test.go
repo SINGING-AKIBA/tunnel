@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"tunnel/internal/config"
@@ -143,5 +145,27 @@ func TestConfigDirUsesXDGConfigHomeOnLinux(t *testing.T) {
 	want := filepath.Join(base, "TunnelClient")
 	if got := ConfigDir(); got != want {
 		t.Fatalf("ConfigDir() = %q, want %q", got, want)
+	}
+}
+
+func TestWriteDashboardAccessInfo(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "tunnel-data")
+	t.Setenv("TUNNEL_HOME", dir)
+	cfg := config.ClientConfig{
+		DashboardPort: 7412,
+		DashboardUser: "local-admin",
+		DashboardPwd:  "local-secret",
+	}
+	if err := WriteDashboardAccessInfo(cfg); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "dashboard-access.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"http://127.0.0.1:7412", "local-admin", "local-secret"} {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("dashboard access file missing %q: %s", want, data)
+		}
 	}
 }
