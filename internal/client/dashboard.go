@@ -729,6 +729,12 @@ func updateClientSettings(store *config.Store[config.ClientConfig], baseline, in
 		}
 		if incoming.WireGuardEnrollmentToken != baseline.WireGuardEnrollmentToken {
 			cfg.WireGuardEnrollmentToken = strings.TrimSpace(incoming.WireGuardEnrollmentToken)
+			if cfg.WireGuardEnrollmentToken != "" {
+				// A new invitation targets a new enrollment; never present the
+				// previous server's device credential to the new server.
+				cfg.WireGuardDeviceToken = ""
+				cfg.WireGuardOnly = false
+			}
 		}
 		if incoming.WireGuardUserID != baseline.WireGuardUserID {
 			cfg.WireGuardUserID = strings.TrimSpace(incoming.WireGuardUserID)
@@ -758,6 +764,9 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 		if view.DashboardPwd != "" {
 			view.DashboardPwd = "********"
 		}
+		// Device credentials are bearer secrets. They are persisted locally and
+		// sent only in the authenticated control login, never echoed to the UI.
+		view.WireGuardDeviceToken = ""
 		writeJSON(w, http.StatusOK, view)
 
 	case http.MethodPost:
