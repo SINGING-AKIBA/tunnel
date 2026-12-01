@@ -1,3 +1,5 @@
+//go:build linux
+
 package integration
 
 import (
@@ -7,27 +9,28 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
-	"github.com/vishvananda/netlink"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 	"tunnel/internal/wireguard"
 )
 
-func logWireGuardDiagnostic(t *testing.T, label string, args ...string) {
-	t.Helper()
-	output, err := exec.Command(args[0], args[1:]...).CombinedOutput()
-	t.Logf("%s (err=%v):\n%s", label, err, strings.TrimSpace(string(output)))
-}
+const (
+	wireGuardServerInterface = "wg-tunnel-srv"
+	wireGuardClientInterface = "wg-tunnel-cli"
+	wireGuardServerAddress   = "10.250.0.254"
+	wireGuardClientAddress   = "10.250.0.1"
+)
 
 func TestLinuxWireGuardVPNBackend(t *testing.T) {
 	if os.Getenv("TUNNEL_REQUIRE_WIREGUARD") != "1" {
 		t.Skip("set TUNNEL_REQUIRE_WIREGUARD=1 to run privileged VPN backend test")
 	}
-	for _, binary := range []string{"id", "ip", "ping"} {
+	for _, binary := range []string{"id", "ip", "wg", "ping"} {
 		if _, err := exec.LookPath(binary); err != nil {
 			t.Fatalf("required command %q unavailable: %v", binary, err)
 		}
@@ -36,6 +39,35 @@ func TestLinuxWireGuardVPNBackend(t *testing.T) {
 	if err != nil || strings.TrimSpace(string(uid)) != "0" {
 		t.Fatal("Linux WireGuard VPN backend test requires root and CAP_NET_ADMIN")
 	}
+
+	// The client must live in a different network namespace. If both peers are
+	// placed in the runner's default namespace, Linux installs local-table routes
+	// for both tunnel addresses and sends the server's reply to loopback instead
+	// of back through the WireGuard peer.
+	namespace := "tunnel-wg-" + strconv.Itoa(os.Getpid())
+	if output, err := runWireGuardCommand("ip", "netns", "add", namespace); err != nil {
+		t.Fatalf("create client network namespace: %v\n%s", err, output)
+	}
+	t.Cleanup(func() { _, _ = runWireGuardCommand("ip", "netns", "del", namespace) })
+
+	const (
+		hostVeth   = "wgvethh"
+		clientVeth = "wgvethc"
+		hostUnderlayIP = "192.0.2.1/30"
+		clientUnderlayIP = "192.0.2.2/30"
+	)
+	if output, err := runWireGuardCommand("ip", "link", "add", hostVeth, "type", "veth", "peer", "name", clientVeth); err != nil {
+		t.Fatalf("create WireGuard test veth pair: %v\n%s", err, output)
+	}
+	t.Cleanup(func() { _, _ = runWireGuardCommand("ip", "link", "del", hostVeth) })
+	if output, err := runWireGuardCommand("ip", "link", "set", clientVeth, "netns", namespace); err != nil {
+		t.Fatalf("move client veth into namespace: %v\n%s", err, output)
+	}
+	requireWireGuardCommand(t, "ip", "addr", "add", hostUnderlayIP, "dev", hostVeth)
+	requireWireGuardCommand(t, "ip", "link", "set", "up", "dev", hostVeth)
+	requireWireGuardCommand(t, "ip", "netns", "exec", namespace, "ip", "link", "set", "up", "dev", "lo")
+	requireWireGuardCommand(t, "ip", "netns", "exec", namespace, "ip", "addr", "add", clientUnderlayIP, "dev", clientVeth)
+	requireWireGuardCommand(t, "ip", "netns", "exec", namespace, "ip", "link", "set", "up", "dev", clientVeth)
 
 	serverPrivate, err := wgtypes.GeneratePrivateKey()
 	if err != nil {
@@ -54,16 +86,20 @@ func TestLinuxWireGuardVPNBackend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if device.Address4 != wireGuardClientAddress {
+		t.Fatalf("unexpected allocated client address %q", device.Address4)
+	}
+
 	privatePath := filepath.Join(t.TempDir(), "server.key")
 	if err := os.WriteFile(privatePath, []byte(serverPrivate.String()+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-
+	listenPort := freeUDPRemotePort(t)
 	serverBackend, err := wireguard.NewBackend(wireguard.BackendConfig{
-		InterfaceName:  "wg-tunnel-srv",
+		InterfaceName:  wireGuardServerInterface,
 		PrivateKeyPath: privatePath,
-		ListenPort:     51820,
-		Addresses:      []string{"10.250.0.254/24"},
+		ListenPort:     listenPort,
+		Addresses:      []string{wireGuardServerAddress + "/24"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -73,63 +109,103 @@ func TestLinuxWireGuardVPNBackend(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	clientBackend, err := wireguard.NewLinuxClientBackend("wg-tunnel-cli")
+	endpoint := net.JoinHostPort("192.0.2.1", strconv.Itoa(listenPort))
+	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer clientBackend.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	child := exec.CommandContext(ctx, "ip", "netns", "exec", namespace,
+		executable, "-test.run=^TestLinuxWireGuardVPNClientNamespace$", "-test.v")
+	child.Env = append(os.Environ(),
+		"TUNNEL_WG_CLIENT_CHILD=1",
+		"TUNNEL_WG_CLIENT_PRIVATE_KEY="+clientPrivate.String(),
+		"TUNNEL_WG_SERVER_PUBLIC_KEY="+serverPrivate.PublicKey().String(),
+		"TUNNEL_WG_SERVER_ENDPOINT="+endpoint,
+		"TUNNEL_WG_CLIENT_ADDRESS="+device.Address4,
+	)
+	output, err := child.CombinedOutput()
+	if err != nil {
+		t.Fatalf("Linux WireGuard client namespace test failed: %v\n%s", err, output)
+	}
+	t.Logf("isolated WireGuard client namespace passed:\n%s", output)
+
+	statsBackend, ok := serverBackend.(wireguard.StatsBackend)
+	if !ok {
+		t.Fatal("Linux WireGuard backend does not expose peer statistics")
+	}
+	stats, err := statsBackend.PeerStats()
+	if err != nil {
+		t.Fatalf("read server peer statistics: %v", err)
+	}
+	for _, peer := range stats {
+		if peer.PublicKey != clientPrivate.PublicKey().String() {
+			continue
+		}
+		if peer.LastHandshake.IsZero() || peer.ReceiveBytes == 0 || peer.TransmitBytes == 0 {
+			t.Fatalf("WireGuard data plane did not transfer packets in both directions: %+v", peer)
+		}
+		t.Logf("WireGuard handshake=%s received=%d sent=%d", peer.LastHandshake.UTC().Format(time.RFC3339), peer.ReceiveBytes, peer.TransmitBytes)
+		return
+	}
+	t.Fatalf("server did not report the registered client peer: %+v", stats)
+}
+
+// TestLinuxWireGuardVPNClientNamespace is executed in a child process inside
+// an isolated network namespace by TestLinuxWireGuardVPNBackend.
+func TestLinuxWireGuardVPNClientNamespace(t *testing.T) {
+	if os.Getenv("TUNNEL_WG_CLIENT_CHILD") != "1" {
+		t.Skip("executed only inside the isolated WireGuard client namespace")
+	}
+	privateKey := os.Getenv("TUNNEL_WG_CLIENT_PRIVATE_KEY")
+	serverKey := os.Getenv("TUNNEL_WG_SERVER_PUBLIC_KEY")
+	endpoint := os.Getenv("TUNNEL_WG_SERVER_ENDPOINT")
+	address := os.Getenv("TUNNEL_WG_CLIENT_ADDRESS")
+	if privateKey == "" || serverKey == "" || endpoint == "" || address != wireGuardClientAddress {
+		t.Fatal("isolated WireGuard client test received incomplete configuration")
+	}
+
+	backend, err := wireguard.NewLinuxClientBackend(wireGuardClientInterface)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := clientBackend.Connect(ctx, wireguard.ClientConfig{
-		InterfaceName: "wg-tunnel-cli",
-		PrivateKey:    clientPrivate.String(),
-		ServerKey:     serverPrivate.PublicKey().String(),
-		Endpoint:      net.JoinHostPort("127.0.0.1", "51820"),
-		AllowedIPs:    []string{"10.250.0.254/32"},
-		Address4:      device.Address4 + "/32",
+	if err := backend.Connect(ctx, wireguard.ClientConfig{
+		InterfaceName: wireGuardClientInterface,
+		PrivateKey:    privateKey,
+		ServerKey:     serverKey,
+		Endpoint:      endpoint,
+		AllowedIPs:    []string{wireGuardServerAddress + "/32"},
+		Address4:      address + "/32",
 		Keepalive:     time.Second,
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	link, err := netlink.LinkByName("wg-tunnel-cli")
+	if output, err := runWireGuardCommand("ip", "route", "add", wireGuardServerAddress+"/32", "dev", wireGuardClientInterface); err != nil && !errors.Is(err, syscall.EEXIST) {
+		t.Fatalf("add route to WireGuard server: %v\n%s", err, output)
+	}
+	ping, err := exec.CommandContext(ctx, "ping", "-I", wireGuardClientInterface, "-c", "1", "-W", "5", wireGuardServerAddress).CombinedOutput()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("ping WireGuard server through isolated tunnel: %v\n%s\nclient wg:\n%s\nclient routes:\n%s",
+			err, ping,
+			commandOutput("wg", "show", wireGuardClientInterface),
+			commandOutput("ip", "-4", "route", "show", "table", "all"))
 	}
-	_, routeNetwork, err := net.ParseCIDR("10.250.0.254/32")
-	if err != nil {
-		t.Fatal(err)
-	}
-	route := &netlink.Route{LinkIndex: link.Attrs().Index, Dst: routeNetwork}
-	if err := netlink.RouteAdd(route); err != nil && !errors.Is(err, syscall.EEXIST) {
-		t.Fatal(err)
-	}
-	defer netlink.RouteDel(route)
+	t.Logf("VPN data path ping succeeded: %s", strings.TrimSpace(string(ping)))
+}
 
-	var lastOutput []byte
-	var lastErr error
-	for attempt := 0; attempt < 5; attempt++ {
-		cmd := exec.CommandContext(ctx, "ping", "-c", "1", "-W", "2", "-I", "wg-tunnel-cli", "10.250.0.254")
-		lastOutput, lastErr = cmd.CombinedOutput()
-		if lastErr == nil {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatalf("WireGuard backend ping timed out: %v\n%s", ctx.Err(), lastOutput)
-		case <-time.After(500 * time.Millisecond):
-		}
+func commandOutput(name string, args ...string) string {
+	output, err := exec.Command(name, args...).CombinedOutput()
+	return strings.TrimSpace(string(output)) + " (err=" + errorText(err) + ")"
+}
+
+func errorText(err error) string {
+	if err == nil {
+		return "nil"
 	}
-	t.Logf("WireGuard backend ping failed after retries: %v\n%s", lastErr, lastOutput)
-	logWireGuardDiagnostic(t, "client WireGuard device", "wg", "show", "wg-tunnel-cli")
-	logWireGuardDiagnostic(t, "server WireGuard device", "wg", "show", "wg-tunnel-srv")
-	logWireGuardDiagnostic(t, "client interface", "ip", "-details", "-statistics", "link", "show", "dev", "wg-tunnel-cli")
-	logWireGuardDiagnostic(t, "server interface", "ip", "-details", "-statistics", "link", "show", "dev", "wg-tunnel-srv")
-	logWireGuardDiagnostic(t, "IPv4 addresses", "ip", "-4", "addr", "show")
-	logWireGuardDiagnostic(t, "IPv4 routes", "ip", "-4", "route", "show", "table", "all")
-	logWireGuardDiagnostic(t, "route to VPN gateway", "ip", "-4", "route", "get", "10.250.0.254")
-	logWireGuardDiagnostic(t, "UDP listeners", "ss", "-lunp")
-	logWireGuardDiagnostic(t, "nftables rules", "nft", "list", "ruleset")
-	logWireGuardDiagnostic(t, "iptables rules", "iptables", "-nvL")
-	t.Fatalf("WireGuard backend ping failed after retries: %v", lastErr)
+	return err.Error()
 }
