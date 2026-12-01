@@ -173,6 +173,11 @@ func main() {
 			defer closer()
 		}
 	}
+	if err := client.WriteDashboardAccessInfo(cfg); err != nil {
+		log.Warnf("保存本地面板登录信息失败: %v", err)
+	} else {
+		log.Infof("本地面板登录信息已写入: %s", filepath.Join(client.ConfigDir(), "dashboard-access.txt"))
+	}
 
 	// 配置文件不存在时落盘一份，方便用户后续编辑
 	if _, err := os.Stat(absPath); os.IsNotExist(err) {
