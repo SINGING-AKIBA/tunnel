@@ -3,7 +3,7 @@ set -euo pipefail
 
 package_dir="$(cd "$(dirname "$0")" && pwd)"
 client_binary="$package_dir/tunnel-client"
-data_dir="/Library/Application Support/TunnelClient"
+data_dir="$HOME/Library/Application Support/TunnelClient"
 current_user="$(id -un)"
 
 if [[ ! -x "$client_binary" ]]; then
@@ -11,13 +11,14 @@ if [[ ! -x "$client_binary" ]]; then
   exit 1
 fi
 
-osascript - "$client_binary" "$data_dir" <<'APPLESCRIPT'
+osascript - "$client_binary" "$data_dir" "$current_user" <<'APPLESCRIPT'
 on run argv
 	set clientPath to quoted form of (item 1 of argv)
 	set dataPath to quoted form of (item 2 of argv)
 	set logPath to quoted form of ((item 2 of argv) & "/client.log")
 	set pidPath to quoted form of ((item 2 of argv) & "/tunnel-client.pid")
-	set shellCommand to "mkdir -p " & dataPath & " && chgrp staff " & dataPath & " && chmod 750 " & dataPath & " && (nohup env TUNNEL_HOME=" & dataPath & " TUNNEL_NO_BROWSER=1 " & clientPath & " -desktop > " & logPath & " 2>&1 < /dev/null & echo $! > " & pidPath & ")"
+	set userName to quoted form of (item 3 of argv)
+	set shellCommand to "mkdir -p " & dataPath & " && chown " & userName & ":staff " & dataPath & " && chmod 700 " & dataPath & " && (nohup env TUNNEL_HOME=" & dataPath & " TUNNEL_NO_BROWSER=1 " & clientPath & " -desktop > " & logPath & " 2>&1 < /dev/null & echo $! > " & pidPath & ")"
 	do shell script shellCommand with administrator privileges
 end run
 APPLESCRIPT
@@ -28,4 +29,13 @@ for attempt in $(seq 1 20); do
   fi
   sleep 1
 done
+osascript - "$data_dir" "$current_user" <<'APPLESCRIPT'
+on run argv
+	set dataPath to quoted form of (item 1 of argv)
+	set userName to quoted form of (item 2 of argv)
+	set shellCommand to "chown -R " & userName & ":staff " & dataPath & " && chmod 700 " & dataPath & " && find " & dataPath & " -type f -exec chmod 600 {} \\;"
+	do shell script shellCommand with administrator privileges
+end run
+APPLESCRIPT
+
 open "http://127.0.0.1:7400"
