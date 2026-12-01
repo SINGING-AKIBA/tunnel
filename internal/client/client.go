@@ -293,6 +293,12 @@ func (c *Client) ConnectWireGuard(ctx context.Context) error {
 		c.setWireGuardError(err)
 		return err
 	}
+	if err := waitForWireGuardHandshake(ctx, backend, wgConfig.AllowedIPs); err != nil {
+		_ = wgClient.Close(context.Background())
+		_ = closeWireGuardBackend(backend)
+		c.setWireGuardError(err)
+		return err
+	}
 
 	configCopy := wgConfig
 	c.wireguardMu.Lock()
@@ -303,6 +309,52 @@ func (c *Client) ConnectWireGuard(ctx context.Context) error {
 	c.wireguardLastErr = ""
 	c.wireguardMu.Unlock()
 	return nil
+}
+
+func waitForWireGuardHandshake(ctx context.Context, backend wireguard.ClientBackend, allowedIPs []string) error {
+	statsBackend, ok := backend.(wireguard.StatsBackend)
+	if !ok {
+		return nil
+	}
+	if len(allowedIPs) == 0 {
+		return errors.New("WireGuard 未配置可用于首次握手的目标地址")
+	}
+	probeIP, _, err := net.ParseCIDR(strings.TrimSpace(allowedIPs[0]))
+	if err != nil {
+		return fmt.Errorf("解析 WireGuard 握手探测地址失败: %w", err)
+	}
+	probeConn, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(
+		ctx, "udp", net.JoinHostPort(probeIP.String(), "9"),
+	)
+	if err != nil {
+		return fmt.Errorf("创建 WireGuard 握手探测连接失败: %w", err)
+	}
+	if _, err := probeConn.Write([]byte{0}); err != nil {
+		_ = probeConn.Close()
+		return fmt.Errorf("发送 WireGuard 握手探测包失败: %w", err)
+	}
+	_ = probeConn.Close()
+
+	waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		stats, err := statsBackend.PeerStats()
+		if err != nil {
+			return fmt.Errorf("读取 WireGuard 握手状态失败: %w", err)
+		}
+		for _, peer := range stats {
+			if !peer.LastHandshake.IsZero() {
+				return nil
+			}
+		}
+		select {
+		case <-waitCtx.Done():
+			return fmt.Errorf("等待 WireGuard 首次握手超时；请检查服务端 UDP 端口、防火墙和 endpoint")
+		case <-ticker.C:
+		}
+	}
 }
 
 func sameWireGuardClientConfig(a, b wireguard.ClientConfig) bool {
