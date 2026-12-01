@@ -78,7 +78,7 @@ Linux Tunnel Server
 |---|---|---|---|
 | WireGuard 内核/系统数据面 | 已实现并有 privileged CI 测试 | wireguard-go/Wintun backend 已实现，需管理员实机验证 | wireguard-go/utun backend 已实现，需权限/entitlement 实机验证 |
 | 全局路由、DNS、Kill Switch backend | Linux backend 已实现，实机泄漏验收待做 | 平台适配未完成 | Network Extension/系统 DNS 适配未完成 |
-| SOCKS5/HTTP 显式应用代理 | Linux 接口绑定与会话编排已实现 | 原生隧道已接入，代理接口绑定待实现 | 原生隧道已接入，代理接口绑定待实现 |
+| SOCKS5/HTTP 显式应用代理 | Linux 接口绑定与会话编排已实现 | 已实现接口绑定拨号器与会话编排，待 Windows 实机验证 | 已实现接口绑定拨号器与会话编排，待 macOS 实机验证 |
 | 按进程透明代理 | 仅评估 | 需 WFP/驱动签名方案 | 需 Network Extension entitlement |
 
 因此，当前实现不能宣称三平台 VPN 已发布；Issue #24/#26/#27/#28 的真实设备、权限、安装和网络证据仍是 P6 清理的硬前置。
