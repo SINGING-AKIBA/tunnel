@@ -200,6 +200,9 @@ func (b *LinuxClientBackend) disconnectLocked(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if !b.connected && !b.created && len(b.routes) == 0 && len(b.addresses) == 0 {
+		return nil
+	}
 	var firstErr error
 	if b.connected {
 		if err := b.client.ConfigureDevice(b.name, wgtypes.Config{Peers: nil, ReplacePeers: true}); err != nil &&
