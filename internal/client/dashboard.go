@@ -642,12 +642,12 @@ type clientSettingsInput struct {
 	DashboardPwd              string   `json:"dashboardPwd"`
 	LogLevel                  string   `json:"logLevel"`
 	WireGuardEnabled          bool     `json:"wireguardEnabled"`
-	WireGuardMode              string   `json:"wireguardMode"`
-	WireGuardProxySOCKS5Addr   string   `json:"wireguardProxySocks5Addr"`
-	WireGuardProxyHTTPAddr     string   `json:"wireguardProxyHttpAddr"`
-	WireGuardDNSServers        []string `json:"wireguardDnsServers"`
-	WireGuardKillSwitch        bool     `json:"wireguardKillSwitch"`
-	WireGuardIPv6Policy        string   `json:"wireguardIpv6Policy"`
+	WireGuardMode             string   `json:"wireguardMode"`
+	WireGuardProxySOCKS5Addr  string   `json:"wireguardProxySocks5Addr"`
+	WireGuardProxyHTTPAddr    string   `json:"wireguardProxyHttpAddr"`
+	WireGuardDNSServers       []string `json:"wireguardDnsServers"`
+	WireGuardKillSwitch       bool     `json:"wireguardKillSwitch"`
+	WireGuardIPv6Policy       string   `json:"wireguardIpv6Policy"`
 	WireGuardInterface        string   `json:"wireguardInterface"`
 	WireGuardPrivateKeyPath   string   `json:"wireguardPrivateKeyPath"`
 	WireGuardServerKey        string   `json:"wireguardServerKey"`
@@ -802,8 +802,8 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 		cfg := d.client.Config()
 		view := struct {
 			config.ClientConfig
-			Proxies                       []*msg.ProxyConf `json:"proxies"`
-			WireGuardDeviceTokenPresent   bool             `json:"wireguardDeviceTokenPresent"`
+			Proxies                     []*msg.ProxyConf `json:"proxies"`
+			WireGuardDeviceTokenPresent bool             `json:"wireguardDeviceTokenPresent"`
 		}{ClientConfig: cfg, Proxies: cfg.Proxies, WireGuardDeviceTokenPresent: cfg.WireGuardDeviceToken != ""}
 		if view.Token != "" {
 			view.Token = "********"
