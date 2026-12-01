@@ -23,6 +23,10 @@ build_target() {
   CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}"     go build -trimpath -ldflags "-s -w"     -o "${package_dir}/tunnel-client${exe_suffix}" "${root_dir}/cmd/tunnel-client"
   CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}"     go build -trimpath -ldflags "-s -w"     -o "${package_dir}/tunnel-server${exe_suffix}" "${root_dir}/cmd/tunnel-server"
   cp "${root_dir}/deploy/native-wireguard/${goos}.md" "${package_dir}/NATIVE-WIREGUARD.md"
+  if [[ "${goos}" == "linux" ]]; then
+    cp "${root_dir}/deploy/install-client-linux.sh" "${package_dir}/install-client-linux.sh"
+    cp "${root_dir}/deploy/tunnel-client.service" "${package_dir}/tunnel-client.service"
+  fi
   printf '%s\n' "${version}" > "${package_dir}/VERSION"
   if [[ "${goos}" == "windows" ]]; then
     printf '%s\n' "Install the pinned Wintun runtime DLL beside tunnel-client.exe before starting the client." >> "${package_dir}/NATIVE-WIREGUARD.md"
