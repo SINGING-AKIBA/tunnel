@@ -14,7 +14,13 @@ tunnel-client -desktop
 
 The default configuration and private key are stored under `~/.config/TunnelClient/`. Set `TUNNEL_HOME` to override the data directory. After replacing the binary during an upgrade, rerun the installer because Linux clears file capabilities when the executable is replaced.
 
-## Run as a service
+## Ordinary WireGuard VPN user
+
+Start the desktop client with `tunnel-client -desktop`, open the local dashboard, and use “快速连接”. Enter only the server address, TCP control port and one-time device invitation. The client generates and stores its private key automatically. Ordinary WireGuard users must not receive or enter the server-wide reverse-tunnel access token.
+
+## Run as a service (reverse-tunnel mode)
+
+The following systemd example is for the existing reverse-tunnel/port-mapping client, which still authenticates with the server-wide token. It is not the ordinary WireGuard VPN onboarding flow described above.
 
 ```bash
 sudo useradd --system --home /var/lib/tunnel --create-home --shell /usr/sbin/nologin tunnel
