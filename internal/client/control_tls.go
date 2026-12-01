@@ -16,6 +16,8 @@ import (
 	"tunnel/internal/wireguard"
 )
 
+var ErrControlTLSIdentityMismatch = errors.New("control TLS identity does not match the enrollment invitation")
+
 // dialControl uses certificate-pinned TLS for WireGuard invitation/device
 // authentication. Legacy reverse-tunnel clients with the shared server token
 // continue to use the existing plain control protocol until migrated.
@@ -60,7 +62,7 @@ func dialControl(ctx context.Context, cfg config.ClientConfig) (net.Conn, error)
 			sum := sha256.Sum256(state.PeerCertificates[0].Raw)
 			actual := hex.EncodeToString(sum[:])
 			if subtle.ConstantTimeCompare([]byte(actual), []byte(fingerprint)) != 1 {
-				return errors.New("服务端 TLS 证书指纹与邀请码不匹配")
+				return ErrControlTLSIdentityMismatch
 			}
 			return nil
 		},
