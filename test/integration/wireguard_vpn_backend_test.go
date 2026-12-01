@@ -4,14 +4,12 @@ package integration
 
 import (
 	"context"
-	"errors"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -51,9 +49,9 @@ func TestLinuxWireGuardVPNBackend(t *testing.T) {
 	t.Cleanup(func() { _, _ = runWireGuardCommand("ip", "netns", "del", namespace) })
 
 	const (
-		hostVeth   = "wgvethh"
-		clientVeth = "wgvethc"
-		hostUnderlayIP = "192.0.2.1/30"
+		hostVeth         = "wgvethh"
+		clientVeth       = "wgvethc"
+		hostUnderlayIP   = "192.0.2.1/30"
 		clientUnderlayIP = "192.0.2.2/30"
 	)
 	if output, err := runWireGuardCommand("ip", "link", "add", hostVeth, "type", "veth", "peer", "name", clientVeth); err != nil {
@@ -185,7 +183,7 @@ func TestLinuxWireGuardVPNClientNamespace(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if output, err := runWireGuardCommand("ip", "route", "add", wireGuardServerAddress+"/32", "dev", wireGuardClientInterface); err != nil && !errors.Is(err, syscall.EEXIST) {
+	if output, err := runWireGuardCommand("ip", "route", "add", wireGuardServerAddress+"/32", "dev", wireGuardClientInterface); err != nil {
 		t.Fatalf("add route to WireGuard server: %v\n%s", err, output)
 	}
 	ping, err := exec.CommandContext(ctx, "ping", "-I", wireGuardClientInterface, "-c", "1", "-W", "5", wireGuardServerAddress).CombinedOutput()
