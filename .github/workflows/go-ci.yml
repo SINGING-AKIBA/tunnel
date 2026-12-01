@@ -118,6 +118,9 @@ jobs:
           grep -Fq 'proxy_set_header Host $http_host;' deploy/nginx-tunnel-dashboard.conf
           grep -Fq 'proxy_set_header X-Forwarded-Proto $scheme;' deploy/nginx-tunnel-dashboard.conf
           grep -Fq 'access_log off;' deploy/nginx-tunnel-dashboard.conf
+          grep -Fq 'AmbientCapabilities=CAP_NET_ADMIN' deploy/tunnel-server.service
+          grep -Fq 'CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE' deploy/tunnel-server.service
+          grep -Fq 'sudo ufw allow 51820/udp' deploy/README.md
 
       - name: Validate Nginx dashboard, HTTP and HTTPS stream configuration
         run: |
