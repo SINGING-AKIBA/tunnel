@@ -933,7 +933,7 @@ func WriteDashboardAccessInfo(cfg config.ClientConfig) error {
 		port, cfg.DashboardUser, cfg.DashboardPwd,
 	)
 	path := filepath.Join(dir, "dashboard-access.txt")
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		return fmt.Errorf("write dashboard access information: %w", err)
 	}
 	return nil
