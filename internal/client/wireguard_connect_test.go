@@ -31,6 +31,43 @@ func (b *fakeWireGuardBackend) Close() error {
 	return nil
 }
 
+type fakeWireGuardNetworkBackend struct {
+	applyCalls   int
+	restoreCalls int
+}
+
+func (b *fakeWireGuardNetworkBackend) Apply(context.Context, wireguard.GlobalPlan) (wireguard.NetworkSnapshot, error) {
+	b.applyCalls++
+	return &fakeWireGuardNetworkSnapshot{backend: b}, nil
+}
+
+type fakeWireGuardNetworkSnapshot struct {
+	backend *fakeWireGuardNetworkBackend
+}
+
+func (s *fakeWireGuardNetworkSnapshot) Restore(context.Context) error {
+	s.backend.restoreCalls++
+	return nil
+}
+
+type fakeWireGuardAppProxy struct{}
+
+func (fakeWireGuardAppProxy) Serve(ctx context.Context) error {
+	<-ctx.Done()
+	return nil
+}
+
+func injectFakeWireGuardSession(client *Client) *fakeWireGuardNetworkBackend {
+	network := &fakeWireGuardNetworkBackend{}
+	client.newWireGuardAppProxyRouteBackend = func(string) (wireguard.NetworkBackend, error) {
+		return network, nil
+	}
+	client.newWireGuardAppProxy = func(wireguard.AppProxyConfig) (wireguard.AppProxyRunner, error) {
+		return fakeWireGuardAppProxy{}, nil
+	}
+	return network
+}
+
 func newWireGuardTestClient(t *testing.T) *Client {
 	t.Helper()
 	store, err := config.NewStore(filepath.Join(t.TempDir(), "client.json"), config.DefaultClientConfig)
@@ -59,6 +96,7 @@ func newWireGuardTestClient(t *testing.T) *Client {
 
 func TestConnectWireGuardIsIdempotent(t *testing.T) {
 	client := newWireGuardTestClient(t)
+	network := injectFakeWireGuardSession(client)
 	backend := &fakeWireGuardBackend{}
 	factoryCalls := 0
 	client.newWireGuardBackend = func(string) (wireguard.ClientBackend, error) {
@@ -82,10 +120,14 @@ func TestConnectWireGuardIsIdempotent(t *testing.T) {
 	if backend.disconnectCalls != 1 || backend.closeCalls != 1 {
 		t.Fatalf("disconnect=%d close=%d, want one each", backend.disconnectCalls, backend.closeCalls)
 	}
+	if network.applyCalls != 1 || network.restoreCalls != 1 {
+		t.Fatalf("network apply/restore=%d/%d, want one each", network.applyCalls, network.restoreCalls)
+	}
 }
 
 func TestConnectWireGuardReplacesChangedEndpoint(t *testing.T) {
 	client := newWireGuardTestClient(t)
+	injectFakeWireGuardSession(client)
 	first := &fakeWireGuardBackend{}
 	second := &fakeWireGuardBackend{}
 	backends := []*fakeWireGuardBackend{first, second}
