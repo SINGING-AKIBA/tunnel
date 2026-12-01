@@ -16,8 +16,8 @@ import (
 )
 
 type captureWireGuardBackend struct {
-	state      wireguard.State
-	syncCalls  int
+	state     wireguard.State
+	syncCalls int
 }
 
 func (b *captureWireGuardBackend) Sync(state wireguard.State) error {
@@ -92,7 +92,6 @@ func TestEnrollWireGuardUsesIdentityBoundToInvitation(t *testing.T) {
 		t.Fatalf("server backend was not synchronized with enrolled device: %+v", backend)
 	}
 }
-
 
 func TestHandleLoginUsesInvitationAndDeviceCredentialWithoutGlobalToken(t *testing.T) {
 	registry, err := wireguard.NewRegistry("", "10.251.0.0/24", "")
@@ -209,7 +208,7 @@ func TestWireGuardOnlyControlRejectsReverseTunnelManagement(t *testing.T) {
 	control := newControl(nil, "wireguard-only", serverConn, &msg.Message{}, true)
 
 	if err := control.handleMsg(&msg.Message{
-		Type: msg.TypeNewProxy,
+		Type:    msg.TypeNewProxy,
 		Proxies: []*msg.ProxyConf{{Name: "forbidden", Type: "tcp", LocalPort: 22, Enabled: true}},
 	}); err == nil {
 		t.Fatal("WireGuard-only session must not create reverse tunnel proxies")
@@ -234,4 +233,3 @@ func TestWireGuardAuthLimiterBlocksRepeatedFailures(t *testing.T) {
 		t.Fatalf("source should be blocked after repeated failures, allowed=%t wait=%s", allowed, wait)
 	}
 }
-
