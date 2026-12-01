@@ -44,6 +44,9 @@ func (l *wireGuardAuthLimiter) allow(ip string) (bool, time.Duration) {
 	}
 	state, ok := l.failures[ip]
 	if !ok {
+		if len(l.failures) >= 4096 {
+			return false, wireGuardAuthBlock
+		}
 		return true, 0
 	}
 	if now.Before(state.blockedTo) {
