@@ -5,9 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 	"tunnel/internal/config"
 	"tunnel/internal/wireguard"
-	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
 type fakeWireGuardBackend struct {
