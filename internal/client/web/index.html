@@ -123,65 +123,86 @@
       </div>
 
       <div class="card">
+        <div class="card__head">
+          <div>
+            <div class="card__title">快速连接</div>
+            <div class="card__sub">普通用户只需填写服务端信息和一次性邀请码，其余参数由服务端自动下发</div>
+          </div>
+        </div>
         <form id="wireguardForm" novalidate>
           <div class="form-grid">
             <div class="field">
-              <label class="field__label"><input type="checkbox" id="cfgWireGuardEnabled"> 启用 WireGuard</label>
+              <label class="field__label" for="cfgQuickServerAddr">服务端地址<span class="req">*</span></label>
+              <input class="input input--mono" id="cfgQuickServerAddr" placeholder="vpn.example.com">
             </div>
             <div class="field">
-              <label class="field__label" for="cfgWireGuardUserID">用户 ID</label>
-              <input class="input" id="cfgWireGuardUserID" placeholder="例如：alice">
+              <label class="field__label" for="cfgQuickServerPort">控制端口<span class="req">*</span></label>
+              <input class="input input--mono" id="cfgQuickServerPort" type="number" min="1" max="65535" placeholder="7000">
             </div>
             <div class="field">
-              <label class="field__label" for="cfgWireGuardDeviceID">设备 ID</label>
-              <input class="input" id="cfgWireGuardDeviceID" placeholder="例如：alice-laptop">
-            </div>
-            <div class="field" style="grid-column:1/-1">
-              <label class="field__label" for="cfgWireGuardEnrollmentToken">一次性注册邀请码</label>
-              <input class="input input--mono" id="cfgWireGuardEnrollmentToken" placeholder="从服务端面板复制，注册成功后自动清空">
-              <div class="field__hint">填写邀请码后保存配置，客户端会自动生成密钥、登记设备并接收 WireGuard 参数。</div>
+              <label class="field__label" for="cfgQuickToken">服务端接入令牌<span class="req">*</span></label>
+              <input class="input input--mono" id="cfgQuickToken" type="password" autocomplete="off" placeholder="由服务端管理员提供；已保存可留空">
             </div>
             <div class="field">
-              <label class="field__label" for="cfgWireGuardInterface">接口名称</label>
-              <input class="input input--mono" id="cfgWireGuardInterface" placeholder="Linux: wg-tunnel；macOS 可留空">
+              <label class="field__label" for="cfgWireGuardEnrollmentToken">一次性设备邀请码<span class="req">*</span></label>
+              <input class="input input--mono" id="cfgWireGuardEnrollmentToken" autocomplete="off" placeholder="粘贴服务端面板生成的邀请码">
             </div>
-            <div class="field">
-              <label class="field__label" for="cfgWireGuardServerKey">服务端公钥<span class="req">*</span></label>
-              <input class="input input--mono" id="cfgWireGuardServerKey" placeholder="Base64 公钥">
-            </div>
-            <div class="field">
-              <label class="field__label" for="cfgWireGuardEndpoint">服务端 WireGuard endpoint<span class="req">*</span></label>
-              <input class="input input--mono" id="cfgWireGuardEndpoint" placeholder="vpn.example.com:51820">
-            </div>
-            <div class="field">
-              <label class="field__label" for="cfgWireGuardAllowedIPs">Allowed IPs<span class="req">*</span></label>
-              <input class="input input--mono" id="cfgWireGuardAllowedIPs" placeholder="10.250.0.254/32">
-              <div class="field__hint">多个网段用逗号分隔；默认路由需等待全局策略适配</div>
-            </div>
-            <div class="field">
-              <label class="field__label" for="cfgWireGuardAddress4">隧道 IPv4</label>
-              <input class="input input--mono" id="cfgWireGuardAddress4" placeholder="10.250.0.2/32">
-            </div>
-            <div class="field">
-              <label class="field__label" for="cfgWireGuardAddress6">隧道 IPv6</label>
-              <input class="input input--mono" id="cfgWireGuardAddress6" placeholder="fd00:250::2/128">
-            </div>
-            <div class="field">
-              <label class="field__label" for="cfgWireGuardPrivateKeyPath">私钥文件</label>
-              <input class="input input--mono" id="cfgWireGuardPrivateKeyPath" placeholder="wireguard-client.key">
-              <div class="field__hint">首次连接自动生成，文件权限 0600</div>
-            </div>
-            <div class="field">
-              <label class="field__label" for="cfgWireGuardKeepalive">Keepalive 秒数</label>
-              <input class="input input--mono" id="cfgWireGuardKeepalive" type="number" min="0" max="65535">
-            </div>
+          </div>
+          <div class="field__hint" style="margin-top:var(--space-3)">
+            点击连接后，客户端会在本机生成并保存私钥，服务端根据邀请码识别用户和设备，再自动下发公钥、隧道地址和路由参数。无需手动填写用户 ID、设备 ID 或 WireGuard 公钥。
           </div>
           <div class="row" style="margin-top:var(--space-4)">
-            <button class="btn btn--primary" type="submit" id="saveWireGuardBtn">保存配置</button>
-            <button class="btn btn--secondary" type="button" id="generateWireGuardKeyBtn">生成密钥</button>
-            <button class="btn btn--secondary" type="button" id="connectWireGuardBtn">连接</button>
-            <button class="btn btn--ghost-danger" type="button" id="disconnectWireGuardBtn">断开</button>
+            <button class="btn btn--primary" type="button" id="connectWireGuardBtn">连接并自动配置</button>
+            <button class="btn btn--ghost-danger" type="button" id="disconnectWireGuardBtn">断开 VPN</button>
           </div>
+          <div id="wireguardConnectHint" class="field__hint" style="margin-top:var(--space-3)"></div>
+
+          <input type="hidden" id="cfgWireGuardUserID">
+          <input type="hidden" id="cfgWireGuardDeviceID">
+          <details style="margin-top:var(--space-4)">
+            <summary class="field__label" style="cursor:pointer">高级配置（普通用户无需修改）</summary>
+            <div class="form-grid" style="margin-top:var(--space-3)">
+              <div class="field">
+                <label class="field__label"><input type="checkbox" id="cfgWireGuardEnabled"> 启用 WireGuard</label>
+              </div>
+              <div class="field">
+                <label class="field__label" for="cfgWireGuardInterface">接口名称</label>
+                <input class="input input--mono" id="cfgWireGuardInterface" placeholder="留空使用平台默认名称">
+              </div>
+              <div class="field">
+                <label class="field__label" for="cfgWireGuardServerKey">服务端公钥</label>
+                <input class="input input--mono" id="cfgWireGuardServerKey" placeholder="由服务端自动下发">
+              </div>
+              <div class="field">
+                <label class="field__label" for="cfgWireGuardEndpoint">WireGuard endpoint</label>
+                <input class="input input--mono" id="cfgWireGuardEndpoint" placeholder="vpn.example.com:51820">
+              </div>
+              <div class="field">
+                <label class="field__label" for="cfgWireGuardAllowedIPs">Allowed IPs</label>
+                <input class="input input--mono" id="cfgWireGuardAllowedIPs" placeholder="由服务端自动下发">
+              </div>
+              <div class="field">
+                <label class="field__label" for="cfgWireGuardAddress4">隧道 IPv4</label>
+                <input class="input input--mono" id="cfgWireGuardAddress4" placeholder="自动分配">
+              </div>
+              <div class="field">
+                <label class="field__label" for="cfgWireGuardAddress6">隧道 IPv6</label>
+                <input class="input input--mono" id="cfgWireGuardAddress6" placeholder="自动分配">
+              </div>
+              <div class="field">
+                <label class="field__label" for="cfgWireGuardPrivateKeyPath">私钥文件</label>
+                <input class="input input--mono" id="cfgWireGuardPrivateKeyPath" placeholder="wireguard-client.key">
+                <div class="field__hint">私钥仅保存在本机，不会上传到服务端</div>
+              </div>
+              <div class="field">
+                <label class="field__label" for="cfgWireGuardKeepalive">Keepalive 秒数</label>
+                <input class="input input--mono" id="cfgWireGuardKeepalive" type="number" min="0" max="65535">
+              </div>
+            </div>
+            <div class="row" style="margin-top:var(--space-3)">
+              <button class="btn btn--secondary" type="button" id="generateWireGuardKeyBtn">重新生成本机密钥</button>
+            </div>
+          </details>
         </form>
       </div>
 
@@ -189,7 +210,7 @@
         <div class="card__head">
           <div>
             <div class="card__title">WireGuard 状态</div>
-            <div class="card__sub">公钥会显示在这里，复制到服务端 WireGuard 设备页面完成登记</div>
+            <div class="card__sub">设备注册、密钥交换和隧道配置由客户端与服务端自动完成</div>
           </div>
         </div>
         <div id="wireguardStatusBody"></div>
