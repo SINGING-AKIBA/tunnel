@@ -82,9 +82,9 @@ type Client struct {
 	wireguardPublicKey string
 	wireguardLastErr   string
 
-	newWireGuardBackend                    func(string) (wireguard.ClientBackend, error)
-	newWireGuardAppProxyRouteBackend       func(string) (wireguard.NetworkBackend, error)
-	newWireGuardAppProxy                   func(wireguard.AppProxyConfig) (wireguard.AppProxyRunner, error)
+	newWireGuardBackend              func(string) (wireguard.ClientBackend, error)
+	newWireGuardAppProxyRouteBackend func(string) (wireguard.NetworkBackend, error)
+	newWireGuardAppProxy             func(wireguard.AppProxyConfig) (wireguard.AppProxyRunner, error)
 }
 
 // ProxyStatus 单条隧道在客户端侧的运行状态。
@@ -109,11 +109,11 @@ func New(store *config.Store[config.ClientConfig]) *Client {
 	cfg := store.Get()
 	log.SetLevel(log.ParseLevel(cfg.LogLevel))
 	return &Client{
-		store:      store,
-		instanceID: util.RandomToken(8), // 每个进程唯一，重连期间保持不变
-		status:     StatusDisconnected,
-		proxies:    make(map[string]*ProxyStatus),
-		reloadCh:   make(chan struct{}, 1),
+		store:               store,
+		instanceID:          util.RandomToken(8), // 每个进程唯一，重连期间保持不变
+		status:              StatusDisconnected,
+		proxies:             make(map[string]*ProxyStatus),
+		reloadCh:            make(chan struct{}, 1),
 		closeCh:             make(chan struct{}),
 		newWireGuardBackend: wireguard.NewClientBackend,
 	}
@@ -195,8 +195,8 @@ func (c *Client) WireGuardStatus() WireGuardStatus {
 		ProxySOCKS5: proxySOCKS5,
 		ProxyHTTP:   proxyHTTP,
 		PublicKey:   c.wireguardPublicKey,
-		Endpoint:  cfg.WireGuardEndpoint,
-		LastError: c.wireguardLastErr,
+		Endpoint:    cfg.WireGuardEndpoint,
+		LastError:   c.wireguardLastErr,
 	}
 	if named, ok := backend.(interface{ InterfaceName() string }); ok {
 		if actual := strings.TrimSpace(named.InterfaceName()); actual != "" {
@@ -230,6 +230,7 @@ func (c *Client) WireGuardStatus() WireGuardStatus {
 	}
 	return status
 }
+
 // ConnectWireGuard 从客户端配置建立原生 WireGuard 会话。
 // 私钥自动生成并写入独立的 0600 key store，普通配置和日志不保存私钥。
 func (c *Client) ConnectWireGuard(ctx context.Context) error {
@@ -398,7 +399,7 @@ func (c *Client) ConnectWireGuard(ctx context.Context) error {
 			plan = &wireguard.GlobalPlan{InterfaceName: actualInterfaceName}
 		}
 		if err == nil {
-				socksAddr := strings.TrimSpace(cfg.WireGuardProxySOCKS5Addr)
+			socksAddr := strings.TrimSpace(cfg.WireGuardProxySOCKS5Addr)
 			if socksAddr == "" {
 				socksAddr = "127.0.0.1:10808"
 			}
