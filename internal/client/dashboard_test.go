@@ -3,10 +3,9 @@ package client
 import (
 	"encoding/json"
 	"net/http"
-	"os"
+	"net/http/httptest"
 	"path/filepath"
 	"runtime"
-	"net/http/httptest"
 	"testing"
 
 	"tunnel/internal/config"
