@@ -269,25 +269,29 @@ stream {
 
 ## 三、部署客户端
 
-### Windows（免安装）
+### Windows（普通用户 + UAC）
 
-把 `TunnelClient-windows-amd64.exe` 拷到目标机器，**双击即可**。
+使用原生 WireGuard 发布包 `dist/tunnel-windows-amd64.zip`，完整解压到用户可写目录。
+双击 `run-client-as-admin.cmd`，在 Windows UAC 对话框中允许创建 VPN 网卡。
 
-首次运行会在当前用户的 `%APPDATA%\\TunnelClient\\` 生成 `client.json` 和日志，
-并自动打开浏览器面板（`http://127.0.0.1:7400`）。在“快速连接”中填写服务端地址、控制端口、
-接入令牌和一次性邀请码即可。桌面产物没有控制台窗口，排障日志位于该用户数据目录。
+压缩包已包含经过 SHA-256 校验的 Wintun 0.14.1 `wintun.dll)，不需要用户单独下载 DLL。
+客户端配置、日志和私钥保存在当前用户的 `%APPDATA%\\TunnelClient\\`；快速连接只需填写服务端地址、
+控制端口、接入令牌和一次性邀请码。桌面进程不显示控制台，排障日志位于该用户数据目录。
 
-再次双击不会启动第二个实例，只会打开已有实例的面板。
+再次启动会检测已有实例并打开现有面板。不要只复制 EXE；必须保留同目录的 `wintun.dll`。
 
-### macOS
+### macOS（管理员授权原型）
 
-解压后把 `.app` 拖进「应用程序」。首次打开需右键 →「打开」，因为产物没有
-Apple 签名，Gatekeeper 会拦截。
+当前原生 WireGuard 包面向 Apple Silicon：`dist/tunnel-darwin-arm64.tar.gz`。
+解压后运行 `bash ./run-client-macos.command`，系统会弹出管理员授权提示；停止时运行
+`bash ./stop-client-macos.command`。
 
-配置、日志和本机私钥在 `~/Library/Application Support/TunnelClient/`（`.app` 包内不可写）。
-使用 WireGuard VPN 时需要管理员授权或正式 Network Extension 部署配置；当前 CLI/TUN 原型尚不等同于已签名的 App Store 级客户端。
+此原型为了创建 utun 网卡和修改系统路由，会以管理员权限运行整个 Tunnel 客户端进程，
+数据目录位于 `/Library/Application Support/TunnelClient/`。当前用户可读取其中的
+`dashboard-access.txt` 获取本地面板登录信息。请保持面板仅监听 loopback。
 
-正式分发需要 Apple 开发者签名 + notarization，否则每台机器都要手动绕过 Gatekeeper。
+这不是最终的 macOS 安全架构。正式面向普通消费者分发，应替换为签名的 Network Extension
+或范围更窄的特权 helper，并完成 Apple Developer 签名、notarization 和 macOS 原生运行验收。
 
 ### Linux（普通用户安装）
 
