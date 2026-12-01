@@ -1,8 +1,10 @@
 package server
 
 import (
+	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -72,6 +74,12 @@ func TestEnrollWireGuardUsesIdentityBoundToInvitation(t *testing.T) {
 	if device.UserID != "alice" || device.PublicKey != clientPrivate.PublicKey().String() {
 		t.Fatalf("unexpected enrolled device: %+v", device)
 	}
+	if response.WireGuardDeviceToken == "" {
+		t.Fatal("first enrollment must return a one-time device credential")
+	}
+	if _, err := registry.AuthenticateDeviceToken(response.WireGuardDeviceToken, clientPrivate.PublicKey().String()); err != nil {
+		t.Fatalf("issued device credential should authenticate: %v", err)
+	}
 	if response.WireGuardServerKey != serverPrivate.PublicKey().String() ||
 		response.WireGuardEndpoint != "vpn.example.com:51820" ||
 		response.WireGuardAddress4 != device.Address4+"/32" ||
@@ -83,3 +91,132 @@ func TestEnrollWireGuardUsesIdentityBoundToInvitation(t *testing.T) {
 		t.Fatalf("server backend was not synchronized with enrolled device: %+v", backend)
 	}
 }
+
+
+func TestHandleLoginUsesInvitationAndDeviceCredentialWithoutGlobalToken(t *testing.T) {
+	registry, err := wireguard.NewRegistry("", "10.251.0.0/24", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, invitation, err := registry.CreateEnrollment("alice", "alice-laptop", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientPrivate, err := wgtypes.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverPrivate, err := wgtypes.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateKeyPath := filepath.Join(t.TempDir(), "server.key")
+	if err := os.WriteFile(privateKeyPath, []byte(serverPrivate.String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	backend := &captureWireGuardBackend{}
+	cfg := config.DefaultServerConfig()
+	cfg.Token = "server-global-secret"
+	cfg.BindAddr = "0.0.0.0"
+	cfg.BindPort = 7000
+	cfg.WireGuardPrivateKeyPath = privateKeyPath
+	cfg.WireGuardEndpoint = "vpn.example.com:51820"
+	cfg.WireGuardIPv4Address = "10.251.0.254/24"
+	store, err := config.NewStore("", func() config.ServerConfig { return cfg })
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{
+		store:             store,
+		wireguardRegistry: registry,
+		wireguardBackend:  backend,
+		ctlHub:            newControlHub(),
+		pendingWork:       make(map[string]*pendingWork),
+		portUsed:          make(map[portKey]string),
+		vhostHTTPmap:      make(map[string]*Proxy),
+		vhostHTTPSmap:     make(map[string]*Proxy),
+		closeCh:           make(chan struct{}),
+	}
+
+	first := wireGuardLoginForTest(t, srv, &msg.Message{
+		Type: msg.TypeLogin, Hostname: "alice-laptop", InstanceID: "alice-device",
+		WireGuardEnrollmentToken: invitation,
+		WireGuardPublicKey:       clientPrivate.PublicKey().String(),
+	})
+	if first.Error != "" || !first.WireGuardOnly || first.WireGuardDeviceToken == "" {
+		t.Fatalf("invitation should authenticate a VPN-only device without the shared token: %+v", first)
+	}
+
+	second := wireGuardLoginForTest(t, srv, &msg.Message{
+		Type: msg.TypeLogin, Hostname: "alice-laptop", InstanceID: "alice-device",
+		WireGuardDeviceToken: first.WireGuardDeviceToken,
+		WireGuardPublicKey:   clientPrivate.PublicKey().String(),
+	})
+	if second.Error != "" || !second.WireGuardOnly || second.WireGuardDeviceToken != "" {
+		t.Fatalf("device credential should reauthenticate without reissuing the secret: %+v", second)
+	}
+
+	if err := registry.Revoke("alice-laptop"); err != nil {
+		t.Fatal(err)
+	}
+	third := wireGuardLoginForTest(t, srv, &msg.Message{
+		Type: msg.TypeLogin, Hostname: "alice-laptop", InstanceID: "alice-device",
+		WireGuardDeviceToken: first.WireGuardDeviceToken,
+		WireGuardPublicKey:   clientPrivate.PublicKey().String(),
+	})
+	if !strings.Contains(third.Error, wireguard.ErrRevoked.Error()) {
+		t.Fatalf("revoked device must be denied with a clear reason, got %+v", third)
+	}
+}
+
+func wireGuardLoginForTest(t *testing.T, srv *Server, login *msg.Message) *msg.Message {
+	t.Helper()
+	clientConn, serverConn := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		srv.handleLogin(serverConn, login)
+		close(done)
+	}()
+	response, err := msg.ReadMsg(clientConn)
+	if err != nil {
+		_ = clientConn.Close()
+		t.Fatalf("read login response: %v", err)
+	}
+	_ = clientConn.Close()
+	<-done
+	return response
+}
+
+func TestWireGuardOnlyControlRejectsReverseTunnelManagement(t *testing.T) {
+	clientConn, serverConn := net.Pipe()
+	defer clientConn.Close()
+	defer serverConn.Close()
+	control := newControl(nil, "wireguard-only", serverConn, &msg.Message{}, true)
+
+	if err := control.handleMsg(&msg.Message{
+		Type: msg.TypeNewProxy,
+		Proxies: []*msg.ProxyConf{{Name: "forbidden", Type: "tcp", LocalPort: 22, Enabled: true}},
+	}); err == nil {
+		t.Fatal("WireGuard-only session must not create reverse tunnel proxies")
+	}
+	if err := control.handleMsg(&msg.Message{Type: msg.TypeCloseProxy, ProxyName: "existing"}); err == nil {
+		t.Fatal("WireGuard-only session must not close reverse tunnel proxies")
+	}
+	if err := control.handleMsg(&msg.Message{Type: msg.TypePong}); err != nil {
+		t.Fatalf("WireGuard-only session should still accept heartbeat: %v", err)
+	}
+}
+
+func TestWireGuardAuthLimiterBlocksRepeatedFailures(t *testing.T) {
+	var limiter wireGuardAuthLimiter
+	for i := 0; i < wireGuardAuthMaxFailures; i++ {
+		if allowed, _ := limiter.allow("198.51.100.10"); !allowed {
+			t.Fatalf("attempt %d should be allowed before threshold", i+1)
+		}
+		limiter.fail("198.51.100.10")
+	}
+	if allowed, wait := limiter.allow("198.51.100.10"); allowed || wait <= 0 {
+		t.Fatalf("source should be blocked after repeated failures, allowed=%t wait=%s", allowed, wait)
+	}
+}
+
