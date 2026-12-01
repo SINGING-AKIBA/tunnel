@@ -211,8 +211,8 @@ func TestLoginAutoEnrollmentSavesWireGuardConfig(t *testing.T) {
 			WireGuardServerKey: "server-public-key", WireGuardEndpoint: "server.example:51820",
 			WireGuardAllowedIPs: []string{"10.240.0.1/32"}, WireGuardAddress4: "10.240.1.1/32",
 			WireGuardKeepaliveSeconds: 25,
-			WireGuardDeviceToken: "issued-device-credential",
-			WireGuardOnly: false,
+			WireGuardDeviceToken:      "issued-device-credential",
+			WireGuardOnly:             false,
 		})
 	}()
 	if err := cli.login(clientConn); err != nil {
@@ -283,7 +283,7 @@ func TestWireGuardOnlyClientDoesNotReportReverseProxies(t *testing.T) {
 	cli := newClientForLifecycleTest(t)
 	if err := cli.store.Set(config.ClientConfig{
 		WireGuardOnly: true,
-		Proxies: []*msg.ProxyConf{{Name: "private-service", Type: "tcp", LocalPort: 22, Enabled: true}},
+		Proxies:       []*msg.ProxyConf{{Name: "private-service", Type: "tcp", LocalPort: 22, Enabled: true}},
 	}); err != nil {
 		t.Fatal(err)
 	}
