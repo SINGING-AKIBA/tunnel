@@ -159,7 +159,6 @@ func TestClientSessionRequiresMatchingNetworkPlan(t *testing.T) {
 	}
 }
 
-
 func TestClientSessionDisconnectWithoutProxyDoesNotBlock(t *testing.T) {
 	events := []string{}
 	client, err := NewClient(&sessionClientBackend{events: &events})
