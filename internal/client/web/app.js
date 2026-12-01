@@ -717,7 +717,7 @@
       const invitation = document.getElementById('cfgWireGuardEnrollmentToken').value.trim();
       const serverChanged = serverAddr !== (configBaseline.serverAddr || '') ||
         serverPort !== (+configBaseline.serverPort || 0);
-      const needsEnrollment = !configBaseline.wireguardServerKey || serverChanged;
+      const needsEnrollment = (!configBaseline.wireguardDeviceTokenPresent && !configBaseline.token) || !configBaseline.wireguardServerKey || serverChanged;
 
       if (!serverAddr) throw new Error('请填写服务端地址');
       if (!(serverPort >= 1 && serverPort <= 65535)) throw new Error('控制端口必须在 1-65535 之间');
