@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"sync"
 
 	"tunnel/internal/proxy"
@@ -17,8 +18,13 @@ type AppProxyConfig struct {
 }
 
 type AppProxy struct {
-	socks *proxy.Server
-	http  *proxy.Server
+	mu             sync.Mutex
+	socks          *proxy.Server
+	http           *proxy.Server
+	socksAddr      string
+	httpAddr       string
+	socksListener  net.Listener
+	httpListener   net.Listener
 }
 
 func NewAppProxy(cfg AppProxyConfig) (*AppProxy, error) {
@@ -29,7 +35,7 @@ func NewAppProxy(cfg AppProxyConfig) (*AppProxy, error) {
 	if err != nil {
 		return nil, err
 	}
-	result := &AppProxy{}
+	result := &AppProxy{socksAddr: cfg.SOCKS5Addr, httpAddr: cfg.HTTPConnectAddr}
 	if cfg.SOCKS5Addr != "" {
 		result.socks, err = proxy.NewServer(proxy.Config{
 			ListenAddr:  cfg.SOCKS5Addr,
@@ -56,29 +62,64 @@ func NewAppProxy(cfg AppProxyConfig) (*AppProxy, error) {
 	return result, nil
 }
 
-func (p *AppProxy) Serve(ctx context.Context) error {
-	if p.socks == nil && p.http == nil {
-		return errors.New("application proxy has no listeners")
+// Start binds every configured local listener before the VPN session is
+// reported as connected. This prevents a successful UI state with a failed
+// local proxy port.
+func (p *AppProxy) Start() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.socksListener != nil || p.httpListener != nil {
+		return nil
 	}
+	var socksListener, httpListener net.Listener
+	var err error
+	if p.socks != nil {
+		socksListener, err = net.Listen("tcp", p.socksAddr)
+		if err != nil {
+			return fmt.Errorf("listen SOCKS5 proxy on %s: %w", p.socksAddr, err)
+		}
+	}
+	if p.http != nil {
+		httpListener, err = net.Listen("tcp", p.httpAddr)
+		if err != nil {
+			if socksListener != nil {
+				_ = socksListener.Close()
+			}
+			return fmt.Errorf("listen HTTP CONNECT proxy on %s: %w", p.httpAddr, err)
+		}
+	}
+	p.socksListener = socksListener
+	p.httpListener = httpListener
+	return nil
+}
+
+func (p *AppProxy) Serve(ctx context.Context) error {
+	if err := p.Start(); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	socksListener, httpListener := p.socksListener, p.httpListener
+	p.mu.Unlock()
+
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	errs := make(chan error, 2)
 	var wg sync.WaitGroup
-	serve := func(server *proxy.Server) {
-		if server == nil {
+	serve := func(server *proxy.Server, listener net.Listener) {
+		if server == nil || listener == nil {
 			return
 		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := server.ListenAndServe(ctx); err != nil && ctx.Err() == nil {
+			if err := server.Serve(ctx, listener); err != nil && ctx.Err() == nil {
 				errs <- err
 				cancel()
 			}
 		}()
 	}
-	serve(p.socks)
-	serve(p.http)
+	serve(p.socks, socksListener)
+	serve(p.http, httpListener)
 	done := make(chan struct{})
 	go func() { wg.Wait(); close(done) }()
 	select {
@@ -91,4 +132,23 @@ func (p *AppProxy) Serve(ctx context.Context) error {
 	case <-done:
 		return nil
 	}
+}
+
+func (p *AppProxy) Close() error {
+	p.mu.Lock()
+	socksListener, httpListener := p.socksListener, p.httpListener
+	p.socksListener, p.httpListener = nil, nil
+	p.mu.Unlock()
+	var firstErr error
+	if socksListener != nil {
+		if err := socksListener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			firstErr = err
+		}
+	}
+	if httpListener != nil {
+		if err := httpListener.Close(); err != nil && !errors.Is(err, net.ErrClosed) && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
