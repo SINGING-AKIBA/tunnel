@@ -19,12 +19,12 @@ import (
 
 // ServerConfig 服务端运行参数。
 type ServerConfig struct {
-	BindAddr           string `json:"bindAddr"`          // 客户端连接监听地址，默认 0.0.0.0
-	BindPort           int    `json:"bindPort"`          // 客户端连接监听端口，默认 7000
-	DashboardPort      int    `json:"dashboardPort"`     // Web 面板端口，默认 7500
-	DashboardUser      string `json:"dashboardUser"`     // 面板用户名
-	DashboardPwd       string `json:"dashboardPwd"`      // 面板密码
-	Token              string `json:"token"`             // 客户端接入令牌，空表示不校验
+	BindAddr           string `json:"bindAddr"`      // 客户端连接监听地址，默认 0.0.0.0
+	BindPort           int    `json:"bindPort"`      // 客户端连接监听端口，默认 7000
+	DashboardPort      int    `json:"dashboardPort"` // Web 面板端口，默认 7500
+	DashboardUser      string `json:"dashboardUser"` // 面板用户名
+	DashboardPwd       string `json:"dashboardPwd"`  // 面板密码
+	Token              string `json:"token"`         // 客户端接入令牌，空表示不校验
 	ControlTLSCertPath string `json:"controlTLSCertPath,omitempty"`
 	ControlTLSKeyPath  string `json:"controlTLSKeyPath,omitempty"`
 	SubDomainHost      string `json:"subDomainHost"`     // 子域名根域，如 example.com
