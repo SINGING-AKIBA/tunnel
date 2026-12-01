@@ -902,6 +902,30 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 //
 // macOS 上可执行文件位于 .app 包内，包内不应写文件（且会破坏签名），
 // 因此改用 ~/Library/Application Support；Windows 沿用「绿色版」习惯放在 exe 旁边。
+// WriteDashboardAccessInfo writes the local dashboard login details to the user data directory.
+func WriteDashboardAccessInfo(cfg config.ClientConfig) error {
+	if strings.TrimSpace(cfg.DashboardPwd) == "" {
+		return nil
+	}
+	dir := ConfigDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create client data directory: %w", err)
+	}
+	port := cfg.DashboardPort
+	if port <= 0 {
+		port = 7400
+	}
+	content := fmt.Sprintf(
+		"Tunnel Client local dashboard\nURL: http://127.0.0.1:%d\nUsername: %s\nPassword: %s\n\nKeep this file private. The dashboard only listens on loopback.\n",
+		port, cfg.DashboardUser, cfg.DashboardPwd,
+	)
+	path := filepath.Join(dir, "dashboard-access.txt")
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		return fmt.Errorf("write dashboard access information: %w", err)
+	}
+	return nil
+}
+
 func ConfigDir() string {
 	if dir := os.Getenv("TUNNEL_HOME"); dir != "" {
 		return dir
