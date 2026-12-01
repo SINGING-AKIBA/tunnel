@@ -4,6 +4,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"tunnel/internal/config"
@@ -120,5 +124,56 @@ func TestUpdateClientSettingsPreservesConcurrentStoreChanges(t *testing.T) {
 	}
 	if len(got.Proxies) != 2 || got.Proxies[0].Name != "existing" || got.Proxies[1].Name != "concurrent" {
 		t.Fatalf("设置更新覆盖了最新隧道列表: %+v", got.Proxies)
+	}
+}
+
+func TestConfigDirHonorsTunnelHomeOverride(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private-tunnel-home")
+	t.Setenv("TUNNEL_HOME", dir)
+	if got := ConfigDir(); got != dir {
+		t.Fatalf("ConfigDir() = %q, want TUNNEL_HOME %q", got, dir)
+	}
+}
+
+func TestConfigDirUsesXDGConfigHomeOnLinux(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("XDG config directory behavior is Linux-specific")
+	}
+	t.Setenv("TUNNEL_HOME", "")
+	base := filepath.Join(t.TempDir(), "xdg")
+	t.Setenv("XDG_CONFIG_HOME", base)
+	want := filepath.Join(base, "TunnelClient")
+	if got := ConfigDir(); got != want {
+		t.Fatalf("ConfigDir() = %q, want %q", got, want)
+	}
+}
+
+func TestWriteDashboardAccessInfo(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "tunnel-data")
+	t.Setenv("TUNNEL_HOME", dir)
+	cfg := config.ClientConfig{
+		DashboardPort: 7412,
+		DashboardUser: "local-admin",
+		DashboardPwd:  "local-secret",
+	}
+	if err := WriteDashboardAccessInfo(cfg); err != nil {
+		t.Fatal(err)
+	}
+	accessPath := filepath.Join(dir, "dashboard-access.txt")
+	data, err := os.ReadFile(accessPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(accessPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("dashboard access file permissions = %o, want 600", info.Mode().Perm())
+	}
+	for _, want := range []string{"http://127.0.0.1:7412", "local-admin", "local-secret"} {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("dashboard access file missing %q: %s", want, data)
+		}
 	}
 }

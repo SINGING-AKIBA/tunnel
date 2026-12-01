@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"crypto/subtle"
 	"embed"
 	"encoding/json"
@@ -75,6 +76,7 @@ func (d *Dashboard) routes() {
 	d.mux.HandleFunc("/api/quit", d.auth(d.handleQuit))
 	d.mux.HandleFunc("/api/status", d.auth(d.handleStatus))
 	d.mux.HandleFunc("/api/wireguard/status", d.auth(d.handleWireGuardStatus))
+	d.mux.HandleFunc("/api/wireguard/capabilities", d.auth(d.handleWireGuardCapabilities))
 	d.mux.HandleFunc("/api/wireguard/connect", d.auth(d.handleWireGuardConnect))
 	d.mux.HandleFunc("/api/wireguard/keygen", d.auth(d.handleWireGuardKeygen))
 	d.mux.HandleFunc("/api/wireguard/disconnect", d.auth(d.handleWireGuardDisconnect))
@@ -509,6 +511,21 @@ func (d *Dashboard) auth(h http.HandlerFunc) http.HandlerFunc {
 
 /* ---------- API ---------- */
 
+func (d *Dashboard) handleWireGuardCapabilities(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		return
+	}
+	modes := []string{"app-proxy"}
+	if runtime.GOOS == "linux" {
+		modes = append(modes, "global")
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"platform":       runtime.GOOS,
+		"supportedModes": modes,
+	})
+}
+
 func (d *Dashboard) handleWireGuardStatus(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
@@ -545,6 +562,12 @@ func (d *Dashboard) handleWireGuardConnect(w http.ResponseWriter, r *http.Reques
 func (d *Dashboard) handleWireGuardDisconnect(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		return
+	}
+	if err := d.client.store.Update(func(cfg *config.ClientConfig) {
+		cfg.WireGuardAutoConnect = false
+	}); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存断开状态失败: " + err.Error()})
 		return
 	}
 	if err := d.client.DisconnectWireGuard(r.Context()); err != nil {
@@ -619,6 +642,12 @@ type clientSettingsInput struct {
 	DashboardPwd              string   `json:"dashboardPwd"`
 	LogLevel                  string   `json:"logLevel"`
 	WireGuardEnabled          bool     `json:"wireguardEnabled"`
+	WireGuardMode             string   `json:"wireguardMode"`
+	WireGuardProxySOCKS5Addr  string   `json:"wireguardProxySocks5Addr"`
+	WireGuardProxyHTTPAddr    string   `json:"wireguardProxyHttpAddr"`
+	WireGuardDNSServers       []string `json:"wireguardDnsServers"`
+	WireGuardKillSwitch       bool     `json:"wireguardKillSwitch"`
+	WireGuardIPv6Policy       string   `json:"wireguardIpv6Policy"`
 	WireGuardInterface        string   `json:"wireguardInterface"`
 	WireGuardPrivateKeyPath   string   `json:"wireguardPrivateKeyPath"`
 	WireGuardServerKey        string   `json:"wireguardServerKey"`
@@ -632,6 +661,45 @@ type clientSettingsInput struct {
 	WireGuardUserID           string   `json:"wireguardUserId"`
 	WireGuardDeviceID         string   `json:"wireguardDeviceId"`
 	WireGuardAutoConnect      bool     `json:"wireguardAutoConnect"`
+}
+
+func clientConnectionSettingsChanged(before, after config.ClientConfig) bool {
+	if before.ServerAddr != after.ServerAddr ||
+		before.ServerPort != after.ServerPort ||
+		before.Token != after.Token ||
+		before.WireGuardEnabled != after.WireGuardEnabled ||
+		before.WireGuardMode != after.WireGuardMode ||
+		before.WireGuardProxySOCKS5Addr != after.WireGuardProxySOCKS5Addr ||
+		before.WireGuardProxyHTTPAddr != after.WireGuardProxyHTTPAddr ||
+		before.WireGuardKillSwitch != after.WireGuardKillSwitch ||
+		before.WireGuardIPv6Policy != after.WireGuardIPv6Policy ||
+		len(before.WireGuardDNSServers) != len(after.WireGuardDNSServers) ||
+		before.WireGuardInterface != after.WireGuardInterface ||
+		before.WireGuardPrivateKeyPath != after.WireGuardPrivateKeyPath ||
+		before.WireGuardServerKey != after.WireGuardServerKey ||
+		before.WireGuardEndpoint != after.WireGuardEndpoint ||
+		before.WireGuardAddress4 != after.WireGuardAddress4 ||
+		before.WireGuardAddress6 != after.WireGuardAddress6 ||
+		before.WireGuardListenPort != after.WireGuardListenPort ||
+		before.WireGuardKeepaliveSeconds != after.WireGuardKeepaliveSeconds ||
+		before.WireGuardEnrollmentToken != after.WireGuardEnrollmentToken ||
+		before.WireGuardUserID != after.WireGuardUserID ||
+		before.WireGuardDeviceID != after.WireGuardDeviceID ||
+		before.WireGuardAutoConnect != after.WireGuardAutoConnect ||
+		len(before.WireGuardAllowedIPs) != len(after.WireGuardAllowedIPs) {
+		return true
+	}
+	for i := range before.WireGuardAllowedIPs {
+		if before.WireGuardAllowedIPs[i] != after.WireGuardAllowedIPs[i] {
+			return true
+		}
+	}
+	for i := range before.WireGuardDNSServers {
+		if before.WireGuardDNSServers[i] != after.WireGuardDNSServers[i] {
+			return true
+		}
+	}
+	return false
 }
 
 // updateClientSettings 仅更新连接与面板设置，保留并发更新的隧道配置。
@@ -665,6 +733,18 @@ func updateClientSettings(store *config.Store[config.ClientConfig], baseline, in
 		if incoming.WireGuardEnabled != baseline.WireGuardEnabled {
 			cfg.WireGuardEnabled = incoming.WireGuardEnabled
 		}
+		if incoming.WireGuardMode != baseline.WireGuardMode {
+			cfg.WireGuardMode = strings.TrimSpace(incoming.WireGuardMode)
+		}
+		if incoming.WireGuardProxySOCKS5Addr != baseline.WireGuardProxySOCKS5Addr && strings.TrimSpace(incoming.WireGuardProxySOCKS5Addr) != "" {
+			cfg.WireGuardProxySOCKS5Addr = strings.TrimSpace(incoming.WireGuardProxySOCKS5Addr)
+		}
+		if incoming.WireGuardProxyHTTPAddr != baseline.WireGuardProxyHTTPAddr && strings.TrimSpace(incoming.WireGuardProxyHTTPAddr) != "" {
+			cfg.WireGuardProxyHTTPAddr = strings.TrimSpace(incoming.WireGuardProxyHTTPAddr)
+		}
+		if incoming.WireGuardDNSServers != nil {
+			cfg.WireGuardDNSServers = append([]string(nil), incoming.WireGuardDNSServers...)
+		}
 		if incoming.WireGuardInterface != baseline.WireGuardInterface {
 			cfg.WireGuardInterface = strings.TrimSpace(incoming.WireGuardInterface)
 		}
@@ -694,6 +774,13 @@ func updateClientSettings(store *config.Store[config.ClientConfig], baseline, in
 		}
 		if incoming.WireGuardEnrollmentToken != baseline.WireGuardEnrollmentToken {
 			cfg.WireGuardEnrollmentToken = strings.TrimSpace(incoming.WireGuardEnrollmentToken)
+			if cfg.WireGuardEnrollmentToken != "" {
+				// A new invitation targets a new enrollment; never present the
+				// previous server's device credential to the new server.
+				cfg.WireGuardDeviceToken = ""
+				cfg.WireGuardServerFingerprint = ""
+				cfg.WireGuardOnly = false
+			}
 		}
 		if incoming.WireGuardUserID != baseline.WireGuardUserID {
 			cfg.WireGuardUserID = strings.TrimSpace(incoming.WireGuardUserID)
@@ -715,14 +802,18 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 		cfg := d.client.Config()
 		view := struct {
 			config.ClientConfig
-			Proxies []*msg.ProxyConf `json:"proxies"`
-		}{ClientConfig: cfg, Proxies: cfg.Proxies}
+			Proxies                     []*msg.ProxyConf `json:"proxies"`
+			WireGuardDeviceTokenPresent bool             `json:"wireguardDeviceTokenPresent"`
+		}{ClientConfig: cfg, Proxies: cfg.Proxies, WireGuardDeviceTokenPresent: cfg.WireGuardDeviceToken != ""}
 		if view.Token != "" {
 			view.Token = "********"
 		}
 		if view.DashboardPwd != "" {
 			view.DashboardPwd = "********"
 		}
+		// Device credentials are bearer secrets. They are persisted locally and
+		// sent only in the authenticated control login, never echoed to the UI.
+		view.WireGuardDeviceToken = ""
 		writeJSON(w, http.StatusOK, view)
 
 	case http.MethodPost:
@@ -781,13 +872,33 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 
 		// 只更新面板管理的连接设置，不把快照中的 Proxies 整体 Set 回去。
 		// 这样并发保存隧道时，配置更新不会覆盖刚写入的隧道列表。
+		before := d.client.Config()
 		needRestart, err := updateClientSettings(d.client.store, baseline, incoming)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存失败: " + err.Error()})
 			return
 		}
-		log.SetLevel(log.ParseLevel(d.client.Config().LogLevel))
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "needRestart": needRestart})
+		after := d.client.Config()
+		if err := WriteDashboardAccessInfo(after); err != nil {
+			log.Warnf("更新本地面板登录信息失败: %v", err)
+		}
+		needReconnect := clientConnectionSettingsChanged(before, after)
+		controlSettingsChanged := before.ServerAddr != after.ServerAddr ||
+			before.ServerPort != after.ServerPort || before.Token != after.Token
+		shouldDisconnectWireGuard := (before.WireGuardEnabled && !after.WireGuardEnabled) ||
+			(before.WireGuardAutoConnect && !after.WireGuardAutoConnect)
+		if shouldDisconnectWireGuard {
+			if err := d.client.DisconnectWireGuard(context.Background()); err != nil {
+				log.Warnf("配置更新后断开 WireGuard 失败: %v", err)
+			}
+		}
+		if (needReconnect && !shouldDisconnectWireGuard) || controlSettingsChanged {
+			d.client.NotifyReload()
+		}
+		log.SetLevel(log.ParseLevel(after.LogLevel))
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": true, "needRestart": needRestart, "reconnecting": needReconnect,
+		})
 
 	default:
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
@@ -850,6 +961,30 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 //
 // macOS 上可执行文件位于 .app 包内，包内不应写文件（且会破坏签名），
 // 因此改用 ~/Library/Application Support；Windows 沿用「绿色版」习惯放在 exe 旁边。
+// WriteDashboardAccessInfo writes the local dashboard login details to the user data directory.
+func WriteDashboardAccessInfo(cfg config.ClientConfig) error {
+	if strings.TrimSpace(cfg.DashboardPwd) == "" {
+		return nil
+	}
+	dir := ConfigDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create client data directory: %w", err)
+	}
+	port := cfg.DashboardPort
+	if port <= 0 {
+		port = 7400
+	}
+	content := fmt.Sprintf(
+		"Tunnel Client local dashboard\nURL: http://127.0.0.1:%d\nUsername: %s\nPassword: %s\n\nKeep this file private. The dashboard only listens on loopback.\n",
+		port, cfg.DashboardUser, cfg.DashboardPwd,
+	)
+	path := filepath.Join(dir, "dashboard-access.txt")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		return fmt.Errorf("write dashboard access information: %w", err)
+	}
+	return nil
+}
+
 func ConfigDir() string {
 	if dir := os.Getenv("TUNNEL_HOME"); dir != "" {
 		return dir
@@ -859,8 +994,11 @@ func ConfigDir() string {
 			return filepath.Join(home, "Library", "Application Support", "TunnelClient")
 		}
 	}
-	if exe, err := os.Executable(); err == nil {
-		return filepath.Dir(exe)
+	if base, err := os.UserConfigDir(); err == nil && base != "" {
+		return filepath.Join(base, "TunnelClient")
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		return filepath.Join(home, ".config", "TunnelClient")
 	}
 	return "."
 }

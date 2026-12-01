@@ -106,6 +106,12 @@ jobs:
         run: |
           go run ./tools/webexport -out /tmp/tunnel-console.html
           node tools/webexport/verify.js /tmp/tunnel-console.html
+          if ! cmp -s webexport/tunnel-console.html /tmp/tunnel-console.html; then
+            echo "webexport/tunnel-console.html is stale; regenerate it with go run ./tools/webexport"
+            diff -u webexport/tunnel-console.html /tmp/tunnel-console.html
+            exit 1
+          fi
+          node tools/webexport/verify.js webexport/tunnel-console.html
 
       - name: Check deployment upstream consistency
         run: |
@@ -118,6 +124,9 @@ jobs:
           grep -Fq 'proxy_set_header Host $http_host;' deploy/nginx-tunnel-dashboard.conf
           grep -Fq 'proxy_set_header X-Forwarded-Proto $scheme;' deploy/nginx-tunnel-dashboard.conf
           grep -Fq 'access_log off;' deploy/nginx-tunnel-dashboard.conf
+          grep -Fq 'AmbientCapabilities=CAP_NET_ADMIN' deploy/tunnel-server.service
+          grep -Fq 'CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE' deploy/tunnel-server.service
+          grep -Fq 'sudo ufw allow 51820/udp' deploy/README.md
 
       - name: Validate Nginx dashboard, HTTP and HTTPS stream configuration
         run: |
@@ -182,7 +191,7 @@ jobs:
           cache-dependency-path: go.mod
 
       - name: Install packaging tools
-        run: sudo apt-get update && sudo apt-get install -y zip
+        run: sudo apt-get update && sudo apt-get install -y zip unzip
 
       - name: Build native client packages
         run: VERSION=ci bash tools/package-native-clients.sh
@@ -190,7 +199,18 @@ jobs:
       - name: Verify package checksums
         run: |
           test -s dist/SHA256SUMS
-          sha256sum --check dist/SHA256SUMS
+          (cd dist && sha256sum --check SHA256SUMS)
           test -s dist/tunnel-linux-amd64.tar.gz
           test -s dist/tunnel-windows-amd64.zip
           test -s dist/tunnel-darwin-arm64.tar.gz
+          tar -tzf dist/tunnel-linux-amd64.tar.gz | grep -Fq '/install-client-linux.sh'
+          tar -tzf dist/tunnel-linux-amd64.tar.gz | grep -Fq '/tunnel-client.service'
+          unzip -Z1 dist/tunnel-windows-amd64.zip | grep -Fq '/wintun.dll'
+          unzip -Z1 dist/tunnel-windows-amd64.zip | grep -Fq '/run-client-as-admin.cmd'
+          grep -Fq 'run-client-as-admin.ps1' deploy/run-client-as-admin.cmd
+          tar -tzf dist/tunnel-darwin-arm64.tar.gz | grep -Fq '/run-client-macos.command'
+          tar -tzf dist/tunnel-darwin-arm64.tar.gz | grep -Fq '/stop-client-macos.command'
+          bash -n tools/package-native-clients.sh
+          bash -n deploy/install-client-linux.sh
+          bash -n deploy/run-client-macos.command
+          bash -n deploy/stop-client-macos.command

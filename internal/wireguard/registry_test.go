@@ -2,7 +2,10 @@ package wireguard
 
 import (
 	"encoding/base64"
+	"errors"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -67,7 +70,8 @@ func TestRegistryEnrollmentIsOneTimeAndPersistent(t *testing.T) {
 	if err != nil || code == "" || view.DeviceID != "alice-laptop" {
 		t.Fatalf("create enrollment = %#v %q %v", view, code, err)
 	}
-	device, err := registry.ConsumeEnrollment(code, "alice", "alice-laptop", testPublicKeyFor("enroll"))
+	// 普通客户端只提交邀请码和本机公钥，用户/设备身份从邀请码记录自动解析。
+	device, err := registry.ConsumeEnrollment(code, "", "", testPublicKeyFor("enroll"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,4 +181,95 @@ func TestRegistryRotatesPublicKey(t *testing.T) {
 	if rotated.PublicKey != testPublicKeyFor("c") {
 		t.Fatalf("unexpected rotated key %q", rotated.PublicKey)
 	}
+}
+
+func TestRegistryEnrollmentRejectsMismatchedOptionalIdentity(t *testing.T) {
+	registry, err := NewRegistry("", "10.247.0.0/29", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, code, err := registry.CreateEnrollment("alice", "alice-laptop", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.ConsumeEnrollment(code, "bob", "", testPublicKeyFor("wrong-user")); err == nil {
+		t.Fatal("expected mismatched optional user id to be rejected")
+	}
+}
+
+func TestRegistryIssuesScopedDeviceCredentialAndPersistsOnlyHash(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	registry, err := NewRegistry(path, "10.248.0.0/29", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, invitation, err := registry.CreateEnrollment("alice", "alice-laptop", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicKey := testPublicKeyFor("device-credential")
+	device, credential, err := registry.ConsumeEnrollmentWithDeviceToken(invitation, "", "", publicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if credential == "" || device.DeviceTokenHash != "" {
+		t.Fatalf("credential must be returned once and hash must not escape: device=%+v credential=%q", device, credential)
+	}
+	if _, err := registry.AuthenticateDeviceToken(credential, publicKey); err != nil {
+		t.Fatalf("new device credential should authenticate: %v", err)
+	}
+	if _, err := registry.AuthenticateDeviceToken(credential, testPublicKeyFor("wrong-key")); !errors.Is(err, ErrInvalidDeviceToken) {
+		t.Fatalf("wrong public key should be rejected, got %v", err)
+	}
+	if _, _, err := registry.ConsumeEnrollmentWithDeviceToken(invitation, "", "", testPublicKeyFor("replay")); err == nil {
+		t.Fatal("consumed invitation must not be reusable")
+	}
+
+	for _, view := range []Device{device, mustGetDevice(t, registry, "alice-laptop"), registry.List()[0], registry.Snapshot().Devices["alice-laptop"]} {
+		if view.DeviceTokenHash != "" {
+			t.Fatalf("device credential hash leaked through a public registry view: %+v", view)
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), credential) {
+		t.Fatal("registry state must never persist the plaintext device credential")
+	}
+	if !strings.Contains(string(data), hashEnrollmentToken(credential)) {
+		t.Fatal("registry state must persist the device credential hash")
+	}
+
+	reloaded, err := NewRegistry(path, "10.248.0.0/29", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reloaded.AuthenticateDeviceToken(credential, publicKey); err != nil {
+		t.Fatalf("device credential must survive server restart: %v", err)
+	}
+	if _, err := reloaded.SetEnabled("alice-laptop", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reloaded.AuthenticateDeviceToken(credential, publicKey); !errors.Is(err, ErrDeviceDisabled) {
+		t.Fatalf("disabled device must reject credentials, got %v", err)
+	}
+	if _, err := reloaded.SetEnabled("alice-laptop", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := reloaded.Revoke("alice-laptop"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reloaded.AuthenticateDeviceToken(credential, publicKey); !errors.Is(err, ErrRevoked) {
+		t.Fatalf("revoked device must reject credentials, got %v", err)
+	}
+}
+
+func mustGetDevice(t *testing.T, registry *Registry, id string) Device {
+	t.Helper()
+	device, err := registry.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return device
 }

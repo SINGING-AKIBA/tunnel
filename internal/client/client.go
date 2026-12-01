@@ -72,11 +72,19 @@ type Client struct {
 	closeCh   chan struct{}
 	closeOnce sync.Once
 
+	wireguardOpMu      sync.Mutex
 	wireguardMu        sync.Mutex
 	wireguardClient    *wireguard.Client
 	wireguardBackend   wireguard.ClientBackend
+	wireguardSession   *wireguard.ClientSession
+	wireguardMode      string
+	wireguardConfig    *wireguard.ClientConfig
 	wireguardPublicKey string
 	wireguardLastErr   string
+
+	newWireGuardBackend              func(string) (wireguard.ClientBackend, error)
+	newWireGuardAppProxyRouteBackend func(string) (wireguard.NetworkBackend, error)
+	newWireGuardAppProxy             func(wireguard.AppProxyConfig) (wireguard.AppProxyRunner, error)
 }
 
 // ProxyStatus 单条隧道在客户端侧的运行状态。
@@ -101,12 +109,13 @@ func New(store *config.Store[config.ClientConfig]) *Client {
 	cfg := store.Get()
 	log.SetLevel(log.ParseLevel(cfg.LogLevel))
 	return &Client{
-		store:      store,
-		instanceID: util.RandomToken(8), // 每个进程唯一，重连期间保持不变
-		status:     StatusDisconnected,
-		proxies:    make(map[string]*ProxyStatus),
-		reloadCh:   make(chan struct{}, 1),
-		closeCh:    make(chan struct{}),
+		store:               store,
+		instanceID:          util.RandomToken(8), // 每个进程唯一，重连期间保持不变
+		status:              StatusDisconnected,
+		proxies:             make(map[string]*ProxyStatus),
+		reloadCh:            make(chan struct{}, 1),
+		closeCh:             make(chan struct{}),
+		newWireGuardBackend: wireguard.NewClientBackend,
 	}
 }
 
@@ -139,87 +148,445 @@ func closeWireGuardBackend(backend wireguard.ClientBackend) error {
 
 // WireGuardStatus 是客户端面板展示用的本地 WireGuard 状态。
 type WireGuardStatus struct {
-	Enabled   bool                  `json:"enabled"`
-	State     wireguard.ClientState `json:"state"`
-	Interface string                `json:"interface"`
-	PublicKey string                `json:"publicKey"`
-	Endpoint  string                `json:"endpoint"`
-	LastError string                `json:"lastError"`
+	Enabled       bool                  `json:"enabled"`
+	State         wireguard.ClientState `json:"state"`
+	Interface     string                `json:"interface"`
+	Mode          string                `json:"mode"`
+	ProxySOCKS5   string                `json:"proxySocks5"`
+	ProxyHTTP     string                `json:"proxyHttp"`
+	PublicKey     string                `json:"publicKey"`
+	Endpoint      string                `json:"endpoint"`
+	HasHandshake  bool                  `json:"hasHandshake"`
+	LastHandshake time.Time             `json:"lastHandshake,omitempty"`
+	ReceiveBytes  uint64                `json:"receiveBytes"`
+	TransmitBytes uint64                `json:"transmitBytes"`
+	LastError     string                `json:"lastError"`
 }
 
-// WireGuardStatus 返回当前本地 WireGuard 会话状态。
+// WireGuardStatus 返回当前本地 WireGuard 会话状态；connected 代表已完成真实握手。
 func (c *Client) WireGuardStatus() WireGuardStatus {
 	cfg := c.Config()
 	c.wireguardMu.Lock()
-	defer c.wireguardMu.Unlock()
+	wgClient := c.wireguardClient
+	backend := c.wireguardBackend
 	state := wireguard.ClientDisconnected
-	if c.wireguardClient != nil {
-		state = c.wireguardClient.State()
+	if wgClient != nil {
+		state = wgClient.State()
+	} else if c.wireguardLastErr != "" {
+		state = wireguard.ClientError
 	}
-	return WireGuardStatus{
-		Enabled:   cfg.WireGuardEnabled,
-		State:     state,
-		Interface: cfg.WireGuardInterface,
-		PublicKey: c.wireguardPublicKey,
-		Endpoint:  cfg.WireGuardEndpoint,
-		LastError: c.wireguardLastErr,
+	mode := strings.TrimSpace(cfg.WireGuardMode)
+	if mode == "" {
+		mode = "app-proxy"
 	}
+	proxySOCKS5 := strings.TrimSpace(cfg.WireGuardProxySOCKS5Addr)
+	if proxySOCKS5 == "" {
+		proxySOCKS5 = "127.0.0.1:10808"
+	}
+	proxyHTTP := strings.TrimSpace(cfg.WireGuardProxyHTTPAddr)
+	if proxyHTTP == "" {
+		proxyHTTP = "127.0.0.1:10809"
+	}
+	status := WireGuardStatus{
+		Enabled:     cfg.WireGuardEnabled,
+		State:       state,
+		Interface:   cfg.WireGuardInterface,
+		Mode:        mode,
+		ProxySOCKS5: proxySOCKS5,
+		ProxyHTTP:   proxyHTTP,
+		PublicKey:   c.wireguardPublicKey,
+		Endpoint:    cfg.WireGuardEndpoint,
+		LastError:   c.wireguardLastErr,
+	}
+	if named, ok := backend.(interface{ InterfaceName() string }); ok {
+		if actual := strings.TrimSpace(named.InterfaceName()); actual != "" {
+			status.Interface = actual
+		}
+	}
+	c.wireguardMu.Unlock()
+
+	if statsBackend, ok := backend.(wireguard.StatsBackend); ok {
+		stats, err := statsBackend.PeerStats()
+		if err != nil {
+			if status.State == wireguard.ClientConnected {
+				status.State = wireguard.ClientError
+				if status.LastError == "" {
+					status.LastError = err.Error()
+				}
+			}
+			return status
+		}
+		for _, peer := range stats {
+			status.ReceiveBytes += peer.ReceiveBytes
+			status.TransmitBytes += peer.TransmitBytes
+			if peer.LastHandshake.After(status.LastHandshake) {
+				status.LastHandshake = peer.LastHandshake
+			}
+		}
+		status.HasHandshake = !status.LastHandshake.IsZero()
+		if status.State == wireguard.ClientConnected && !status.HasHandshake {
+			status.State = wireguard.ClientConnecting
+		}
+	}
+	return status
 }
 
 // ConnectWireGuard 从客户端配置建立原生 WireGuard 会话。
 // 私钥自动生成并写入独立的 0600 key store，普通配置和日志不保存私钥。
 func (c *Client) ConnectWireGuard(ctx context.Context) error {
+	c.wireguardOpMu.Lock()
+	defer c.wireguardOpMu.Unlock()
+
 	cfg := c.Config()
 	if !cfg.WireGuardEnabled {
-		return errors.New("WireGuard 客户端未启用")
+		err := errors.New("WireGuard 客户端未启用")
+		c.setWireGuardError(err)
+		return err
 	}
 	if strings.TrimSpace(cfg.WireGuardServerKey) == "" || strings.TrimSpace(cfg.WireGuardEndpoint) == "" {
-		return errors.New("WireGuard 服务端公钥和 endpoint 不能为空")
+		err := errors.New("WireGuard 服务端公钥和 endpoint 不能为空")
+		c.setWireGuardError(err)
+		return err
 	}
+	mode := strings.TrimSpace(cfg.WireGuardMode)
+	if mode == "" {
+		mode = "app-proxy"
+	}
+	if mode != "app-proxy" && mode != "global" {
+		err := fmt.Errorf("不支持的 WireGuard 代理模式 %q", mode)
+		c.setWireGuardError(err)
+		return err
+	}
+	if mode == "global" && runtime.GOOS != "linux" {
+		err := fmt.Errorf("当前平台 %s 尚未实现全局代理；请先使用应用代理模式", runtime.GOOS)
+		c.setWireGuardError(err)
+		return err
+	}
+	if mode == "global" && !hasAdminPrivileges() {
+		err := errors.New("全局代理需要以管理员/root 权限启动客户端，以配置系统 DNS、默认路由和 Kill Switch；普通用户请使用应用代理模式")
+		c.setWireGuardError(err)
+		return err
+	}
+
 	interfaceName := strings.TrimSpace(cfg.WireGuardInterface)
 	if interfaceName == "" && runtime.GOOS == "linux" {
 		interfaceName = "wg-tunnel"
 	}
-	backend, err := wireguard.NewClientBackend(interfaceName)
-	if err != nil {
-		return err
-	}
 	privateKey, key, err := c.loadOrCreateWireGuardKey()
 	if err != nil {
-		_ = closeWireGuardBackend(backend)
 		return err
 	}
-	keepalive := time.Duration(cfg.WireGuardKeepaliveSeconds) * time.Second
-	wgClient, err := wireguard.NewClient(backend)
-	if err != nil {
-		_ = closeWireGuardBackend(backend)
-		return err
+	allowedIPs := append([]string(nil), cfg.WireGuardAllowedIPs...)
+	hasIPv4Default := false
+	for _, allowedIP := range allowedIPs {
+		if strings.TrimSpace(allowedIP) == "0.0.0.0/0" {
+			hasIPv4Default = true
+			break
+		}
 	}
-	if err := wgClient.Connect(ctx, wireguard.ClientConfig{
+	if !hasIPv4Default {
+		allowedIPs = append(allowedIPs, "0.0.0.0/0")
+	}
+	wgConfig := wireguard.ClientConfig{
 		InterfaceName: interfaceName,
 		PrivateKey:    privateKey,
 		ServerKey:     cfg.WireGuardServerKey,
 		Endpoint:      cfg.WireGuardEndpoint,
-		AllowedIPs:    append([]string(nil), cfg.WireGuardAllowedIPs...),
+		AllowedIPs:    allowedIPs,
 		Address4:      cfg.WireGuardAddress4,
 		Address6:      cfg.WireGuardAddress6,
 		ListenPort:    cfg.WireGuardListenPort,
-		Keepalive:     keepalive,
-	}); err != nil {
-		_ = wgClient.Close(context.Background())
-		_ = closeWireGuardBackend(backend)
-		c.wireguardMu.Lock()
-		c.wireguardLastErr = err.Error()
+		Keepalive:     time.Duration(cfg.WireGuardKeepaliveSeconds) * time.Second,
+	}
+
+	c.wireguardMu.Lock()
+	currentClient := c.wireguardClient
+	currentBackend := c.wireguardBackend
+	currentSession := c.wireguardSession
+	currentConfig := c.wireguardConfig
+	currentMode := c.wireguardMode
+	if currentClient != nil && currentConfig != nil &&
+		currentClient.State() == wireguard.ClientConnected &&
+		currentMode == mode && sameWireGuardClientConfig(*currentConfig, wgConfig) {
+		c.wireguardLastErr = ""
 		c.wireguardMu.Unlock()
+		return nil
+	}
+	c.wireguardClient = nil
+	c.wireguardBackend = nil
+	c.wireguardSession = nil
+	c.wireguardMode = ""
+	c.wireguardConfig = nil
+	c.wireguardMu.Unlock()
+
+	if currentSession != nil {
+		if err := currentSession.Close(ctx); err != nil {
+			_ = closeWireGuardBackend(currentBackend)
+			wrapped := fmt.Errorf("关闭旧 WireGuard 会话失败: %w", err)
+			c.setWireGuardError(wrapped)
+			return wrapped
+		}
+	} else if currentClient != nil {
+		if err := currentClient.Close(ctx); err != nil {
+			_ = closeWireGuardBackend(currentBackend)
+			wrapped := fmt.Errorf("关闭旧 WireGuard 会话失败: %w", err)
+			c.setWireGuardError(wrapped)
+			return wrapped
+		}
+	}
+	if currentBackend != nil {
+		if err := closeWireGuardBackend(currentBackend); err != nil {
+			wrapped := fmt.Errorf("释放旧 WireGuard backend 失败: %w", err)
+			c.setWireGuardError(wrapped)
+			return wrapped
+		}
+	}
+
+	factory := c.newWireGuardBackend
+	if factory == nil {
+		factory = wireguard.NewClientBackend
+	}
+	backend, err := factory(interfaceName)
+	if err != nil {
+		c.setWireGuardError(err)
 		return err
 	}
+	wgClient, err := wireguard.NewClient(backend)
+	if err != nil {
+		_ = closeWireGuardBackend(backend)
+		c.setWireGuardError(err)
+		return err
+	}
+	if err := wgClient.Connect(ctx, wgConfig); err != nil {
+		_ = wgClient.Close(context.Background())
+		_ = closeWireGuardBackend(backend)
+		c.setWireGuardError(err)
+		return err
+	}
+	if err := waitForWireGuardHandshake(ctx, backend, wgConfig.AllowedIPs); err != nil {
+		_ = wgClient.Close(context.Background())
+		_ = closeWireGuardBackend(backend)
+		c.setWireGuardError(err)
+		return err
+	}
+
+	actualInterfaceName := interfaceName
+	if named, ok := backend.(interface{ InterfaceName() string }); ok {
+		if actual := strings.TrimSpace(named.InterfaceName()); actual != "" {
+			actualInterfaceName = actual
+		}
+	}
+	var (
+		network *wireguard.GlobalManager
+		plan    *wireguard.GlobalPlan
+		proxy   wireguard.AppProxyRunner
+	)
+	switch mode {
+	case "app-proxy":
+		routeFactory := c.newWireGuardAppProxyRouteBackend
+		if routeFactory == nil {
+			routeFactory = wireguard.NewAppProxyRouteBackend
+		}
+		routeBackend, routeErr := routeFactory(actualInterfaceName)
+		if routeErr != nil {
+			_ = wgClient.Close(context.Background())
+			_ = closeWireGuardBackend(backend)
+			c.setWireGuardError(routeErr)
+			return routeErr
+		}
+		network, err = wireguard.NewGlobalManager(routeBackend)
+		if err == nil {
+			plan = &wireguard.GlobalPlan{InterfaceName: actualInterfaceName}
+		}
+		if err == nil {
+			socksAddr := strings.TrimSpace(cfg.WireGuardProxySOCKS5Addr)
+			if socksAddr == "" {
+				socksAddr = "127.0.0.1:10808"
+			}
+			httpAddr := strings.TrimSpace(cfg.WireGuardProxyHTTPAddr)
+			if httpAddr == "" {
+				httpAddr = "127.0.0.1:10809"
+			}
+			proxyConfig := wireguard.AppProxyConfig{
+				InterfaceName:   actualInterfaceName,
+				SOCKS5Addr:      socksAddr,
+				HTTPConnectAddr: httpAddr,
+			}
+			proxyFactory := c.newWireGuardAppProxy
+			if proxyFactory == nil {
+				proxyFactory = func(cfg wireguard.AppProxyConfig) (wireguard.AppProxyRunner, error) {
+					return wireguard.NewAppProxy(cfg)
+				}
+			}
+			proxy, err = proxyFactory(proxyConfig)
+		}
+	case "global":
+		endpoint, endpointErr := resolveGlobalWireGuardEndpoint(ctx, cfg.WireGuardEndpoint)
+		if endpointErr != nil {
+			err = endpointErr
+			break
+		}
+		globalBackend, backendErr := wireguard.NewGlobalNetworkBackend(actualInterfaceName, endpoint, "/etc/resolv.conf")
+		if backendErr != nil {
+			err = backendErr
+			break
+		}
+		network, err = wireguard.NewGlobalManager(globalBackend)
+		if err == nil {
+			ipv6Policy := wireguard.IPv6Policy(cfg.WireGuardIPv6Policy)
+			if ipv6Policy == "" {
+				ipv6Policy = wireguard.IPv6Blocked
+			}
+			dnsServers := append([]string(nil), cfg.WireGuardDNSServers...)
+			if len(dnsServers) == 0 {
+				dnsServers = []string{"1.1.1.1", "1.0.0.1"}
+			}
+			var globalPlan wireguard.GlobalPlan
+			globalPlan, err = wireguard.BuildGlobalPlan(wireguard.GlobalPolicy{
+				InterfaceName: actualInterfaceName,
+				Endpoint:      endpoint,
+				IPv4Tunnel:    true,
+				IPv6:          ipv6Policy,
+				DNSServers:    dnsServers,
+				KillSwitch:    true,
+				MTU:           1420,
+			})
+			if err == nil {
+				plan = &globalPlan
+			}
+		}
+	}
+	if err != nil {
+		_ = wgClient.Close(context.Background())
+		_ = closeWireGuardBackend(backend)
+		c.setWireGuardError(err)
+		return err
+	}
+
+	session, err := wireguard.NewClientSession(wgClient, network, proxy)
+	if err == nil {
+		err = session.Connect(ctx, wgConfig, plan)
+	}
+	if err != nil {
+		if session != nil {
+			_ = session.Close(context.Background())
+		} else {
+			_ = wgClient.Close(context.Background())
+		}
+		_ = closeWireGuardBackend(backend)
+		c.setWireGuardError(err)
+		return err
+	}
+
+	configCopy := wgConfig
 	c.wireguardMu.Lock()
 	c.wireguardClient = wgClient
 	c.wireguardBackend = backend
+	c.wireguardSession = session
+	c.wireguardMode = mode
+	c.wireguardConfig = &configCopy
 	c.wireguardPublicKey = key.PublicKey().String()
 	c.wireguardLastErr = ""
 	c.wireguardMu.Unlock()
 	return nil
+}
+
+func resolveGlobalWireGuardEndpoint(ctx context.Context, endpoint string) (string, error) {
+	host, port, err := net.SplitHostPort(strings.TrimSpace(endpoint))
+	if err != nil {
+		return "", fmt.Errorf("解析 WireGuard endpoint 失败: %w", err)
+	}
+	if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil {
+		return net.JoinHostPort(ip.String(), port), nil
+	}
+	addresses, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return "", fmt.Errorf("解析全局代理 endpoint 主机名失败: %w", err)
+	}
+	for _, address := range addresses {
+		if ipv4 := address.IP.To4(); ipv4 != nil {
+			return net.JoinHostPort(ipv4.String(), port), nil
+		}
+	}
+	if len(addresses) > 0 {
+		return net.JoinHostPort(addresses[0].IP.String(), port), nil
+	}
+	return "", fmt.Errorf("WireGuard endpoint %q 未解析到 IP 地址", host)
+}
+
+func waitForWireGuardHandshake(ctx context.Context, backend wireguard.ClientBackend, allowedIPs []string) error {
+	statsBackend, ok := backend.(wireguard.StatsBackend)
+	if !ok {
+		return nil
+	}
+	if len(allowedIPs) == 0 {
+		return errors.New("WireGuard 未配置可用于首次握手的目标地址")
+	}
+	probeIP, _, err := net.ParseCIDR(strings.TrimSpace(allowedIPs[0]))
+	if err != nil {
+		return fmt.Errorf("解析 WireGuard 握手探测地址失败: %w", err)
+	}
+	probeConn, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(
+		ctx, "udp", net.JoinHostPort(probeIP.String(), "9"),
+	)
+	if err != nil {
+		return fmt.Errorf("创建 WireGuard 握手探测连接失败: %w", err)
+	}
+	if _, err := probeConn.Write([]byte{0}); err != nil {
+		_ = probeConn.Close()
+		return fmt.Errorf("发送 WireGuard 握手探测包失败: %w", err)
+	}
+	_ = probeConn.Close()
+
+	waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		stats, err := statsBackend.PeerStats()
+		if err != nil {
+			return fmt.Errorf("读取 WireGuard 握手状态失败: %w", err)
+		}
+		for _, peer := range stats {
+			if !peer.LastHandshake.IsZero() {
+				return nil
+			}
+		}
+		select {
+		case <-waitCtx.Done():
+			return fmt.Errorf("等待 WireGuard 首次握手超时；请检查服务端 UDP 端口、防火墙和 endpoint")
+		case <-ticker.C:
+		}
+	}
+}
+
+func sameWireGuardClientConfig(a, b wireguard.ClientConfig) bool {
+	if a.InterfaceName != b.InterfaceName ||
+		a.PrivateKey != b.PrivateKey ||
+		a.ServerKey != b.ServerKey ||
+		a.Endpoint != b.Endpoint ||
+		a.Address4 != b.Address4 ||
+		a.Address6 != b.Address6 ||
+		a.ListenPort != b.ListenPort ||
+		a.Keepalive != b.Keepalive ||
+		len(a.AllowedIPs) != len(b.AllowedIPs) {
+		return false
+	}
+	for i := range a.AllowedIPs {
+		if a.AllowedIPs[i] != b.AllowedIPs[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *Client) setWireGuardError(err error) {
+	if err == nil {
+		return
+	}
+	c.wireguardMu.Lock()
+	c.wireguardLastErr = err.Error()
+	c.wireguardMu.Unlock()
 }
 
 func (c *Client) loadOrCreateWireGuardKey() (string, wgtypes.Key, error) {
@@ -294,32 +661,42 @@ func (c *Client) GenerateWireGuardKey() (string, error) {
 
 // DisconnectWireGuard 清理本地 WireGuard 接口、地址和路由。
 func (c *Client) DisconnectWireGuard(ctx context.Context) error {
+	c.wireguardOpMu.Lock()
+	defer c.wireguardOpMu.Unlock()
+	return c.disconnectWireGuardLocked(ctx)
+}
+
+func (c *Client) disconnectWireGuardLocked(ctx context.Context) error {
 	c.wireguardMu.Lock()
 	wgClient := c.wireguardClient
 	backend := c.wireguardBackend
+	session := c.wireguardSession
 	c.wireguardClient = nil
 	c.wireguardBackend = nil
+	c.wireguardSession = nil
+	c.wireguardMode = ""
+	c.wireguardConfig = nil
 	c.wireguardMu.Unlock()
-	if wgClient == nil {
-		return nil
-	}
-	err := wgClient.Disconnect(ctx)
-	closeErr := wgClient.Close(context.Background())
-	if err == nil {
-		err = closeErr
-	}
-	if backend != nil {
-		backendErr := closeWireGuardBackend(backend)
-		if err == nil {
-			err = backendErr
+
+	var firstErr error
+	if session != nil {
+		if err := session.Close(ctx); err != nil {
+			firstErr = err
+		}
+	} else if wgClient != nil {
+		if err := wgClient.Close(ctx); err != nil {
+			firstErr = err
 		}
 	}
-	if err != nil {
-		c.wireguardMu.Lock()
-		c.wireguardLastErr = err.Error()
-		c.wireguardMu.Unlock()
+	if backend != nil {
+		if err := closeWireGuardBackend(backend); err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
-	return err
+	if firstErr != nil {
+		c.setWireGuardError(firstErr)
+	}
+	return firstErr
 }
 
 // RunID 当前会话 ID。
@@ -343,6 +720,14 @@ func (c *Client) NotifyReload() {
 	select {
 	case c.reloadCh <- struct{}{}:
 	default:
+	}
+	// readLoop 阻塞在控制连接读取上；仅投递 channel 不会触发重连。
+	// 关闭当前连接让 readLoop 退出，Run 主循环会消费 reloadCh 并立即重连。
+	c.mu.RLock()
+	conn := c.conn
+	c.mu.RUnlock()
+	if conn != nil {
+		_ = conn.Close()
 	}
 }
 
@@ -408,7 +793,6 @@ func (c *Client) connectAndRun() error {
 	c.setStatus(StatusConnecting, "")
 	log.Infof("正在连接服务端 %s …", addr)
 
-	dialer := net.Dialer{Timeout: 15 * time.Second}
 	dialCtx, cancelDial := context.WithCancel(context.Background())
 	dialDone := make(chan struct{})
 	go func() {
@@ -418,10 +802,16 @@ func (c *Client) connectAndRun() error {
 		case <-dialDone:
 		}
 	}()
-	conn, err := dialer.DialContext(dialCtx, "tcp", addr)
+	conn, err := dialControl(dialCtx, cfg)
 	close(dialDone)
 	cancelDial()
 	if err != nil {
+		if errors.Is(err, ErrControlTLSIdentityMismatch) && cfg.WireGuardDeviceToken != "" {
+			if disconnectErr := c.DisconnectWireGuard(context.Background()); disconnectErr != nil {
+				log.Warnf("服务端 TLS 身份变化后清理本地 WireGuard 数据面失败: %v", disconnectErr)
+			}
+			c.setWireGuardError(err)
+		}
 		return fmt.Errorf("连接 %s 失败: %w", addr, err)
 	}
 	if !c.beginSession(conn) {
@@ -455,9 +845,21 @@ func (c *Client) connectAndRun() error {
 func (c *Client) login(conn net.Conn) error {
 	cfg := c.store.Get()
 	host := hostname()
+	enrollmentToken := strings.TrimSpace(cfg.WireGuardEnrollmentToken)
+	serverFingerprint := strings.ToLower(strings.TrimSpace(cfg.WireGuardServerFingerprint))
+	if enrollmentToken != "" {
+		parsedToken, invitationFingerprint, parseErr := wireguard.ParseEnrollmentCode(enrollmentToken)
+		if parseErr != nil {
+			return fmt.Errorf("解析 WireGuard 邀请码失败: %w", parseErr)
+		}
+		enrollmentToken = parsedToken
+		if invitationFingerprint != "" {
+			serverFingerprint = invitationFingerprint
+		}
+	}
 	var wireGuardPublicKey string
 	var err error
-	if strings.TrimSpace(cfg.WireGuardEnrollmentToken) != "" {
+	if strings.TrimSpace(cfg.WireGuardEnrollmentToken) != "" || strings.TrimSpace(cfg.WireGuardDeviceToken) != "" {
 		_, key, keyErr := c.loadOrCreateWireGuardKey()
 		if keyErr != nil {
 			return fmt.Errorf("准备 WireGuard 自动注册密钥失败: %w", keyErr)
@@ -475,7 +877,8 @@ func (c *Client) login(conn net.Conn) error {
 		Version:                  Version,
 		Timestamp:                time.Now().Unix(),
 		InstanceID:               c.instanceID,
-		WireGuardEnrollmentToken: cfg.WireGuardEnrollmentToken,
+		WireGuardEnrollmentToken: enrollmentToken,
+		WireGuardDeviceToken:     cfg.WireGuardDeviceToken,
 		WireGuardUserID:          cfg.WireGuardUserID,
 		WireGuardDeviceID:        cfg.WireGuardDeviceID,
 		WireGuardPublicKey:       wireGuardPublicKey,
@@ -495,6 +898,12 @@ func (c *Client) login(conn net.Conn) error {
 		return fmt.Errorf("意外的响应类型 %q", resp.Type)
 	}
 	if resp.Error != "" {
+		if strings.TrimSpace(cfg.WireGuardDeviceToken) != "" {
+			if disconnectErr := c.DisconnectWireGuard(context.Background()); disconnectErr != nil {
+				log.Warnf("设备认证失败后清理本地 WireGuard 数据面失败: %v", disconnectErr)
+			}
+			c.setWireGuardError(errors.New(resp.Error))
+		}
 		return errors.New(resp.Error)
 	}
 	if resp.WireGuardServerKey != "" {
@@ -510,6 +919,19 @@ func (c *Client) login(conn net.Conn) error {
 				next.WireGuardKeepaliveSeconds = resp.WireGuardKeepaliveSeconds
 			}
 			next.WireGuardEnrollmentToken = ""
+			if resp.WireGuardDeviceToken != "" {
+				next.WireGuardDeviceToken = resp.WireGuardDeviceToken
+			}
+			if serverFingerprint != "" {
+				next.WireGuardServerFingerprint = serverFingerprint
+			}
+			if resp.WireGuardUserID != "" {
+				next.WireGuardUserID = resp.WireGuardUserID
+			}
+			if resp.WireGuardDeviceID != "" {
+				next.WireGuardDeviceID = resp.WireGuardDeviceID
+			}
+			next.WireGuardOnly = resp.WireGuardOnly
 		}); err != nil {
 			return fmt.Errorf("保存 WireGuard 自动配置失败: %w", err)
 		}
@@ -525,6 +947,9 @@ func (c *Client) login(conn net.Conn) error {
 // reportProxies 把配置里的隧道列表发送给服务端。
 func (c *Client) reportProxies() error {
 	cfg := c.store.Get()
+	if cfg.WireGuardOnly {
+		return nil
+	}
 
 	enabled := make([]*msg.ProxyConf, 0, len(cfg.Proxies))
 	for _, p := range cfg.Proxies {
