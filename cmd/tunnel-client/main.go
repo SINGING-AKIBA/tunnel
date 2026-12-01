@@ -53,15 +53,15 @@ func main() {
 
 	log.SetTag("client")
 
-	// 桌面模式且未显式指定 -c 时，配置放到用户数据目录。
-	// macOS 的可执行文件在 .app 包内，包内不可写；Windows 沿用 exe 旁边的绿色版习惯。
+	// 未显式指定 -c 时，所有平台统一使用当前用户的数据目录。
+	// 这样从只读安装目录或桌面快捷方式启动时，也不会尝试写入程序所在目录。
 	explicitConfig := false
 	flag.Visit(func(f *flag.Flag) {
 		if f.Name == "c" {
 			explicitConfig = true
 		}
 	})
-	if *desktop && !explicitConfig {
+	if !explicitConfig {
 		*configPath = filepath.Join(client.ConfigDir(), "client.json")
 	}
 
@@ -79,6 +79,10 @@ func main() {
 	}
 
 	if *genConfig {
+		if err := os.MkdirAll(filepath.Dir(absPath), 0o700); err != nil {
+			fmt.Fprintf(os.Stderr, "创建配置目录失败: %v\n", err)
+			os.Exit(1)
+		}
 		def := config.DefaultClientConfig()
 		def.DashboardPwd, err = util.SecureRandomToken(8)
 		if err != nil {
@@ -101,6 +105,10 @@ func main() {
 		return
 	}
 
+	if err := os.MkdirAll(filepath.Dir(absPath), 0o700); err != nil {
+		fmt.Fprintf(os.Stderr, "创建配置目录失败: %v\n", err)
+		os.Exit(1)
+	}
 	store, err := config.NewStore(absPath, config.DefaultClientConfig)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "读取配置失败: %v\n", err)
