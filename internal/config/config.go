@@ -113,6 +113,12 @@ type ClientConfig struct {
 
 	// WireGuard 客户端配置。私钥只保存到 WireGuardPrivateKeyPath，不进入普通配置 JSON。
 	WireGuardEnabled          bool     `json:"wireguardEnabled,omitempty"`
+	WireGuardMode              string   `json:"wireguardMode,omitempty"`
+	WireGuardProxySOCKS5Addr   string   `json:"wireguardProxySocks5Addr,omitempty"`
+	WireGuardProxyHTTPAddr     string   `json:"wireguardProxyHttpAddr,omitempty"`
+	WireGuardDNSServers        []string `json:"wireguardDnsServers,omitempty"`
+	WireGuardKillSwitch        bool     `json:"wireguardKillSwitch,omitempty"`
+	WireGuardIPv6Policy        string   `json:"wireguardIpv6Policy,omitempty"`
 	WireGuardInterface        string   `json:"wireguardInterface,omitempty"`
 	WireGuardPrivateKeyPath   string   `json:"wireguardPrivateKeyPath,omitempty"`
 	WireGuardServerKey        string   `json:"wireguardServerKey,omitempty"`
@@ -142,6 +148,12 @@ func DefaultClientConfig() ClientConfig {
 		DashboardPwd:              "",
 		LogLevel:                  "info",
 		Proxies:                   []*msg.ProxyConf{},
+		WireGuardMode:             "app-proxy",
+		WireGuardProxySOCKS5Addr:  "127.0.0.1:10808",
+		WireGuardProxyHTTPAddr:    "127.0.0.1:10809",
+		WireGuardDNSServers:       []string{"1.1.1.1", "1.0.0.1"},
+		WireGuardKillSwitch:       true,
+		WireGuardIPv6Policy:       "blocked",
 		WireGuardPrivateKeyPath:   "wireguard-client.key",
 		WireGuardKeepaliveSeconds: 25,
 	}
