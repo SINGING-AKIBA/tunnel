@@ -824,14 +824,17 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		after := d.client.Config()
 		needReconnect := clientConnectionSettingsChanged(before, after)
+		controlSettingsChanged := before.ServerAddr != after.ServerAddr ||
+			before.ServerPort != after.ServerPort || before.Token != after.Token
 		shouldDisconnectWireGuard := (before.WireGuardEnabled && !after.WireGuardEnabled) ||
 			(before.WireGuardAutoConnect && !after.WireGuardAutoConnect)
 		if shouldDisconnectWireGuard {
 			if err := d.client.DisconnectWireGuard(context.Background()); err != nil {
 				log.Warnf("配置更新后断开 WireGuard 失败: %v", err)
 			}
-		} else if needReconnect {
-			d.client.Reload()
+		}
+		if (needReconnect && !shouldDisconnectWireGuard) || controlSettingsChanged {
+			d.client.NotifyReload()
 		}
 		log.SetLevel(log.ParseLevel(after.LogLevel))
 		writeJSON(w, http.StatusOK, map[string]any{
