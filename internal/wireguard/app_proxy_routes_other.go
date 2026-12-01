@@ -2,7 +2,9 @@
 
 package wireguard
 
-import "errors"
+import (
+	"errors"
+)
 
 func NewAppProxyRouteBackend(string) (NetworkBackend, error) {
 	return nil, errors.New("WireGuard application proxy routing is not supported on this platform")

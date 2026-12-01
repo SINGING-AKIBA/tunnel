@@ -19,6 +19,9 @@ type linuxAppProxyRouteBackend struct {
 }
 
 func NewAppProxyRouteBackend(interfaceName string) (NetworkBackend, error) {
+	if interfaceName == "" {
+		return nil, errors.New("application proxy WireGuard interface is required")
+	}
 	if err := validateInterfaceName(interfaceName); err != nil {
 		return nil, err
 	}

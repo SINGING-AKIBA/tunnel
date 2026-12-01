@@ -14,6 +14,9 @@ type darwinAppProxyRouteBackend struct {
 }
 
 func NewAppProxyRouteBackend(interfaceName string) (NetworkBackend, error) {
+	if interfaceName == "" {
+		return nil, errors.New("application proxy WireGuard interface is required")
+	}
 	if err := validateInterfaceName(interfaceName); err != nil {
 		return nil, err
 	}
@@ -49,5 +52,3 @@ func (s *darwinAppProxyRouteSnapshot) Restore(ctx context.Context) error {
 	s.interfaceName = ""
 	return nil
 }
-
-var _ = errors.Is
