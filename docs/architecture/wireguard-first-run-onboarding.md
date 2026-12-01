@@ -1,7 +1,7 @@
 # WireGuard 首次连接与普通用户认证契约
 
 状态：核心实现与自动化 CI 已完成；Linux WireGuard 集成验证通过；Windows/macOS/Linux 实机验收及 macOS 正式分发仍未完成
-验证记录：2026-12-01，PR #68（Draft），CI run 46588321056 全部通过
+验证记录：2026-12-01，PR #68（Draft），最新提交 77c6564，CI run 46589948262 全部通过
 对应任务：Issue #64
 基线：`docs/architecture/wireguard-product.md`
 
