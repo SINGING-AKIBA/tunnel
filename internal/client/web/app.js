@@ -505,6 +505,25 @@
   let configLoaded = false;
   let configBaseline = null;
 
+  function applyClientPermissions(config) {
+    const wireGuardOnly = !!config.wireguardOnly;
+    const proxyNav = document.querySelector('[data-view="proxies"]');
+    if (proxyNav) proxyNav.hidden = wireGuardOnly;
+    const proxyPanel = document.querySelector('[data-view-panel="proxies"]');
+    if (proxyPanel) proxyPanel.hidden = wireGuardOnly;
+    const tokenField = document.getElementById('cfgToken')?.closest('.field');
+    if (tokenField) tokenField.hidden = wireGuardOnly;
+    if (wireGuardOnly) {
+      const hint = document.getElementById('wireguardConnectHint');
+      if (hint && !hint.textContent) {
+        hint.textContent = '当前设备为 VPN 专用接入，不包含反向端口映射权限。';
+      }
+      if (document.querySelector('[data-view].is-active')?.dataset.view === 'proxies') {
+        document.querySelector('[data-view="overview"]')?.click();
+      }
+    }
+  }
+
   async function loadConfig() {
     if (!configLoaded) A.progressStart();
     try {
@@ -516,10 +535,7 @@
       document.getElementById('cfgToken').value = c.token || '';
       document.getElementById('cfgQuickServerAddr').value = c.serverAddr || '';
       document.getElementById('cfgQuickServerPort').value = c.serverPort || '';
-      document.getElementById('cfgQuickToken').value = '';
-      document.getElementById('cfgQuickToken').placeholder = c.token === '********'
-        ? '接入令牌已保存，留空即可沿用'
-        : '由服务端管理员提供';
+      applyClientPermissions(c);
       document.getElementById('cfgDashboardPort').value = c.dashboardPort || '';
       document.getElementById('cfgDashboardUser').value = c.dashboardUser || '';
       document.getElementById('cfgDashboardPwd').value = c.dashboardPwd || '';
@@ -698,8 +714,6 @@
 
       const serverAddr = document.getElementById('cfgQuickServerAddr').value.trim();
       const serverPort = +document.getElementById('cfgQuickServerPort').value;
-      const enteredToken = document.getElementById('cfgQuickToken').value.trim();
-      const accessToken = enteredToken || configBaseline.token || '';
       const invitation = document.getElementById('cfgWireGuardEnrollmentToken').value.trim();
       const serverChanged = serverAddr !== (configBaseline.serverAddr || '') ||
         serverPort !== (+configBaseline.serverPort || 0);
@@ -707,7 +721,6 @@
 
       if (!serverAddr) throw new Error('请填写服务端地址');
       if (!(serverPort >= 1 && serverPort <= 65535)) throw new Error('控制端口必须在 1-65535 之间');
-      if (!accessToken) throw new Error('请填写服务端接入令牌');
       if (needsEnrollment && !invitation) {
         throw new Error('首次连接或更换服务端时，需要管理员提供一次性设备邀请码');
       }
@@ -716,7 +729,6 @@
         ...configBaseline,
         serverAddr,
         serverPort,
-        token: accessToken,
         wireguardEnabled: true,
         wireguardAutoConnect: true,
         wireguardEnrollmentToken: invitation || configBaseline.wireguardEnrollmentToken || '',
