@@ -16,7 +16,7 @@ on run argv
 	set dataPath to quoted form of (item 2 of argv)
 	set logPath to quoted form of ((item 2 of argv) & "/client.log")
 	set pidPath to quoted form of ((item 2 of argv) & "/tunnel-client.pid")
-	set shellCommand to "mkdir -p " & dataPath & " && chmod 700 " & dataPath & " && (nohup env TUNNEL_HOME=" & dataPath & " TUNNEL_NO_BROWSER=1 " & clientPath & " -desktop > " & logPath & " 2>&1 < /dev/null & echo $! > " & pidPath & ")"
+	set shellCommand to "mkdir -p " & dataPath & " && chgrp staff " & dataPath & " && chmod 750 " & dataPath & " && (nohup env TUNNEL_HOME=" & dataPath & " TUNNEL_NO_BROWSER=1 " & clientPath & " -desktop > " & logPath & " 2>&1 < /dev/null & echo $! > " & pidPath & ")"
 	do shell script shellCommand with administrator privileges
 end run
 APPLESCRIPT
