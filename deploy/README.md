@@ -99,6 +99,8 @@ sudo -u tunnel ./tunnel-server -gen-config -c /opt/tunnel/server.json
   "dashboardUser": "admin",
   "dashboardPwd": "<随机生成>",
   "token": "<随机生成>",
+  "controlTLSCertPath": "control-cert.pem",
+  "controlTLSKeyPath": "control-key.pem",
   "subDomainHost": "",
   "allowPorts": "10000-60000",
   "maxPortsPerClient": 0,
@@ -115,7 +117,8 @@ sudo -u tunnel ./tunnel-server -gen-config -c /opt/tunnel/server.json
 | `dashboardAddr` | `127.0.0.1` | 面板监听地址。与 `bindAddr` 刻意解耦，别改成 `0.0.0.0` |
 | `dashboardPort` | `7500` | 面板端口 |
 | `dashboardUser` / `dashboardPwd` | `admin` / 随机 | 面板登录凭据 |
-| `token` | 随机 | 客户端接入令牌。**空值会让令牌校验整个短路**，服务端沦为任何人都能用的开放端口转发器 |
+| `token` | 随机 | 既有反向隧道客户端的全局接入令牌；普通 WireGuard 用户不需要获得或填写它 |
+| `controlTLSCertPath` / `controlTLSKeyPath` | `control-cert.pem` / `control-key.pem` | 控制连接 TLS 身份；服务端首次启动/签发邀请码时生成，私钥必须保持 0600，邀请码绑定证书 SHA-256 指纹 |
 | `allowPorts` | `10000-60000` | 允许申请的远端端口，如 `"2000-3000,4000"`。留空表示不限制 |
 | `maxPortsPerClient` | `0` | 单客户端最大隧道数，0 不限 |
 | `subDomainHost` | 空 | 域名路由的根域，如 `example.com`。不用域名路由就留空 |
@@ -140,8 +143,10 @@ sudo -u tunnel /opt/tunnel/tunnel-server -gen-config -c /opt/tunnel/server.json 
 sudo systemctl enable --now tunnel-server
 ```
 
-初始化会识别 IPv4 默认出口，生成 WireGuard 私钥、设备状态文件路径、接入令牌和管理面板密码，
-并配置 IPv4 转发及 NAT。初始化与 systemd 服务都使用专用 `tunnel` 账户，服务单元通过
+初始化会识别 IPv4 默认出口，生成 WireGuard 私钥、设备状态文件路径、控制 TLS 证书路径、
+接入令牌和管理面板密码，并配置 IPv4 转发及 NAT。控制 TLS 私钥在服务端本地生成并以 0600 保存；
+管理员创建的邀请码会包含证书 SHA-256 指纹，普通用户连接前据此验证服务端身份。初始化与
+systemd 服务都使用专用 `tunnel` 账户，服务单元通过
 `CAP_NET_ADMIN` 创建 WireGuard 网卡、启用转发和安装 NAT；不要把服务改成 root 运行。
 默认放行需求为 TCP 7000 和 UDP 51820，请在主机防火墙及云安全组放行这两个端口。
 管理面板仅监听本机。已有配置文件时，初始化会拒绝覆盖，可指定新的配置路径单独试用。
@@ -150,10 +155,11 @@ sudo systemctl enable --now tunnel-server
 
 服务端启动 WireGuard 数据面并配置 `wireguardEndpoint` 后，打开服务端面板的
 “WireGuard 设备”页面，在“创建客户端连接邀请码”中填写用户 ID、设备 ID 和有效期。
-普通用户只需填写服务端地址、TCP 控制端口、接入令牌和一次性邀请码。
-邀请码已绑定用户与设备，客户端无需再输入用户 ID、设备 ID。保存后客户端会在本地生成私钥，
-通过控制连接登记公钥，并自动接收服务端公钥、UDP endpoint、带 CIDR 前缀的隧道地址及服务端网关路由；
-不需要手动复制公钥或执行 ip route。
+普通用户只需填写服务端地址、TCP 控制端口和一次性邀请码，**不需要服务端全局接入令牌**。
+邀请码已绑定用户与设备，并携带服务端 TLS 证书指纹；客户端先校验 TLS 身份，再提交邀请码和本机公钥。
+服务端原子消费邀请码、创建设备并签发设备级凭证（服务端只保存哈希）；客户端保存凭证、清除邀请码，
+并自动接收服务端公钥、UDP endpoint、带 CIDR 前缀的隧道地址及服务端网关路由。后续重连使用设备级凭证，
+不需要重新输入邀请码、复制公钥或执行 ip route。该身份仅有 WireGuard 权限，不能创建反向隧道端口映射。
 
 ### WireGuard 服务端数据面
 
@@ -286,7 +292,7 @@ stream {
 
 压缩包已包含经过 SHA-256 校验的 Wintun 0.14.1 `wintun.dll)，不需要用户单独下载 DLL。
 客户端配置、日志和私钥保存在当前用户的 `%APPDATA%\\TunnelClient\\`；快速连接只需填写服务端地址、
-控制端口、接入令牌和一次性邀请码。桌面进程不显示控制台，排障日志位于该用户数据目录。
+控制端口和一次性邀请码。邀请码已绑定服务端 TLS 指纹；桌面进程不显示控制台，排障日志位于该用户数据目录。
 
 再次启动会检测已有实例并打开现有面板。不要只复制 EXE；必须保留同目录的 `wintun.dll`。
 
@@ -297,8 +303,8 @@ stream {
 `bash ./stop-client-macos.command`。
 
 此原型为了创建 utun 网卡和修改系统路由，会以管理员权限运行整个 Tunnel 客户端进程，
-数据目录位于 `/Library/Application Support/TunnelClient/`。当前用户可读取其中的
-`dashboard-access.txt` 获取本地面板登录信息。请保持面板仅监听 loopback。
+配置数据位于当前用户的 `~/Library/Application Support/TunnelClient/`，启动脚本会将数据目录和
+本地面板凭据文件归还当前用户所有。请保持面板仅监听 loopback。
 
 这不是最终的 macOS 安全架构。正式面向普通消费者分发，应替换为签名的 Network Extension
 或范围更窄的特权 helper，并完成 Apple Developer 签名、notarization 和 macOS 原生运行验收。
