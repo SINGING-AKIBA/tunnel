@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"crypto/subtle"
 	"embed"
 	"encoding/json"
@@ -547,6 +548,12 @@ func (d *Dashboard) handleWireGuardDisconnect(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
 		return
 	}
+	if err := d.client.store.Update(func(cfg *config.ClientConfig) {
+		cfg.WireGuardAutoConnect = false
+	}); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存断开状态失败: " + err.Error()})
+		return
+	}
 	if err := d.client.DisconnectWireGuard(r.Context()); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -632,6 +639,34 @@ type clientSettingsInput struct {
 	WireGuardUserID           string   `json:"wireguardUserId"`
 	WireGuardDeviceID         string   `json:"wireguardDeviceId"`
 	WireGuardAutoConnect      bool     `json:"wireguardAutoConnect"`
+}
+
+func clientConnectionSettingsChanged(before, after config.ClientConfig) bool {
+	if before.ServerAddr != after.ServerAddr ||
+		before.ServerPort != after.ServerPort ||
+		before.Token != after.Token ||
+		before.WireGuardEnabled != after.WireGuardEnabled ||
+		before.WireGuardInterface != after.WireGuardInterface ||
+		before.WireGuardPrivateKeyPath != after.WireGuardPrivateKeyPath ||
+		before.WireGuardServerKey != after.WireGuardServerKey ||
+		before.WireGuardEndpoint != after.WireGuardEndpoint ||
+		before.WireGuardAddress4 != after.WireGuardAddress4 ||
+		before.WireGuardAddress6 != after.WireGuardAddress6 ||
+		before.WireGuardListenPort != after.WireGuardListenPort ||
+		before.WireGuardKeepaliveSeconds != after.WireGuardKeepaliveSeconds ||
+		before.WireGuardEnrollmentToken != after.WireGuardEnrollmentToken ||
+		before.WireGuardUserID != after.WireGuardUserID ||
+		before.WireGuardDeviceID != after.WireGuardDeviceID ||
+		before.WireGuardAutoConnect != after.WireGuardAutoConnect ||
+		len(before.WireGuardAllowedIPs) != len(after.WireGuardAllowedIPs) {
+		return true
+	}
+	for i := range before.WireGuardAllowedIPs {
+		if before.WireGuardAllowedIPs[i] != after.WireGuardAllowedIPs[i] {
+			return true
+		}
+	}
+	return false
 }
 
 // updateClientSettings 仅更新连接与面板设置，保留并发更新的隧道配置。
@@ -781,13 +816,27 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 
 		// 只更新面板管理的连接设置，不把快照中的 Proxies 整体 Set 回去。
 		// 这样并发保存隧道时，配置更新不会覆盖刚写入的隧道列表。
+		before := d.client.Config()
 		needRestart, err := updateClientSettings(d.client.store, baseline, incoming)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存失败: " + err.Error()})
 			return
 		}
-		log.SetLevel(log.ParseLevel(d.client.Config().LogLevel))
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "needRestart": needRestart})
+		after := d.client.Config()
+		needReconnect := clientConnectionSettingsChanged(before, after)
+		shouldDisconnectWireGuard := (before.WireGuardEnabled && !after.WireGuardEnabled) ||
+			(before.WireGuardAutoConnect && !after.WireGuardAutoConnect)
+		if shouldDisconnectWireGuard {
+			if err := d.client.DisconnectWireGuard(context.Background()); err != nil {
+				log.Warnf("配置更新后断开 WireGuard 失败: %v", err)
+			}
+		} else if needReconnect {
+			d.client.Reload()
+		}
+		log.SetLevel(log.ParseLevel(after.LogLevel))
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": true, "needRestart": needRestart, "reconnecting": needReconnect,
+		})
 
 	default:
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
