@@ -201,6 +201,7 @@ jobs:
           tar -tzf dist/tunnel-linux-amd64.tar.gz | grep -Fq '/tunnel-client.service'
           unzip -Z1 dist/tunnel-windows-amd64.zip | grep -Fq '/wintun.dll'
           unzip -Z1 dist/tunnel-windows-amd64.zip | grep -Fq '/run-client-as-admin.cmd'
+          grep -Fq 'run-client-as-admin.ps1' deploy/run-client-as-admin.cmd
           tar -tzf dist/tunnel-darwin-arm64.tar.gz | grep -Fq '/run-client-macos.command'
           tar -tzf dist/tunnel-darwin-arm64.tar.gz | grep -Fq '/stop-client-macos.command'
           bash -n tools/package-native-clients.sh
