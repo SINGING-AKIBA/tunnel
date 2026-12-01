@@ -73,11 +73,8 @@ func (b *LinuxClientBackend) Connect(ctx context.Context, cfg ClientConfig) erro
 	if err != nil {
 		return err
 	}
-	for _, network := range allowed {
-		if ones, _ := network.Mask.Size(); ones == 0 {
-			return errors.New("default route must be installed by the global network policy backend")
-		}
-	}
+	// Default prefixes are configured in WireGuard's peer AllowedIPs but are
+	// installed by the selected network policy (global or app-proxy) layer.
 
 	link, err := netlink.LinkByName(b.name)
 	if err != nil {
@@ -157,6 +154,10 @@ func (b *LinuxClientBackend) Connect(ctx context.Context, cfg ClientConfig) erro
 	}
 
 	for _, network := range allowed {
+		ones, _ := network.Mask.Size()
+		if ones == 0 {
+			continue
+		}
 		route := &netlink.Route{
 			LinkIndex: link.Attrs().Index,
 			Dst:       &net.IPNet{IP: network.IP, Mask: network.Mask},
@@ -190,6 +191,12 @@ func routeUsesLink(routes []netlink.Route, linkIndex int) bool {
 		}
 	}
 	return false
+}
+
+func (b *LinuxClientBackend) InterfaceName() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.name
 }
 
 func (b *LinuxClientBackend) PeerStats() ([]PeerStats, error) {
