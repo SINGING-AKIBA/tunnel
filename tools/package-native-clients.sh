@@ -5,6 +5,9 @@ version="${VERSION:-dev}"
 out_dir="${OUT_DIR:-dist}"
 root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 stage_dir="$(mktemp -d)"
+WINTUN_VERSION="0.14.1"
+WINTUN_SHA256="07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51"
+WINTUN_URL="https://www.wintun.net/builds/wintun-${WINTUN_VERSION}.zip"
 trap 'rm -rf "${stage_dir}"' EXIT
 
 mkdir -p "${root_dir}/${out_dir}"
@@ -29,8 +32,27 @@ build_target() {
   fi
   printf '%s\n' "${version}" > "${package_dir}/VERSION"
   if [[ "${goos}" == "windows" ]]; then
-    printf '%s\n' "Install the pinned Wintun runtime DLL beside tunnel-client.exe before starting the client." >> "${package_dir}/NATIVE-WIREGUARD.md"
+    local wintun_archive="${stage_dir}/wintun-${WINTUN_VERSION}.zip"
+    if [[ ! -f "${wintun_archive}" ]]; then
+      curl -fsSL --retry 3 --retry-delay 2 "${WINTUN_URL}" -o "${wintun_archive}"
+      echo "${WINTUN_SHA256}  ${wintun_archive}" | sha256sum --check -
+      unzip -q "${wintun_archive}" -d "${stage_dir}/wintun"
+    fi
+    cp "${stage_dir}/wintun/wintun/bin/amd64/wintun.dll" "${package_dir}/wintun.dll"
+    test -s "${package_dir}/wintun.dll"
+    cp "${root_dir}/deploy/run-client-as-admin.ps1" "${package_dir}/run-client-as-admin.ps1"
+    cp "${root_dir}/deploy/run-client-as-admin.cmd" "${package_dir}/run-client-as-admin.cmd"
+    if [[ -f /usr/share/common-licenses/GPL-2 ]]; then
+      cp /usr/share/common-licenses/GPL-2 "${package_dir}/WINTUN-COPYING"
+    fi
+    cat > "${package_dir}/WINTUN-NOTICE.txt" <<EOF
+Wintun ${WINTUN_VERSION}
+Upstream: https://www.wintun.net/
+Archive SHA-256: ${WINTUN_SHA256}
+License: GPL-2.0-only (see WINTUN-COPYING)
+EOF
   fi
+
   if [[ "${goos}" == "darwin" ]]; then
     printf '%s\n' "The macOS utun backend requires the documented privileged or Network Extension deployment profile." >> "${package_dir}/NATIVE-WIREGUARD.md"
   fi
