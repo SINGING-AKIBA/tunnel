@@ -160,6 +160,8 @@ func (c *Client) WireGuardStatus() WireGuardStatus {
 	state := wireguard.ClientDisconnected
 	if c.wireguardClient != nil {
 		state = c.wireguardClient.State()
+	} else if c.wireguardLastErr != "" {
+		state = wireguard.ClientError
 	}
 	return WireGuardStatus{
 		Enabled:   cfg.WireGuardEnabled,
@@ -179,10 +181,14 @@ func (c *Client) ConnectWireGuard(ctx context.Context) error {
 
 	cfg := c.Config()
 	if !cfg.WireGuardEnabled {
-		return errors.New("WireGuard 客户端未启用")
+		err := errors.New("WireGuard 客户端未启用")
+		c.setWireGuardError(err)
+		return err
 	}
 	if strings.TrimSpace(cfg.WireGuardServerKey) == "" || strings.TrimSpace(cfg.WireGuardEndpoint) == "" {
-		return errors.New("WireGuard 服务端公钥和 endpoint 不能为空")
+		err := errors.New("WireGuard 服务端公钥和 endpoint 不能为空")
+		c.setWireGuardError(err)
+		return err
 	}
 	interfaceName := strings.TrimSpace(cfg.WireGuardInterface)
 	if interfaceName == "" && runtime.GOOS == "linux" {
@@ -211,6 +217,7 @@ func (c *Client) ConnectWireGuard(ctx context.Context) error {
 	if currentClient != nil && currentConfig != nil &&
 		currentClient.State() == wireguard.ClientConnected &&
 		sameWireGuardClientConfig(*currentConfig, wgConfig) {
+		c.wireguardLastErr = ""
 		c.wireguardMu.Unlock()
 		return nil
 	}
@@ -222,12 +229,16 @@ func (c *Client) ConnectWireGuard(ctx context.Context) error {
 	if currentClient != nil {
 		if err := currentClient.Close(ctx); err != nil {
 			_ = closeWireGuardBackend(currentBackend)
-			return fmt.Errorf("关闭旧 WireGuard 会话失败: %w", err)
+			wrapped := fmt.Errorf("关闭旧 WireGuard 会话失败: %w", err)
+			c.setWireGuardError(wrapped)
+			return wrapped
 		}
 	}
 	if currentBackend != nil {
 		if err := closeWireGuardBackend(currentBackend); err != nil {
-			return fmt.Errorf("释放旧 WireGuard backend 失败: %w", err)
+			wrapped := fmt.Errorf("释放旧 WireGuard backend 失败: %w", err)
+			c.setWireGuardError(wrapped)
+			return wrapped
 		}
 	}
 
