@@ -514,6 +514,12 @@
       document.getElementById('cfgServerAddr').value = c.serverAddr || '';
       document.getElementById('cfgServerPort').value = c.serverPort || '';
       document.getElementById('cfgToken').value = c.token || '';
+      document.getElementById('cfgQuickServerAddr').value = c.serverAddr || '';
+      document.getElementById('cfgQuickServerPort').value = c.serverPort || '';
+      document.getElementById('cfgQuickToken').value = '';
+      document.getElementById('cfgQuickToken').placeholder = c.token === '********'
+        ? '接入令牌已保存，留空即可沿用'
+        : '由服务端管理员提供';
       document.getElementById('cfgDashboardPort').value = c.dashboardPort || '';
       document.getElementById('cfgDashboardUser').value = c.dashboardUser || '';
       document.getElementById('cfgDashboardPwd').value = c.dashboardPwd || '';
@@ -580,7 +586,7 @@
       wireguardUserId: document.getElementById('cfgWireGuardUserID').value.trim(),
       wireguardDeviceId: document.getElementById('cfgWireGuardDeviceID').value.trim(),
       wireguardEnrollmentToken: document.getElementById('cfgWireGuardEnrollmentToken').value.trim(),
-      wireguardAutoConnect: true,
+      wireguardAutoConnect: !!(configBaseline && configBaseline.wireguardAutoConnect),
       wireguardInterface: document.getElementById('cfgWireGuardInterface').value.trim(),
       wireguardPrivateKeyPath: document.getElementById('cfgWireGuardPrivateKeyPath').value.trim(),
       wireguardServerKey: document.getElementById('cfgWireGuardServerKey').value.trim(),
@@ -681,35 +687,84 @@
 
   document.getElementById('connectWireGuardBtn').addEventListener('click', async () => {
     const btn = document.getElementById('connectWireGuardBtn');
+    const hint = document.getElementById('wireguardConnectHint');
+    const serverAddr = document.getElementById('cfgQuickServerAddr').value.trim();
+    const serverPort = +document.getElementById('cfgQuickServerPort').value;
+    const enteredToken = document.getElementById('cfgQuickToken').value.trim();
+    const accessToken = enteredToken || (configBaseline && configBaseline.token) || '';
+    const invitation = document.getElementById('cfgWireGuardEnrollmentToken').value.trim();
+    const baseline = configBaseline || {};
+    const serverChanged = serverAddr !== (baseline.serverAddr || '') || serverPort !== (+baseline.serverPort || 0);
+    const needsEnrollment = !baseline.wireguardServerKey || serverChanged;
+
+    if (!serverAddr) {
+      A.toast('请填写服务端地址', 'error');
+      return;
+    }
+    if (!(serverPort >= 1 && serverPort <= 65535)) {
+      A.toast('控制端口必须在 1-65535 之间', 'error');
+      return;
+    }
+    if (!accessToken) {
+      A.toast('请填写服务端接入令牌', 'error');
+      return;
+    }
+    if (needsEnrollment && !invitation) {
+      A.toast('首次连接或更换服务端时，需要管理员提供一次性设备邀请码', 'error');
+      return;
+    }
+
     A.btnLoading(btn, true);
+    hint.textContent = '正在保存连接信息并请求服务端注册设备…';
     try {
+      const nextConfig = {
+        ...baseline,
+        serverAddr,
+        serverPort,
+        token: accessToken,
+        wireguardEnabled: true,
+        wireguardAutoConnect: true,
+        wireguardEnrollmentToken: invitation || baseline.wireguardEnrollmentToken || '',
+        // 邀请码已经绑定用户和设备，普通用户无需重复输入 ID。
+        wireguardUserId: '',
+        wireguardDeviceId: '',
+      };
       await A.api('/api/config', {
         method: 'POST',
-        body: {
-          config: {
-            ...(configBaseline || {}),
-            wireguardEnabled: true,
-            wireguardUserId: document.getElementById('cfgWireGuardUserID').value.trim(),
-            wireguardDeviceId: document.getElementById('cfgWireGuardDeviceID').value.trim(),
-            wireguardEnrollmentToken: document.getElementById('cfgWireGuardEnrollmentToken').value.trim(),
-            wireguardAutoConnect: true,
-            wireguardInterface: document.getElementById('cfgWireGuardInterface').value.trim(),
-            wireguardPrivateKeyPath: document.getElementById('cfgWireGuardPrivateKeyPath').value.trim(),
-            wireguardServerKey: document.getElementById('cfgWireGuardServerKey').value.trim(),
-            wireguardEndpoint: document.getElementById('cfgWireGuardEndpoint').value.trim(),
-            wireguardAllowedIps: document.getElementById('cfgWireGuardAllowedIPs').value.split(',').map((x) => x.trim()).filter(Boolean),
-            wireguardAddress4: document.getElementById('cfgWireGuardAddress4').value.trim(),
-            wireguardAddress6: document.getElementById('cfgWireGuardAddress6').value.trim(),
-            wireguardKeepaliveSeconds: +document.getElementById('cfgWireGuardKeepalive').value || 0,
-          },
-          baseline: configBaseline || null,
-        },
+        body: { config: nextConfig, baseline: configBaseline || null },
       });
-      await A.api('/api/wireguard/connect', { method: 'POST' });
-      A.toast('WireGuard 已连接', 'success');
+      await loadConfig();
+      hint.textContent = '连接请求已提交。客户端正在验证邀请码、注册设备并自动建立 VPN 隧道…';
+      A.toast('连接请求已提交，正在自动配置 VPN', 'success');
+
+      let connected = false;
+      for (let attempt = 0; attempt < 20; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        const status = await A.api('/api/wireguard/status');
+        renderWireGuardStatus(status);
+        if (status.state === 'connected') {
+          connected = true;
+          hint.textContent = 'WireGuard 接口已配置。正在等待首次握手并验证数据通道。';
+          break;
+        }
+        if (status.lastError) {
+          hint.textContent = 'VPN 连接失败：' + status.lastError;
+          A.toast('VPN 连接失败：' + status.lastError, 'error');
+          break;
+        }
+      }
+      if (connected) {
+        await loadConfig();
+        A.toast('WireGuard 接口已建立', 'success');
+      } else if (!hint.textContent.startsWith('VPN 连接失败')) {
+        hint.textContent = '请求仍在处理。请检查服务端地址、令牌和邀请码，或稍后刷新状态。';
+      }
       await loadWireGuard();
     } catch (err) {
-      if (!handleAuthError(err)) A.toast('WireGuard 连接失败：' + err.message, 'error');
+      if (!handleAuthError(err)) {
+        hint.textContent = '连接失败：' + err.message;
+        A.toast('连接失败：' + err.message, 'error');
+      }
       await loadWireGuard();
     } finally {
       A.btnLoading(btn, false);
