@@ -23,8 +23,10 @@ var (
 	ErrAddressExhaust = errors.New("wireguard address pool exhausted")
 	ErrInvalidKey     = errors.New("invalid wireguard public key")
 	ErrInvalidAllowed = errors.New("invalid allowed ips")
-	ErrRevoked        = errors.New("wireguard device is revoked")
-	ErrQuotaExceeded  = errors.New("wireguard user quota exceeded")
+	ErrRevoked             = errors.New("wireguard device is revoked")
+	ErrDeviceDisabled      = errors.New("wireguard device is disabled")
+	ErrInvalidDeviceToken  = errors.New("invalid wireguard device credential")
+	ErrQuotaExceeded       = errors.New("wireguard user quota exceeded")
 )
 
 type Device struct {
@@ -41,6 +43,9 @@ type Device struct {
 	LastHandshake time.Time
 	ReceiveBytes  uint64
 	TransmitBytes uint64
+	// DeviceTokenHash is persisted for device-level reauthentication; cloneDevice
+	// removes it from every management/API snapshot.
+	DeviceTokenHash string `json:"deviceTokenHash,omitempty"`
 }
 
 type UserQuota struct {
@@ -138,6 +143,23 @@ func (r *Registry) CreateDevice(userID, deviceID, publicKey string) (Device, err
 }
 
 func (r *Registry) createDeviceLocked(userID, deviceID, publicKey string) (Device, error) {
+	device, err := r.createDeviceLockedUnpersisted(userID, deviceID, publicKey)
+	if err != nil {
+		_ = r.saveLocked()
+		return Device{}, err
+	}
+	if err := r.saveLocked(); err != nil {
+		delete(r.state.Devices, deviceID)
+		r.releaseLocked(device)
+		return Device{}, err
+	}
+	return cloneDevice(device), nil
+}
+
+// createDeviceLockedUnpersisted mutates the in-memory registry but leaves the
+// durable commit to its caller. Enrollment uses it to persist device creation,
+// invitation consumption and the device credential hash in one atomic write.
+func (r *Registry) createDeviceLockedUnpersisted(userID, deviceID, publicKey string) (Device, error) {
 	if _, ok := r.state.Devices[deviceID]; ok {
 		r.auditLocked("create", deviceID, userID, false, "duplicate device id")
 		return Device{}, ErrDuplicate
@@ -154,8 +176,8 @@ func (r *Registry) createDeviceLocked(userID, deviceID, publicKey string) (Devic
 			return Device{}, ErrQuotaExceeded
 		}
 	}
-	for _, device := range r.state.Devices {
-		if device.PublicKey == publicKey {
+	for _, existing := range r.state.Devices {
+		if existing.PublicKey == publicKey {
 			r.auditLocked("create", deviceID, userID, false, "duplicate public key")
 			return Device{}, ErrDuplicate
 		}
@@ -174,12 +196,7 @@ func (r *Registry) createDeviceLocked(userID, deviceID, publicKey string) (Devic
 	}
 	r.state.Devices[deviceID] = device
 	r.auditLocked("create", deviceID, userID, true, "")
-	if err := r.saveLocked(); err != nil {
-		delete(r.state.Devices, deviceID)
-		r.releaseLocked(device)
-		return Device{}, err
-	}
-	return cloneDevice(device), nil
+	return device, nil
 }
 
 // CreateEnrollment 创建一次性设备注册邀请，并返回明文邀请码。
@@ -252,9 +269,34 @@ func (r *Registry) RevokeEnrollment(id string) error {
 }
 
 // ConsumeEnrollment 校验并一次性消费邀请码，同时创建 WireGuard 设备。
+// Deprecated for client authentication; use ConsumeEnrollmentWithDeviceToken.
 func (r *Registry) ConsumeEnrollment(code, userID, deviceID, publicKey string) (Device, error) {
+	device, _, err := r.consumeEnrollment(code, userID, deviceID, publicKey, "")
+	return device, err
+}
+
+// ConsumeEnrollmentWithDeviceToken atomically consumes an invitation, creates
+// the device and persists only a hash of the newly issued device credential.
+// The plaintext credential is returned exactly once to the registering client.
+func (r *Registry) ConsumeEnrollmentWithDeviceToken(code, userID, deviceID, publicKey string) (Device, string, error) {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return Device{}, "", fmt.Errorf("generate device credential: %w", err)
+	}
+	credential := base64.RawURLEncoding.EncodeToString(raw)
+	device, _, err := r.consumeEnrollment(code, userID, deviceID, publicKey, hashEnrollmentToken(credential))
+	if err != nil {
+		return Device{}, "", err
+	}
+	return device, credential, nil
+}
+
+func (r *Registry) consumeEnrollment(code, userID, deviceID, publicKey, credentialHash string) (Device, bool, error) {
 	if err := validatePublicKey(publicKey); err != nil {
-		return Device{}, err
+		return Device{}, false, err
+	}
+	if strings.TrimSpace(code) == "" {
+		return Device{}, false, ErrInvalidDeviceToken
 	}
 	hash := hashEnrollmentToken(code)
 	r.mu.Lock()
@@ -264,32 +306,84 @@ func (r *Registry) ConsumeEnrollment(code, userID, deviceID, publicKey string) (
 		if subtle.ConstantTimeCompare([]byte(item.TokenHash), []byte(hash)) != 1 {
 			continue
 		}
-		if item.RevokedAt != nil || item.UsedAt != nil || !time.Now().UTC().Before(item.ExpiresAt) {
-			return Device{}, errors.New("enrollment token expired or already used")
+		reason := ""
+		switch {
+		case item.RevokedAt != nil:
+			reason = "enrollment revoked"
+		case item.UsedAt != nil:
+			reason = "enrollment already used"
+		case !time.Now().UTC().Before(item.ExpiresAt):
+			reason = "enrollment expired"
+		case strings.TrimSpace(userID) != "" && item.UserID != strings.TrimSpace(userID):
+			reason = "enrollment user mismatch"
+		case strings.TrimSpace(deviceID) != "" && item.DeviceID != strings.TrimSpace(deviceID):
+			reason = "enrollment device mismatch"
 		}
-		// 邀请码本身已绑定用户与设备。客户端可以不再重复输入这两个 ID；
-		// 如果旧客户端仍提交 ID，则必须与邀请码记录一致。
-		if suppliedUserID := strings.TrimSpace(userID); suppliedUserID != "" && item.UserID != suppliedUserID {
-			return Device{}, errors.New("enrollment token does not match user")
+		if reason != "" {
+			r.auditLocked("enrollment-consume", item.DeviceID, item.UserID, false, reason)
+			_ = r.saveLocked()
+			return Device{}, false, errors.New("enrollment token expired, revoked, mismatched or already used")
 		}
-		if suppliedDeviceID := strings.TrimSpace(deviceID); suppliedDeviceID != "" && item.DeviceID != suppliedDeviceID {
-			return Device{}, errors.New("enrollment token does not match device")
-		}
-		device, err := r.createDeviceLocked(item.UserID, item.DeviceID, publicKey)
+
+		device, err := r.createDeviceLockedUnpersisted(item.UserID, item.DeviceID, publicKey)
 		if err != nil {
-			return Device{}, err
+			_ = r.saveLocked()
+			return Device{}, false, err
 		}
+		device.DeviceTokenHash = credentialHash
+		r.state.Devices[device.ID] = device
 		now := time.Now().UTC()
 		item.UsedAt = &now
+		r.auditLocked("enrollment-consume", device.ID, device.UserID, true, "")
 		if err := r.saveLocked(); err != nil {
 			delete(r.state.Devices, device.ID)
 			r.releaseLocked(device)
 			item.UsedAt = nil
+			return Device{}, false, err
+		}
+		return cloneDevice(device), true, nil
+	}
+	r.auditLocked("enrollment-consume", "", "", false, "invalid enrollment token")
+	_ = r.saveLocked()
+	return Device{}, false, errors.New("invalid enrollment token")
+}
+
+// AuthenticateDeviceToken authenticates a previously enrolled device using
+// its one-time-issued credential and the public key corresponding to its key.
+func (r *Registry) AuthenticateDeviceToken(token, publicKey string) (Device, error) {
+	if strings.TrimSpace(token) == "" || validatePublicKey(publicKey) != nil {
+		return Device{}, ErrInvalidDeviceToken
+	}
+	hash := hashEnrollmentToken(token)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for deviceID, device := range r.state.Devices {
+		if device.DeviceTokenHash == "" || subtle.ConstantTimeCompare([]byte(device.DeviceTokenHash), []byte(hash)) != 1 {
+			continue
+		}
+		switch {
+		case device.RevokedAt != nil:
+			r.auditLocked("device-auth", deviceID, device.UserID, false, ErrRevoked.Error())
+			_ = r.saveLocked()
+			return Device{}, ErrRevoked
+		case !device.Enabled:
+			r.auditLocked("device-auth", deviceID, device.UserID, false, ErrDeviceDisabled.Error())
+			_ = r.saveLocked()
+			return Device{}, ErrDeviceDisabled
+		case device.PublicKey != publicKey:
+			r.auditLocked("device-auth", deviceID, device.UserID, false, "device public key mismatch")
+			_ = r.saveLocked()
+			return Device{}, ErrInvalidDeviceToken
+		}
+		r.auditLocked("device-auth", deviceID, device.UserID, true, "")
+		if err := r.saveLocked(); err != nil {
 			return Device{}, err
 		}
-		return device, nil
+		return cloneDevice(device), nil
 	}
-	return Device{}, errors.New("invalid enrollment token")
+	r.auditLocked("device-auth", "", "", false, "invalid device credential")
+	_ = r.saveLocked()
+	return Device{}, ErrInvalidDeviceToken
 }
 
 func enrollmentView(item Enrollment) EnrollmentView {
@@ -617,6 +711,7 @@ func allowedIPs(address4, address6 string) []string {
 
 func cloneDevice(device Device) Device {
 	device.AllowedIPs = append([]string(nil), device.AllowedIPs...)
+	device.DeviceTokenHash = ""
 	return device
 }
 
