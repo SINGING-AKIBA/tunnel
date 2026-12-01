@@ -1,6 +1,7 @@
 # WireGuard 首次连接与普通用户认证契约
 
-状态：实施中；当前仅完成邀请消费、客户端自动下发基础配置和安装包原型，设备级续期认证与最小权限控制尚待实现
+状态：核心实现与自动化 CI 已完成；Linux WireGuard 集成验证通过；Windows/macOS/Linux 实机验收及 macOS 正式分发仍未完成
+验证记录：2026-12-01，PR #68（Draft），CI run 46588321056 全部通过
 对应任务：Issue #64
 基线：`docs/architecture/wireguard-product.md`
 
@@ -113,8 +114,11 @@
 ## 6. 当前已知未完成项
 
 - 普通用户连接表单已移除全局接入令牌；服务端仍为旧反向隧道客户端保留全局令牌。
-- 设备级凭证签发/续期、TLS 证书指纹固定和 WireGuard-only 控制权限隔离已进入实现，仍需 CI 与端到端验收。
-- 邀请认证已有来源 IP 失败限速和失败审计的基础实现，仍需并发/过期/限速测试。
-- Windows/macOS 目前只有 TUN/AllowedIPs 基础 backend；全局路由、DNS、Kill Switch 和应用代理接口绑定尚未完成。
-- macOS 管理员授权脚本是原型，不能作为最终普通用户安装方案。
-- Windows 启动 CMD 文件的 PowerShell 脚本路径需与包内实际文件名一致。
+- 设备级凭证签发/续期、TLS 证书指纹固定、WireGuard-only 权限隔离、认证限速及凭证保护已实现；对应单元测试通过。
+- 2026-12-01 CI 已通过 `go test ./...`、`go test -race ./...`、`go vet ./...`、`go build ./...`、Linux WireGuard 握手与 VPN backend 集成测试、六种平台/架构交叉构建、原生安装包和 Web/Nginx 校验。
+- Linux WireGuard VPN backend 已通过 CI privileged integration test；仍需在目标生产服务器和真实网络环境复测。
+- Windows/macOS Wintun/utun backend 与显式应用代理 socket 路由适配已完成交叉编译；仍需 Windows/macOS 实机验证 TUN、路由、权限、断线恢复和卸载。
+- Windows/macOS 全局模式的完整路由、DNS、IPv6 防泄漏和 Kill Switch 尚未达到发布验收标准。
+- 应用代理当前为显式 SOCKS5/HTTP 代理流量绑定 WireGuard 接口；不代表已经支持任意应用的透明按进程代理。
+- macOS 管理员授权脚本仍是开发原型，正式普通用户分发需要 Network Extension 或范围受限的特权 helper，并完成签名/notarization。
+- Windows 管理员启动脚本已修正为引用包内的 `run-client-as-admin.ps1`。
