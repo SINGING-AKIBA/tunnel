@@ -756,8 +756,9 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 		cfg := d.client.Config()
 		view := struct {
 			config.ClientConfig
-			Proxies []*msg.ProxyConf `json:"proxies"`
-		}{ClientConfig: cfg, Proxies: cfg.Proxies}
+			Proxies                       []*msg.ProxyConf `json:"proxies"`
+			WireGuardDeviceTokenPresent   bool             `json:"wireguardDeviceTokenPresent"`
+		}{ClientConfig: cfg, Proxies: cfg.Proxies, WireGuardDeviceTokenPresent: cfg.WireGuardDeviceToken != ""}
 		if view.Token != "" {
 			view.Token = "********"
 		}
