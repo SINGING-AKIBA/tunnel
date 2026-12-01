@@ -183,8 +183,9 @@ func TestLinuxWireGuardVPNClientNamespace(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if output, err := runWireGuardCommand("ip", "route", "add", wireGuardServerAddress+"/32", "dev", wireGuardClientInterface); err != nil {
-		t.Fatalf("add route to WireGuard server: %v\n%s", err, output)
+	route, err := runWireGuardCommand("ip", "route", "get", wireGuardServerAddress)
+	if err != nil || !strings.Contains(route, "dev "+wireGuardClientInterface) {
+		t.Fatalf("Linux client backend did not install the AllowedIPs route: err=%v route=%q", err, route)
 	}
 	ping, err := exec.CommandContext(ctx, "ping", "-I", wireGuardClientInterface, "-c", "1", "-W", "5", wireGuardServerAddress).CombinedOutput()
 	if err != nil {
