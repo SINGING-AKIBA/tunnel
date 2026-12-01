@@ -380,7 +380,7 @@ func (c *Client) ConnectWireGuard(ctx context.Context) error {
 			err = endpointErr
 			break
 		}
-		globalBackend, backendErr := wireguard.NewLinuxGlobalBackend(actualInterfaceName, endpoint, "/etc/resolv.conf")
+		globalBackend, backendErr := wireguard.NewGlobalNetworkBackend(actualInterfaceName, endpoint, "/etc/resolv.conf")
 		if backendErr != nil {
 			err = backendErr
 			break
