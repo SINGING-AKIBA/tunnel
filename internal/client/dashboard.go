@@ -823,6 +823,9 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		after := d.client.Config()
+		if err := WriteDashboardAccessInfo(after); err != nil {
+			log.Warnf("更新本地面板登录信息失败: %v", err)
+		}
 		needReconnect := clientConnectionSettingsChanged(before, after)
 		controlSettingsChanged := before.ServerAddr != after.ServerAddr ||
 			before.ServerPort != after.ServerPort || before.Token != after.Token
