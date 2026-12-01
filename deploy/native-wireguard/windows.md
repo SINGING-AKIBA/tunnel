@@ -7,7 +7,7 @@ The Windows client uses the official Wintun TUN driver. The release package cont
 1. Extract the complete `tunnel-windows-amd64.zip` package to a user-writable folder.
 2. Double-click `run-client-as-admin.cmd`. Windows UAC asks for administrator approval because creating a VPN network adapter and changing routes requires elevation.
 3. The client dashboard opens at `http://127.0.0.1:7400`.
-4. In “快速连接”, enter the server address, TCP control port, access token and one-time device invitation. The client generates and stores its private key automatically.
+4. In “快速连接”, enter only the server address, TCP control port and one-time device invitation. The client generates and stores its private key automatically; ordinary WireGuard users do not need the server-wide reverse-tunnel access token.
 
 Configuration, logs and private key are stored in the current user's %APPDATA%\TunnelClient\ directory. The package is portable; it does not write configuration beside the executable.
 
