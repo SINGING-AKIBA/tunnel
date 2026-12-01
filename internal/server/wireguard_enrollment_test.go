@@ -177,25 +177,21 @@ func wireGuardLoginForTest(t *testing.T, srv *Server, login *msg.Message) *msg.M
 	if err := srv.ensureControlTLS(); err != nil {
 		t.Fatalf("initialize test control TLS: %v", err)
 	}
-	rawClient, rawServer := net.Pipe()
+	rawClient, serverConn := net.Pipe()
 	clientConn := tls.Client(rawClient, &tls.Config{MinVersion: tls.VersionTLS13, InsecureSkipVerify: true})
-	serverConn := tls.Server(rawServer, srv.controlTLSConfig)
-	handshakeDone := make(chan error, 1)
-	go func() { handshakeDone <- serverConn.Handshake() }()
+	done := make(chan struct{})
+	go func() {
+		srv.handleNewConn(serverConn)
+		close(done)
+	}()
 	if err := clientConn.Handshake(); err != nil {
 		_ = clientConn.Close()
 		t.Fatalf("client TLS handshake: %v", err)
 	}
-	if err := <-handshakeDone; err != nil {
+	if err := msg.WriteMsg(clientConn, login); err != nil {
 		_ = clientConn.Close()
-		t.Fatalf("server TLS handshake: %v", err)
+		t.Fatalf("write login request: %v", err)
 	}
-
-	done := make(chan struct{})
-	go func() {
-		srv.handleLogin(serverConn, login)
-		close(done)
-	}()
 	response, err := msg.ReadMsg(clientConn)
 	if err != nil {
 		_ = clientConn.Close()
