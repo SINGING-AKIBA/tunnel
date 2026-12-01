@@ -19,18 +19,18 @@ import (
 
 // ServerConfig 服务端运行参数。
 type ServerConfig struct {
-	BindAddr          string `json:"bindAddr"`          // 客户端连接监听地址，默认 0.0.0.0
-	BindPort          int    `json:"bindPort"`          // 客户端连接监听端口，默认 7000
-	DashboardPort     int    `json:"dashboardPort"`     // Web 面板端口，默认 7500
-	DashboardUser     string `json:"dashboardUser"`     // 面板用户名
-	DashboardPwd      string `json:"dashboardPwd"`      // 面板密码
-	Token             string `json:"token"`             // 客户端接入令牌，空表示不校验
+	BindAddr           string `json:"bindAddr"`          // 客户端连接监听地址，默认 0.0.0.0
+	BindPort           int    `json:"bindPort"`          // 客户端连接监听端口，默认 7000
+	DashboardPort      int    `json:"dashboardPort"`     // Web 面板端口，默认 7500
+	DashboardUser      string `json:"dashboardUser"`     // 面板用户名
+	DashboardPwd       string `json:"dashboardPwd"`      // 面板密码
+	Token              string `json:"token"`             // 客户端接入令牌，空表示不校验
 	ControlTLSCertPath string `json:"controlTLSCertPath,omitempty"`
 	ControlTLSKeyPath  string `json:"controlTLSKeyPath,omitempty"`
-	SubDomainHost     string `json:"subDomainHost"`     // 子域名根域，如 example.com
-	AllowPorts        string `json:"allowPorts"`        // 允许的远端端口范围，如 "2000-3000,4000"
-	MaxPortsPerClient int    `json:"maxPortsPerClient"` // 单客户端最大隧道数，0 不限
-	LogLevel          string `json:"logLevel"`
+	SubDomainHost      string `json:"subDomainHost"`     // 子域名根域，如 example.com
+	AllowPorts         string `json:"allowPorts"`        // 允许的远端端口范围，如 "2000-3000,4000"
+	MaxPortsPerClient  int    `json:"maxPortsPerClient"` // 单客户端最大隧道数，0 不限
+	LogLevel           string `json:"logLevel"`
 
 	// DashboardAddr 面板监听地址，默认 127.0.0.1（只监听本机）。
 	// 刻意与 BindAddr 解耦：面板是管理入口，跟客户端接入端口一起暴露到
@@ -112,29 +112,29 @@ type ClientConfig struct {
 	Proxies       []*msg.ProxyConf `json:"proxies"` // 端口映射列表
 
 	// WireGuard 客户端配置。私钥只保存到 WireGuardPrivateKeyPath，不进入普通配置 JSON。
-	WireGuardEnabled          bool     `json:"wireguardEnabled,omitempty"`
+	WireGuardEnabled           bool     `json:"wireguardEnabled,omitempty"`
 	WireGuardMode              string   `json:"wireguardMode,omitempty"`
 	WireGuardProxySOCKS5Addr   string   `json:"wireguardProxySocks5Addr,omitempty"`
 	WireGuardProxyHTTPAddr     string   `json:"wireguardProxyHttpAddr,omitempty"`
 	WireGuardDNSServers        []string `json:"wireguardDnsServers,omitempty"`
 	WireGuardKillSwitch        bool     `json:"wireguardKillSwitch,omitempty"`
 	WireGuardIPv6Policy        string   `json:"wireguardIpv6Policy,omitempty"`
-	WireGuardInterface        string   `json:"wireguardInterface,omitempty"`
-	WireGuardPrivateKeyPath   string   `json:"wireguardPrivateKeyPath,omitempty"`
-	WireGuardServerKey        string   `json:"wireguardServerKey,omitempty"`
-	WireGuardEndpoint         string   `json:"wireguardEndpoint,omitempty"`
-	WireGuardAllowedIPs       []string `json:"wireguardAllowedIps,omitempty"`
-	WireGuardAddress4         string   `json:"wireguardAddress4,omitempty"`
-	WireGuardAddress6         string   `json:"wireguardAddress6,omitempty"`
-	WireGuardListenPort       int      `json:"wireguardListenPort,omitempty"`
-	WireGuardKeepaliveSeconds int      `json:"wireguardKeepaliveSeconds,omitempty"`
-	WireGuardEnrollmentToken  string   `json:"wireguardEnrollmentToken,omitempty"`
-	WireGuardDeviceToken      string   `json:"wireguardDeviceToken,omitempty"`
-	WireGuardServerFingerprint string  `json:"wireguardServerFingerprint,omitempty"`
-	WireGuardOnly             bool     `json:"wireguardOnly,omitempty"`
-	WireGuardUserID           string   `json:"wireguardUserId,omitempty"`
-	WireGuardDeviceID         string   `json:"wireguardDeviceId,omitempty"`
-	WireGuardAutoConnect      bool     `json:"wireguardAutoConnect,omitempty"`
+	WireGuardInterface         string   `json:"wireguardInterface,omitempty"`
+	WireGuardPrivateKeyPath    string   `json:"wireguardPrivateKeyPath,omitempty"`
+	WireGuardServerKey         string   `json:"wireguardServerKey,omitempty"`
+	WireGuardEndpoint          string   `json:"wireguardEndpoint,omitempty"`
+	WireGuardAllowedIPs        []string `json:"wireguardAllowedIps,omitempty"`
+	WireGuardAddress4          string   `json:"wireguardAddress4,omitempty"`
+	WireGuardAddress6          string   `json:"wireguardAddress6,omitempty"`
+	WireGuardListenPort        int      `json:"wireguardListenPort,omitempty"`
+	WireGuardKeepaliveSeconds  int      `json:"wireguardKeepaliveSeconds,omitempty"`
+	WireGuardEnrollmentToken   string   `json:"wireguardEnrollmentToken,omitempty"`
+	WireGuardDeviceToken       string   `json:"wireguardDeviceToken,omitempty"`
+	WireGuardServerFingerprint string   `json:"wireguardServerFingerprint,omitempty"`
+	WireGuardOnly              bool     `json:"wireguardOnly,omitempty"`
+	WireGuardUserID            string   `json:"wireguardUserId,omitempty"`
+	WireGuardDeviceID          string   `json:"wireguardDeviceId,omitempty"`
+	WireGuardAutoConnect       bool     `json:"wireguardAutoConnect,omitempty"`
 }
 
 // DefaultClientConfig 返回带默认值的客户端配置。
