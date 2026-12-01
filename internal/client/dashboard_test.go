@@ -159,9 +159,17 @@ func TestWriteDashboardAccessInfo(t *testing.T) {
 	if err := WriteDashboardAccessInfo(cfg); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "dashboard-access.txt"))
+	accessPath := filepath.Join(dir, "dashboard-access.txt")
+	data, err := os.ReadFile(accessPath)
 	if err != nil {
 		t.Fatal(err)
+	}
+	info, err := os.Stat(accessPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("dashboard access file permissions = %o, want 600", info.Mode().Perm())
 	}
 	for _, want := range []string{"http://127.0.0.1:7412", "local-admin", "local-secret"} {
 		if !strings.Contains(string(data), want) {
