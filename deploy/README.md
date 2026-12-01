@@ -1,7 +1,8 @@
 # 部署文档
 
-Tunnel 是自研内网穿透（反向代理）工具，纯 Go 标准库实现，**无第三方依赖**。
-一个二进制就是全部，没有运行时、没有配置文件模板引擎、没有数据库。
+Tunnel 是 Go 实现的内网穿透与 WireGuard VPN 工具。核心控制面为单二进制部署；
+WireGuard 数据面使用官方 WireGuard Go 库、平台 TUN 驱动和 Linux netlink/nftables 依赖。
+无需数据库或额外常驻运行时。
 
 - 服务端 `tunnel-server`：部署在有公网 IP 的机器上，只开**一个**监听端口（默认 7000）承接所有客户端。
 - 客户端 `tunnel-client`：部署在内网机器上，把内网服务映射到服务端的公网端口。
@@ -139,9 +140,10 @@ sudo systemctl enable --now tunnel-server
 
 服务端启动 WireGuard 数据面并配置 `wireguardEndpoint` 后，打开服务端面板的
 “WireGuard 设备”页面，在“创建客户端连接邀请码”中填写用户 ID、设备 ID 和有效期。
-客户端只需填写服务端地址、TCP 控制端口、接入令牌、用户 ID、设备 ID 和一次性邀请码。
-保存后客户端会在本地生成私钥，通过控制连接登记公钥，并自动接收服务端公钥、UDP endpoint、
-隧道地址和 AllowedIPs；不需要再手动复制公钥或填写 WireGuard 参数。
+普通用户只需填写服务端地址、TCP 控制端口、接入令牌和一次性邀请码。
+邀请码已绑定用户与设备，客户端无需再输入用户 ID、设备 ID。保存后客户端会在本地生成私钥，
+通过控制连接登记公钥，并自动接收服务端公钥、UDP endpoint、带 CIDR 前缀的隧道地址及服务端网关路由；
+不需要手动复制公钥或执行 ip route。
 
 ### WireGuard 服务端数据面
 
@@ -271,10 +273,9 @@ stream {
 
 把 `TunnelClient-windows-amd64.exe` 拷到目标机器，**双击即可**。
 
-首次运行会在 exe 同目录生成 `client.json`，并自动打开浏览器面板
-（`http://127.0.0.1:7400`）。在面板里填服务端地址、端口、令牌，添加端口映射。
-
-日志写在 exe 同目录的 `client.log`——桌面产物没有控制台窗口，出问题只能看这个文件。
+首次运行会在当前用户的 `%APPDATA%\\TunnelClient\\` 生成 `client.json` 和日志，
+并自动打开浏览器面板（`http://127.0.0.1:7400`）。在“快速连接”中填写服务端地址、控制端口、
+接入令牌和一次性邀请码即可。桌面产物没有控制台窗口，排障日志位于该用户数据目录。
 
 再次双击不会启动第二个实例，只会打开已有实例的面板。
 
@@ -283,40 +284,39 @@ stream {
 解压后把 `.app` 拖进「应用程序」。首次打开需右键 →「打开」，因为产物没有
 Apple 签名，Gatekeeper 会拦截。
 
-配置和日志在 `~/Library/Application Support/TunnelClient/`（`.app` 包内不可写）。
+配置、日志和本机私钥在 `~/Library/Application Support/TunnelClient/`（`.app` 包内不可写）。
+使用 WireGuard VPN 时需要管理员授权或正式 Network Extension 部署配置；当前 CLI/TUN 原型尚不等同于已签名的 App Store 级客户端。
 
 正式分发需要 Apple 开发者签名 + notarization，否则每台机器都要手动绕过 Gatekeeper。
 
-### Linux（手工编译）
+### Linux（普通用户安装）
 
-`tools/pack` 只出 Linux 服务端。Linux 客户端自己编译：
+`dist/tunnel-linux-amd64.tar.gz` 包含客户端、安装脚本和 systemd unit。解压后执行：
 
 ```bash
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o tunnel-client ./cmd/tunnel-client
+sudo apt-get install -y libcap2-bin
+sudo bash ./install-client-linux.sh ./tunnel-client
+tunnel-client -desktop
 ```
 
-用 systemd 托管：
+安装脚本只给客户端二进制授予 `CAP_NET_ADMIN`，配置和私钥保存在当前用户的
+`~/.config/TunnelClient/`。日常启动不需要 sudo；替换二进制升级后重新运行安装脚本，
+以恢复 Linux file capability。可用 `TUNNEL_HOME` 覆盖用户数据目录。
 
-```ini
-# /etc/systemd/system/tunnel-client.service
-[Unit]
-Description=Tunnel 内网穿透客户端
-After=network-online.target
-Wants=network-online.target
+需要后台常驻时，使用仓库提供的 `deploy/tunnel-client.service`。它以专用 `tunnel`
+用户运行，并通过 systemd AmbientCapabilities 仅授予 `CAP_NET_ADMIN`：
 
-[Service]
-Type=simple
-User=tunnel
-WorkingDirectory=/opt/tunnel
-ExecStart=/opt/tunnel/tunnel-client -c /opt/tunnel/client.json
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
+```bash
+sudo useradd --system --home /var/lib/tunnel --create-home --shell /usr/sbin/nologin tunnel
+sudo install -D -m 0755 tunnel-client /usr/local/bin/tunnel-client
+sudo install -D -m 0644 tunnel-client.service /etc/systemd/system/tunnel-client.service
+sudo -u tunnel /usr/local/bin/tunnel-client -gen-config -c /var/lib/tunnel/client.json
+# 编辑 /var/lib/tunnel/client.json，填写 serverAddr、serverPort 和 token
+sudo systemctl daemon-reload
+sudo systemctl enable --now tunnel-client
 ```
 
-客户端自带断线重连（指数退避 2s→30s + 抖动），不需要额外的守护脚本。
+客户端自带断线重连（指数退避 2s→30s + 抖动），不需要额外守护脚本。
 
 ### 客户端配置
 
@@ -510,7 +510,7 @@ DNS 上把 `*.example.com` 解析到服务端公网 IP 即可。
 客户端：
 
 ```
--c <path>              配置文件路径（默认 client.json，桌面模式默认在数据目录）
+-c <path>              配置文件路径（默认在当前用户数据目录）
 -gen-config            生成默认配置后退出
 -server <host>         服务端地址
 -server-port <n>       服务端接入端口
