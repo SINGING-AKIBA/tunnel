@@ -16,6 +16,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -70,8 +71,20 @@ func loadOrCreateControlTLS(certPath, keyPath, endpoint string) (*tls.Config, st
 	if keyPath == "" {
 		keyPath = "control-key.pem"
 	}
-	_, certErr := os.Stat(certPath)
-	_, keyErr := os.Stat(keyPath)
+	if filepath.Clean(certPath) == filepath.Clean(keyPath) {
+		return nil, "", errors.New("control TLS certificate and private key paths must differ")
+	}
+	certInfo, certErr := os.Lstat(certPath)
+	keyInfo, keyErr := os.Lstat(keyPath)
+	if certErr == nil && certInfo.Mode()&os.ModeSymlink != 0 {
+		return nil, "", errors.New("refusing to load a symlink control TLS certificate")
+	}
+	if keyErr == nil && keyInfo.Mode()&os.ModeSymlink != 0 {
+		return nil, "", errors.New("refusing to load a symlink control TLS private key")
+	}
+	if keyErr == nil && runtime.GOOS != "windows" && keyInfo.Mode().Perm()&0o077 != 0 {
+		return nil, "", errors.New("control TLS private key permissions must be 0600 or stricter")
+	}
 	certExists := certErr == nil
 	keyExists := keyErr == nil
 	if certErr != nil && !os.IsNotExist(certErr) {
