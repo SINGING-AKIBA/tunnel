@@ -173,8 +173,7 @@ func (s *ClientSession) Disconnect(ctx context.Context) error {
 
 // Close disconnects the session and closes the underlying client state machine.
 func (s *ClientSession) Close(ctx context.Context) error {
-	if err := s.Disconnect(ctx); err != nil {
-		return err
-	}
-	return s.client.Close(ctx)
+	disconnectErr := s.Disconnect(ctx)
+	closeErr := s.client.Close(ctx)
+	return errors.Join(disconnectErr, closeErr)
 }
