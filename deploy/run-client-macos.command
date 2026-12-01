@@ -23,8 +23,10 @@ on run argv
 end run
 APPLESCRIPT
 
+ready=0
 for attempt in $(seq 1 20); do
   if nc -z 127.0.0.1 7400 2>/dev/null; then
+    ready=1
     break
   fi
   sleep 1
@@ -37,5 +39,11 @@ on run argv
 	do shell script shellCommand with administrator privileges
 end run
 APPLESCRIPT
+
+if [[ "$ready" -ne 1 ]]; then
+  echo "Tunnel 客户端未能在 20 秒内启动，请检查日志: $data_dir/client.log" >&2
+  tail -n 60 "$data_dir/client.log" >&2 || true
+  exit 1
+fi
 
 open "http://127.0.0.1:7400"
