@@ -17,9 +17,9 @@ import (
 
 // Control 代表一个已登录客户端的控制连接。
 type Control struct {
-	server *Server
-	runID  string
-	conn   net.Conn
+	server        *Server
+	runID         string
+	conn          net.Conn
 	info          *msg.Message // 登录信息（hostname/os/arch/version）
 	wireguardOnly bool
 
