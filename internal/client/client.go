@@ -429,6 +429,14 @@ func (c *Client) NotifyReload() {
 	case c.reloadCh <- struct{}{}:
 	default:
 	}
+	// readLoop 阻塞在控制连接读取上；仅投递 channel 不会触发重连。
+	// 关闭当前连接让 readLoop 退出，Run 主循环会消费 reloadCh 并立即重连。
+	c.mu.RLock()
+	conn := c.conn
+	c.mu.RUnlock()
+	if conn != nil {
+		_ = conn.Close()
+	}
 }
 
 // Run 主循环：连接 → 登录 → 上报隧道 → 维持心跳，断线自动重连。
