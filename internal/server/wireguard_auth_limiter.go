@@ -36,7 +36,9 @@ func (l *wireGuardAuthLimiter) allow(ip string) (bool, time.Duration) {
 		l.failures = make(map[string]wireGuardAuthFailure)
 	}
 	for key, state := range l.failures {
-		if !state.blockedTo.IsZero() && !now.Before(state.blockedTo) && state.count == 0 {
+		blockExpired := !state.blockedTo.IsZero() && !now.Before(state.blockedTo) && state.count == 0
+		windowExpired := !state.firstFailed.IsZero() && now.Sub(state.firstFailed) > wireGuardAuthWindow
+		if blockExpired || windowExpired {
 			delete(l.failures, key)
 		}
 	}
