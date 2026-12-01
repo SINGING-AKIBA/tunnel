@@ -1,7 +1,7 @@
 # WireGuard 首次连接与普通用户认证契约
 
 状态：核心实现与自动化 CI 已完成；Linux WireGuard 集成验证通过；Windows/macOS/Linux 实机验收及 macOS 正式分发仍未完成
-验证记录：2026-12-01，PR #68（Draft），最新提交 77c6564，CI run 46589948262 全部通过
+验证记录：2026-12-01，PR #68；最新代码与 CI 结果以 PR Checks 为准
 对应任务：Issue #64
 基线：`docs/architecture/wireguard-product.md`
 
@@ -122,3 +122,14 @@
 - 应用代理当前为显式 SOCKS5/HTTP 代理流量绑定 WireGuard 接口；不代表已经支持任意应用的透明按进程代理。
 - macOS 管理员授权脚本仍是开发原型，正式普通用户分发需要 Network Extension 或范围受限的特权 helper，并完成签名/notarization。
 - Windows 管理员启动脚本已修正为引用包内的 `run-client-as-admin.ps1`。
+
+## 7. 旧协议清理核查（2026-12-01）
+
+- 对 dev 与本次功能分支的跟踪文件进行全文检索，发现唯一残留位于生成产物 `webexport/tunnel-console.html`：4 个旧 V2RayN/VLESS/REALITY、VMess、Trojan、Shadowsocks 端口模板。
+- 已按单一真相源从 `webexport/template.html`、`webexport/app.js` 和 Aurora 资源重新生成 `webexport/tunnel-console.html`，上述 4 个旧模板已移除。
+- `internal/reality`、`tools/reality-acceptance`、旧 REALITY TLS fork、旧协议专用文档/验收工具均不在当前跟踪文件树中。
+- `go.mod`、`go.sum`、`.github/workflows/go-ci.yml`、客户端/服务端 UI 源码与配置结构中未发现 VLESS、REALITY、v2rayN 或 Xray 专用依赖、配置和流程。
+- 通用 TCP/UDP/HTTP/HTTPS 反向隧道保持不变；通用 SOCKS5/HTTP 端口转发模板也保留，不将它们误判为旧 VLESS 产品路径。
+- CI 新增生成产物一致性检查，防止已提交的单文件控制台再次落后于模板和源码。
+- 历史 Issue/PR 按迁移契约保留审计记录，不物理删除；Issue #29 已关闭。
+
