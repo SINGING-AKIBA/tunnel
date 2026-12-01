@@ -20,6 +20,21 @@ import (
 	"time"
 )
 
+type replayFirstByteConn struct {
+	net.Conn
+	first   byte
+	pending bool
+}
+
+func (c *replayFirstByteConn) Read(buffer []byte) (int, error) {
+	if c.pending && len(buffer) > 0 {
+		buffer[0] = c.first
+		c.pending = false
+		return 1, nil
+	}
+	return c.Conn.Read(buffer)
+}
+
 func (s *Server) ensureControlTLS() error {
 	s.controlTLSOnce.Do(func() {
 		cfg := s.store.Get()
