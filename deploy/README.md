@@ -125,14 +125,15 @@ sudo -u tunnel ./tunnel-server -gen-config -c /opt/tunnel/server.json
 从二进制所在目录运行，域名换成客户端能访问的域名或 IP：
 
 ```bash
-sudo ./tunnel-server -gen-config -c /opt/tunnel/server.json -wireguard-host vpn.example.com
-sudo ./tunnel-server -c /opt/tunnel/server.json
+sudo -u tunnel /opt/tunnel/tunnel-server -gen-config -c /opt/tunnel/server.json -wireguard-host vpn.example.com
+sudo systemctl enable --now tunnel-server
 ```
 
 初始化会识别 IPv4 默认出口，生成 WireGuard 私钥、设备状态文件路径、接入令牌和管理面板密码，
-并配置 IPv4 转发及 NAT。默认放行需求为 TCP 7000 和 UDP 51820，请在主机防火墙及云安全组
-放行这两个端口。管理面板仅监听本机。初始化与运行应使用同一账户，运行时需要配置网络的权限。
-已有配置文件时，初始化会拒绝覆盖，可指定新的配置路径单独试用。
+并配置 IPv4 转发及 NAT。初始化与 systemd 服务都使用专用 `tunnel` 账户，服务单元通过
+`CAP_NET_ADMIN` 创建 WireGuard 网卡、启用转发和安装 NAT；不要把服务改成 root 运行。
+默认放行需求为 TCP 7000 和 UDP 51820，请在主机防火墙及云安全组放行这两个端口。
+管理面板仅监听本机。已有配置文件时，初始化会拒绝覆盖，可指定新的配置路径单独试用。
 
 ### 客户端自动注册 WireGuard
 
@@ -179,6 +180,13 @@ journalctl -u tunnel-server -n 20
 ```bash
 # 客户端接入（必须）
 sudo ufw allow 7000/tcp
+
+# WireGuard VPN 数据面（启用自动注册时必须）
+sudo ufw allow 51820/udp
+
+# UFW 启用默认转发拒绝策略时，允许 VPN 地址池经公网网卡出站
+# 将 eth0 替换为自动识别到的 wireguardWANInterface
+sudo ufw route allow in on wg-tunnel-srv out on eth0 from 10.240.1.0/24
 
 # 你要对外提供的隧道端口（按需）
 sudo ufw allow 10000:10010/tcp
