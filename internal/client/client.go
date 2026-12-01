@@ -261,6 +261,11 @@ func (c *Client) ConnectWireGuard(ctx context.Context) error {
 		c.setWireGuardError(err)
 		return err
 	}
+	if mode == "global" && os.Geteuid() != 0 {
+		err := errors.New("全局代理需要以管理员/root 权限启动客户端，以配置系统 DNS、默认路由和 Kill Switch；普通用户请使用应用代理模式")
+		c.setWireGuardError(err)
+		return err
+	}
 
 	interfaceName := strings.TrimSpace(cfg.WireGuardInterface)
 	if interfaceName == "" && runtime.GOOS == "linux" {
