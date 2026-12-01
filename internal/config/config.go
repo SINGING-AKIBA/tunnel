@@ -25,6 +25,8 @@ type ServerConfig struct {
 	DashboardUser     string `json:"dashboardUser"`     // 面板用户名
 	DashboardPwd      string `json:"dashboardPwd"`      // 面板密码
 	Token             string `json:"token"`             // 客户端接入令牌，空表示不校验
+	ControlTLSCertPath string `json:"controlTLSCertPath,omitempty"`
+	ControlTLSKeyPath  string `json:"controlTLSKeyPath,omitempty"`
 	SubDomainHost     string `json:"subDomainHost"`     // 子域名根域，如 example.com
 	AllowPorts        string `json:"allowPorts"`        // 允许的远端端口范围，如 "2000-3000,4000"
 	MaxPortsPerClient int    `json:"maxPortsPerClient"` // 单客户端最大隧道数，0 不限
@@ -75,6 +77,8 @@ func DefaultServerConfig() ServerConfig {
 		DashboardUser:           "admin",
 		DashboardPwd:            "",
 		Token:                   "",
+		ControlTLSCertPath:      "control-cert.pem",
+		ControlTLSKeyPath:       "control-key.pem",
 		SubDomainHost:           "",
 		AllowPorts:              "10000-60000",
 		MaxPortsPerClient:       0,
@@ -120,6 +124,7 @@ type ClientConfig struct {
 	WireGuardKeepaliveSeconds int      `json:"wireguardKeepaliveSeconds,omitempty"`
 	WireGuardEnrollmentToken  string   `json:"wireguardEnrollmentToken,omitempty"`
 	WireGuardDeviceToken      string   `json:"wireguardDeviceToken,omitempty"`
+	WireGuardServerFingerprint string  `json:"wireguardServerFingerprint,omitempty"`
 	WireGuardOnly             bool     `json:"wireguardOnly,omitempty"`
 	WireGuardUserID           string   `json:"wireguardUserId,omitempty"`
 	WireGuardDeviceID         string   `json:"wireguardDeviceId,omitempty"`
