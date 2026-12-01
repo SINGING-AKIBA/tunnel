@@ -73,6 +73,11 @@ func (b *LinuxClientBackend) Connect(ctx context.Context, cfg ClientConfig) erro
 	if err != nil {
 		return err
 	}
+	for _, network := range allowed {
+		if ones, _ := network.Mask.Size(); ones == 0 {
+			return errors.New("default route must be installed by the global network policy backend")
+		}
+	}
 
 	link, err := netlink.LinkByName(b.name)
 	if err != nil {
@@ -289,10 +294,7 @@ func parseAllowedNetworks(values []string) ([]net.IPNet, error) {
 		if err != nil {
 			return nil, fmt.Errorf("parse client allowed ip %q: %w", value, err)
 		}
-		ones, bits := network.Mask.Size()
-		if ones == 0 {
-			return nil, fmt.Errorf("default route %q must be installed by the global network policy backend", value)
-		}
+		_, bits := network.Mask.Size()
 		if bits != 32 && bits != 128 {
 			return nil, fmt.Errorf("unsupported address family for allowed ip %q", value)
 		}
