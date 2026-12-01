@@ -176,6 +176,10 @@ func (s *Server) enrollWireGuard(m *msg.Message, cfg config.ServerConfig) (msg.M
 	if err != nil {
 		return msg.Message{}, err
 	}
+	clientAllowedIPs, err := wireGuardClientAllowedIPs(cfg)
+	if err != nil {
+		return msg.Message{}, err
+	}
 	if err := s.syncWireGuard(s.wireguardRegistry.Snapshot()); err != nil {
 		_ = s.wireguardRegistry.Revoke(device.ID)
 		return msg.Message{}, fmt.Errorf("同步 WireGuard peer 失败: %w", err)
@@ -183,11 +187,42 @@ func (s *Server) enrollWireGuard(m *msg.Message, cfg config.ServerConfig) (msg.M
 	return msg.Message{
 		WireGuardServerKey:        serverKey,
 		WireGuardEndpoint:         cfg.WireGuardEndpoint,
-		WireGuardAllowedIPs:       append([]string(nil), device.AllowedIPs...),
-		WireGuardAddress4:         device.Address4,
-		WireGuardAddress6:         device.Address6,
+		WireGuardAllowedIPs:       clientAllowedIPs,
+		WireGuardAddress4:         clientAddressCIDR(device.Address4, 32),
+		WireGuardAddress6:         clientAddressCIDR(device.Address6, 128),
 		WireGuardKeepaliveSeconds: 25,
 	}, nil
+}
+
+func wireGuardClientAllowedIPs(cfg config.ServerConfig) ([]string, error) {
+	allowed := make([]string, 0, 2)
+	if value := strings.TrimSpace(cfg.WireGuardIPv4Address); value != "" {
+		ip, _, err := net.ParseCIDR(value)
+		if err != nil || ip.To4() == nil {
+			return nil, fmt.Errorf("WireGuard 服务端 IPv4 地址无效: %q", value)
+		}
+		allowed = append(allowed, ip.To4().String()+"/32")
+	}
+	if cfg.WireGuardEnableIPv6 {
+		if value := strings.TrimSpace(cfg.WireGuardIPv6Address); value != "" {
+			ip, _, err := net.ParseCIDR(value)
+			if err != nil || ip.To4() != nil {
+				return nil, fmt.Errorf("WireGuard 服务端 IPv6 地址无效: %q", value)
+			}
+			allowed = append(allowed, ip.String()+"/128")
+		}
+	}
+	if len(allowed) == 0 {
+		return nil, errors.New("WireGuard 服务端未配置可下发的隧道网关地址")
+	}
+	return allowed, nil
+}
+
+func clientAddressCIDR(address string, bits int) string {
+	if strings.TrimSpace(address) == "" {
+		return ""
+	}
+	return strings.TrimSpace(address) + "/" + strconv.Itoa(bits)
 }
 
 // Run 启动所有监听并阻塞运行，直到出错或被 Close。
