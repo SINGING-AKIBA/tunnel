@@ -185,7 +185,7 @@ jobs:
           cache-dependency-path: go.mod
 
       - name: Install packaging tools
-        run: sudo apt-get update && sudo apt-get install -y zip
+        run: sudo apt-get update && sudo apt-get install -y zip unzip
 
       - name: Build native client packages
         run: VERSION=ci bash tools/package-native-clients.sh
