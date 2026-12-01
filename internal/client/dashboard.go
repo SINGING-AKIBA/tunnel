@@ -733,6 +733,7 @@ func updateClientSettings(store *config.Store[config.ClientConfig], baseline, in
 				// A new invitation targets a new enrollment; never present the
 				// previous server's device credential to the new server.
 				cfg.WireGuardDeviceToken = ""
+				cfg.WireGuardServerFingerprint = ""
 				cfg.WireGuardOnly = false
 			}
 		}
