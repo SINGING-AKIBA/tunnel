@@ -197,7 +197,6 @@ func TestRegistryEnrollmentRejectsMismatchedOptionalIdentity(t *testing.T) {
 	}
 }
 
-
 func TestRegistryIssuesScopedDeviceCredentialAndPersistsOnlyHash(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
 	registry, err := NewRegistry(path, "10.248.0.0/29", "")
