@@ -76,6 +76,7 @@ func (d *Dashboard) routes() {
 	d.mux.HandleFunc("/api/quit", d.auth(d.handleQuit))
 	d.mux.HandleFunc("/api/status", d.auth(d.handleStatus))
 	d.mux.HandleFunc("/api/wireguard/status", d.auth(d.handleWireGuardStatus))
+	d.mux.HandleFunc("/api/wireguard/capabilities", d.auth(d.handleWireGuardCapabilities))
 	d.mux.HandleFunc("/api/wireguard/connect", d.auth(d.handleWireGuardConnect))
 	d.mux.HandleFunc("/api/wireguard/keygen", d.auth(d.handleWireGuardKeygen))
 	d.mux.HandleFunc("/api/wireguard/disconnect", d.auth(d.handleWireGuardDisconnect))
@@ -509,6 +510,21 @@ func (d *Dashboard) auth(h http.HandlerFunc) http.HandlerFunc {
 }
 
 /* ---------- API ---------- */
+
+func (d *Dashboard) handleWireGuardCapabilities(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		return
+	}
+	modes := []string{"app-proxy"}
+	if runtime.GOOS == "linux" {
+		modes = append(modes, "global")
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"platform":       runtime.GOOS,
+		"supportedModes": modes,
+	})
+}
 
 func (d *Dashboard) handleWireGuardStatus(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
