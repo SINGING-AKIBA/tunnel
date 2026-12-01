@@ -61,7 +61,8 @@ func TestEnrollmentAPIRevokesInvitationWhenTLSIdentityUnavailable(t *testing.T) 
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("missing TLS identity status = %d body=%s", response.Code, response.Body.String())
 	}
-	if got := registry.ListEnrollments(); len(got) != 0 {
-		t.Fatalf("failed TLS invitation must be revoked, got %+v", got)
+	got := registry.ListEnrollments()
+	if len(got) != 1 || got[0].RevokedAt == nil {
+		t.Fatalf("failed TLS invitation must remain auditable and revoked, got %+v", got)
 	}
 }
