@@ -4,6 +4,7 @@ set -euo pipefail
 package_dir="$(cd "$(dirname "$0")" && pwd)"
 client_binary="$package_dir/tunnel-client"
 data_dir="/Library/Application Support/TunnelClient"
+current_user="$(id -un)"
 
 if [[ ! -x "$client_binary" ]]; then
   echo "找不到可执行文件: $client_binary" >&2
