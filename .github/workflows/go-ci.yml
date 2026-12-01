@@ -203,4 +203,7 @@ jobs:
           unzip -Z1 dist/tunnel-windows-amd64.zip | grep -Fq '/run-client-as-admin.cmd'
           tar -tzf dist/tunnel-darwin-arm64.tar.gz | grep -Fq '/run-client-macos.command'
           tar -tzf dist/tunnel-darwin-arm64.tar.gz | grep -Fq '/stop-client-macos.command'
-          bash -n tools/package-native-clients.sh deploy/install-client-linux.sh deploy/run-client-macos.command deploy/stop-client-macos.command
+          bash -n tools/package-native-clients.sh
+          bash -n deploy/install-client-linux.sh
+          bash -n deploy/run-client-macos.command
+          bash -n deploy/stop-client-macos.command
