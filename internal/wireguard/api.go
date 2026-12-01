@@ -9,9 +9,10 @@ import (
 )
 
 type API struct {
-	registry  *Registry
-	authorize func(*http.Request) bool
-	sync      func(State) error
+	registry    *Registry
+	authorize   func(*http.Request) bool
+	sync        func(State) error
+	fingerprint func() string
 }
 
 func NewAPI(registry *Registry, authorize func(*http.Request) bool) http.Handler {
@@ -21,10 +22,16 @@ func NewAPI(registry *Registry, authorize func(*http.Request) bool) http.Handler
 // NewAPIWithSync creates the management API and synchronizes successful mutations
 // with the configured WireGuard data plane.
 func NewAPIWithSync(registry *Registry, authorize func(*http.Request) bool, syncFn func(State) error) http.Handler {
+	return NewAPIWithSyncAndFingerprint(registry, authorize, syncFn, nil)
+}
+
+// NewAPIWithSyncAndFingerprint binds each new invitation to the control-plane
+// TLS certificate so the client can authenticate the server before sending it.
+func NewAPIWithSyncAndFingerprint(registry *Registry, authorize func(*http.Request) bool, syncFn func(State) error, fingerprint func() string) http.Handler {
 	if authorize == nil {
 		authorize = func(*http.Request) bool { return false }
 	}
-	return &API{registry: registry, authorize: authorize, sync: syncFn}
+	return &API{registry: registry, authorize: authorize, sync: syncFn, fingerprint: fingerprint}
 }
 
 func (a *API) syncState(w http.ResponseWriter) bool {
@@ -102,6 +109,20 @@ func (a *API) enrollments(w http.ResponseWriter, r *http.Request, id string) {
 		if err != nil {
 			writeRegistryError(w, err)
 			return
+		}
+		if a.fingerprint != nil {
+			fingerprint := strings.TrimSpace(a.fingerprint())
+			if fingerprint == "" {
+				_ = a.registry.RevokeEnrollment(view.ID)
+				http.Error(w, "control TLS certificate is unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			code, err = FormatEnrollmentCode(fingerprint, code)
+			if err != nil {
+				_ = a.registry.RevokeEnrollment(view.ID)
+				http.Error(w, "failed to bind invitation to control TLS identity", http.StatusInternalServerError)
+				return
+			}
 		}
 		writeJSON(w, http.StatusCreated, map[string]any{"code": code, "enrollment": view})
 	case http.MethodDelete:

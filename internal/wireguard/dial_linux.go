@@ -22,8 +22,7 @@ func NewInterfaceDialContext(interfaceName string) (func(context.Context, string
 	if strings.ContainsAny(interfaceName, " /\\\t\r\n\"'") {
 		return nil, fmt.Errorf("invalid WireGuard interface name %q", interfaceName)
 	}
-	dialer := &net.Dialer{Timeout: 15 * time.Second}
-	dialer.Control = func(_, _ string, raw syscall.RawConn) error {
+	control := func(_, _ string, raw syscall.RawConn) error {
 		var controlErr error
 		if err := raw.Control(func(fd uintptr) {
 			controlErr = unix.SetsockoptString(int(fd), unix.SOL_SOCKET, unix.SO_BINDTODEVICE, interfaceName)
@@ -32,5 +31,20 @@ func NewInterfaceDialContext(interfaceName string) (func(context.Context, string
 		}
 		return controlErr
 	}
-	return dialer.DialContext, nil
+	dialer := &net.Dialer{Timeout: 15 * time.Second, Control: control}
+	resolverDialer := &net.Dialer{Timeout: 15 * time.Second, Control: control}
+	dialer.Resolver = &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, _, address string) (net.Conn, error) {
+			return resolverDialer.DialContext(ctx, "udp4", address)
+		},
+	}
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		if strings.HasPrefix(network, "tcp") {
+			network = "tcp4"
+		} else if strings.HasPrefix(network, "udp") {
+			network = "udp4"
+		}
+		return dialer.DialContext(ctx, network, address)
+	}, nil
 }

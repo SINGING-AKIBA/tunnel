@@ -5,6 +5,9 @@ version="${VERSION:-dev}"
 out_dir="${OUT_DIR:-dist}"
 root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 stage_dir="$(mktemp -d)"
+WINTUN_VERSION="0.14.1"
+WINTUN_SHA256="07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51"
+WINTUN_URL="https://www.wintun.net/builds/wintun-${WINTUN_VERSION}.zip"
 trap 'rm -rf "${stage_dir}"' EXIT
 
 mkdir -p "${root_dir}/${out_dir}"
@@ -20,13 +23,50 @@ build_target() {
   if [[ "${goos}" == "windows" ]]; then
     exe_suffix=".exe"
   fi
-  CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}"     go build -trimpath -ldflags "-s -w"     -o "${package_dir}/tunnel-client${exe_suffix}" "${root_dir}/cmd/tunnel-client"
-  CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}"     go build -trimpath -ldflags "-s -w"     -o "${package_dir}/tunnel-server${exe_suffix}" "${root_dir}/cmd/tunnel-server"
-  cp "${root_dir}/deploy/native-wireguard/${goos}.md" "${package_dir}/NATIVE-WIREGUARD.md"
-  printf '%s\n' "${version}" > "${package_dir}/VERSION"
+  local client_ldflags="-s -w"
   if [[ "${goos}" == "windows" ]]; then
-    printf '%s\n' "Install the pinned Wintun runtime DLL beside tunnel-client.exe before starting the client." >> "${package_dir}/NATIVE-WIREGUARD.md"
+    client_ldflags="-s -w -H=windowsgui"
   fi
+  CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" \
+    go build -trimpath -ldflags "${client_ldflags}" \
+    -o "${package_dir}/tunnel-client${exe_suffix}" "${root_dir}/cmd/tunnel-client"
+  CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" \
+    go build -trimpath -ldflags "-s -w" \
+    -o "${package_dir}/tunnel-server${exe_suffix}" "${root_dir}/cmd/tunnel-server"
+  cp "${root_dir}/deploy/native-wireguard/${goos}.md" "${package_dir}/NATIVE-WIREGUARD.md"
+  if [[ "${goos}" == "linux" ]]; then
+    cp "${root_dir}/deploy/install-client-linux.sh" "${package_dir}/install-client-linux.sh"
+    cp "${root_dir}/deploy/tunnel-client.service" "${package_dir}/tunnel-client.service"
+  fi
+  printf '%s\n' "${version}" > "${package_dir}/VERSION"
+  if [[ "${goos}" == "darwin" ]]; then
+    cp "${root_dir}/deploy/run-client-macos.command" "${package_dir}/run-client-macos.command"
+    cp "${root_dir}/deploy/stop-client-macos.command" "${package_dir}/stop-client-macos.command"
+    chmod 0755 "${package_dir}/run-client-macos.command" "${package_dir}/stop-client-macos.command"
+  fi
+  if [[ "${goos}" == "windows" ]]; then
+    local wintun_archive="${stage_dir}/wintun-${WINTUN_VERSION}.zip"
+    if [[ ! -f "${wintun_archive}" ]]; then
+      curl -fsSL --retry 3 --retry-delay 2 "${WINTUN_URL}" -o "${wintun_archive}"
+      echo "${WINTUN_SHA256}  ${wintun_archive}" | sha256sum --check -
+      unzip -q "${wintun_archive}" -d "${stage_dir}/wintun"
+    fi
+    cp "${stage_dir}/wintun/wintun/bin/amd64/wintun.dll" "${package_dir}/wintun.dll"
+    test -s "${package_dir}/wintun.dll"
+    cp "${root_dir}/deploy/run-client-as-admin.ps1" "${package_dir}/run-client-as-admin.ps1"
+    cp "${root_dir}/deploy/run-client-as-admin.cmd" "${package_dir}/run-client-as-admin.cmd"
+    if [[ -f /usr/share/common-licenses/GPL-2 ]]; then
+      cp /usr/share/common-licenses/GPL-2 "${package_dir}/WINTUN-COPYING"
+    fi
+    cat > "${package_dir}/WINTUN-NOTICE.txt" <<EOF
+Wintun ${WINTUN_VERSION}
+Upstream: https://www.wintun.net/
+Source: https://git.zx2c4.com/wintun/
+Archive SHA-256: ${WINTUN_SHA256}
+License: GPL-2.0-only (see WINTUN-COPYING)
+EOF
+  fi
+
   if [[ "${goos}" == "darwin" ]]; then
     printf '%s\n' "The macOS utun backend requires the documented privileged or Network Extension deployment profile." >> "${package_dir}/NATIVE-WIREGUARD.md"
   fi

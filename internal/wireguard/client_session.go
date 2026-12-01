@@ -88,35 +88,49 @@ func (s *ClientSession) Connect(ctx context.Context, clientConfig ClientConfig, 
 		applied = true
 	}
 
-	var (
-		proxyCancel context.CancelFunc
-		proxyDone   chan error
-	)
+	sessionCtx, sessionCancel := context.WithCancel(context.Background())
+	if starter, ok := s.proxy.(interface{ Start() error }); ok {
+		if err := starter.Start(); err != nil {
+			sessionCancel()
+			rollback()
+			finishConnect()
+			return fmt.Errorf("start application proxy listeners: %w", err)
+		}
+	}
+	var proxyDone chan error
 	if s.proxy != nil {
-		proxyCtx, cancel := context.WithCancel(context.Background())
-		proxyCancel = cancel
 		proxyDone = make(chan error, 1)
-		go func() {
-			proxyDone <- s.proxy.Serve(proxyCtx)
-		}()
 	}
 
 	s.mu.Lock()
 	if s.cancel != nil {
 		s.mu.Unlock()
-		if proxyCancel != nil {
-			proxyCancel()
-			<-proxyDone
+		sessionCancel()
+		if closer, ok := s.proxy.(interface{ Close() error }); ok {
+			_ = closer.Close()
 		}
 		rollback()
 		finishConnect()
 		return errors.New("client session is already connected")
 	}
 	s.connecting = false
-	s.cancel = proxyCancel
+	s.cancel = sessionCancel
 	s.proxyDone = proxyDone
 	s.applied = applied
 	s.mu.Unlock()
+
+	if s.proxy != nil {
+		go func() {
+			err := s.proxy.Serve(sessionCtx)
+			if err == nil && sessionCtx.Err() == nil {
+				err = errors.New("application proxy stopped unexpectedly")
+			}
+			proxyDone <- err
+			if sessionCtx.Err() == nil {
+				_ = s.Disconnect(context.Background())
+			}
+		}()
+	}
 	return nil
 }
 
@@ -135,8 +149,15 @@ func (s *ClientSession) Disconnect(ctx context.Context) error {
 	var firstErr error
 	if cancel != nil {
 		cancel()
-		if err := <-proxyDone; err != nil && !errors.Is(err, context.Canceled) {
-			firstErr = fmt.Errorf("stop application proxy: %w", err)
+		if proxyDone != nil {
+			if err := <-proxyDone; err != nil && !errors.Is(err, context.Canceled) {
+				firstErr = fmt.Errorf("stop application proxy: %w", err)
+			}
+		}
+		if closer, ok := s.proxy.(interface{ Close() error }); ok {
+			if err := closer.Close(); err != nil && firstErr == nil {
+				firstErr = fmt.Errorf("close application proxy listeners: %w", err)
+			}
 		}
 	}
 	if applied {
@@ -152,8 +173,7 @@ func (s *ClientSession) Disconnect(ctx context.Context) error {
 
 // Close disconnects the session and closes the underlying client state machine.
 func (s *ClientSession) Close(ctx context.Context) error {
-	if err := s.Disconnect(ctx); err != nil {
-		return err
-	}
-	return s.client.Close(ctx)
+	disconnectErr := s.Disconnect(ctx)
+	closeErr := s.client.Close(ctx)
+	return errors.Join(disconnectErr, closeErr)
 }

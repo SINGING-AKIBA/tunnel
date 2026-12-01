@@ -56,6 +56,25 @@ func (h *ControlHub) GetByFingerprint(fp string) *Control {
 	return nil
 }
 
+// CloseWireGuardDevice disconnects active control sessions when a device is
+// disabled, revoked, removed or has its public key rotated.
+func (h *ControlHub) CloseWireGuardDevice(deviceID string) {
+	if deviceID == "" {
+		return
+	}
+	h.mu.RLock()
+	var list []*Control
+	for _, control := range h.ctls {
+		if control.info != nil && control.info.WireGuardDeviceID == deviceID {
+			list = append(list, control)
+		}
+	}
+	h.mu.RUnlock()
+	for _, control := range list {
+		control.Close()
+	}
+}
+
 // All 返回所有客户端的快照（按接入时间排序）。
 func (h *ControlHub) All() []*Control {
 	h.mu.RLock()

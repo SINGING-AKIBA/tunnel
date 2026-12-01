@@ -90,7 +90,7 @@ func (d *Dashboard) routes() {
 
 	// WireGuard 设备管理 API 使用同一面板会话鉴权，不返回私钥。
 	if registry := d.server.WireGuardRegistry(); registry != nil {
-		api := wireguard.NewAPIWithSync(registry, d.authorized, d.server.syncWireGuard)
+		api := wireguard.NewAPIWithSyncAndFingerprint(registry, d.authorized, d.server.syncWireGuard, d.server.ControlTLSFingerprint)
 		d.mux.Handle("/api/wireguard/devices", api)
 		d.mux.Handle("/api/wireguard/devices/", api)
 	}

@@ -6,8 +6,10 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strconv"
 	"strings"
@@ -58,6 +60,13 @@ type Server struct {
 	wireguardNetwork         *wireguard.LinuxNetworkManager
 	wireguardNetworkErr      error
 	wireguardNetworkSnapshot wireguard.NetworkSnapshot
+	wireGuardAuthLimiter     wireGuardAuthLimiter
+	wireguardStateMu         sync.Mutex
+	wireguardLastState       wireguard.State
+	controlTLSOnce           sync.Once
+	controlTLSConfig         *tls.Config
+	controlTLSFingerprint    string
+	controlTLSErr            error
 
 	bindListener net.Listener
 	vhostHTTP    net.Listener // HTTP 域名路由监听
@@ -149,7 +158,34 @@ func (s *Server) syncWireGuard(state wireguard.State) error {
 	if s.wireguardBackend == nil {
 		return nil
 	}
-	return s.wireguardBackend.Sync(state)
+	s.wireguardStateMu.Lock()
+	previous := s.wireguardLastState.Devices
+	if err := s.wireguardBackend.Sync(state); err != nil {
+		s.wireguardStateMu.Unlock()
+		return err
+	}
+	var disconnect []string
+	for deviceID, oldDevice := range previous {
+		current, ok := state.Devices[deviceID]
+		if !ok || (oldDevice.Enabled && !current.Enabled) ||
+			(oldDevice.RevokedAt == nil && current.RevokedAt != nil) ||
+			oldDevice.PublicKey != current.PublicKey {
+			disconnect = append(disconnect, deviceID)
+		}
+	}
+	s.wireguardLastState = wireguard.State{Devices: make(map[string]wireguard.Device, len(state.Devices))}
+	for deviceID, device := range state.Devices {
+		device.AllowedIPs = append([]string(nil), device.AllowedIPs...)
+		s.wireguardLastState.Devices[deviceID] = device
+	}
+	s.wireguardStateMu.Unlock()
+
+	if s.ctlHub != nil {
+		for _, deviceID := range disconnect {
+			s.ctlHub.CloseWireGuardDevice(deviceID)
+		}
+	}
+	return nil
 }
 
 func (s *Server) enrollWireGuard(m *msg.Message, cfg config.ServerConfig) (msg.Message, error) {
@@ -169,25 +205,105 @@ func (s *Server) enrollWireGuard(m *msg.Message, cfg config.ServerConfig) (msg.M
 	if err != nil {
 		return msg.Message{}, err
 	}
-	if strings.TrimSpace(m.WireGuardUserID) == "" || strings.TrimSpace(m.WireGuardDeviceID) == "" || strings.TrimSpace(m.WireGuardPublicKey) == "" {
-		return msg.Message{}, errors.New("WireGuard 自动注册缺少用户、设备或公钥")
+	if strings.TrimSpace(m.WireGuardEnrollmentToken) == "" || strings.TrimSpace(m.WireGuardPublicKey) == "" {
+		return msg.Message{}, errors.New("WireGuard 自动注册缺少邀请码或公钥")
 	}
-	device, err := s.wireguardRegistry.ConsumeEnrollment(m.WireGuardEnrollmentToken, m.WireGuardUserID, m.WireGuardDeviceID, m.WireGuardPublicKey)
+	clientAllowedIPs, err := wireGuardClientAllowedIPs(cfg)
+	if err != nil {
+		return msg.Message{}, err
+	}
+	device, deviceToken, err := s.wireguardRegistry.ConsumeEnrollmentWithDeviceToken(
+		m.WireGuardEnrollmentToken, m.WireGuardUserID, m.WireGuardDeviceID, m.WireGuardPublicKey,
+	)
 	if err != nil {
 		return msg.Message{}, err
 	}
 	if err := s.syncWireGuard(s.wireguardRegistry.Snapshot()); err != nil {
 		_ = s.wireguardRegistry.Revoke(device.ID)
+		_ = s.syncWireGuard(s.wireguardRegistry.Snapshot())
 		return msg.Message{}, fmt.Errorf("同步 WireGuard peer 失败: %w", err)
 	}
 	return msg.Message{
 		WireGuardServerKey:        serverKey,
 		WireGuardEndpoint:         cfg.WireGuardEndpoint,
-		WireGuardAllowedIPs:       append([]string(nil), device.AllowedIPs...),
-		WireGuardAddress4:         device.Address4,
-		WireGuardAddress6:         device.Address6,
+		WireGuardAllowedIPs:       clientAllowedIPs,
+		WireGuardAddress4:         clientAddressCIDR(device.Address4, 32),
+		WireGuardAddress6:         clientAddressCIDR(device.Address6, 128),
 		WireGuardKeepaliveSeconds: 25,
+		WireGuardDeviceToken:      deviceToken,
+		WireGuardUserID:           device.UserID,
+		WireGuardDeviceID:         device.ID,
 	}, nil
+}
+
+// authenticateWireGuardDevice refreshes the server-controlled peer settings for
+// an already enrolled device without requiring the shared server access token.
+func (s *Server) authenticateWireGuardDevice(m *msg.Message, cfg config.ServerConfig) (msg.Message, error) {
+	if s.wireguardRegistryErr != nil {
+		return msg.Message{}, fmt.Errorf("初始化 WireGuard 控制面失败: %w", s.wireguardRegistryErr)
+	}
+	if s.wireguardRegistry == nil || s.wireguardBackend == nil {
+		return msg.Message{}, errors.New("WireGuard 服务端数据面未启用")
+	}
+	if strings.TrimSpace(cfg.WireGuardPrivateKeyPath) == "" || strings.TrimSpace(cfg.WireGuardEndpoint) == "" {
+		return msg.Message{}, errors.New("WireGuard 服务端 endpoint 或私钥未配置")
+	}
+	if strings.TrimSpace(m.WireGuardDeviceToken) == "" || strings.TrimSpace(m.WireGuardPublicKey) == "" {
+		return msg.Message{}, errors.New("WireGuard 设备认证缺少设备凭证或公钥")
+	}
+	device, err := s.wireguardRegistry.AuthenticateDeviceToken(m.WireGuardDeviceToken, m.WireGuardPublicKey)
+	if err != nil {
+		return msg.Message{}, err
+	}
+	serverKey, err := wireguard.PublicKeyFromPrivateKeyFile(cfg.WireGuardPrivateKeyPath)
+	if err != nil {
+		return msg.Message{}, err
+	}
+	clientAllowedIPs, err := wireGuardClientAllowedIPs(cfg)
+	if err != nil {
+		return msg.Message{}, err
+	}
+	return msg.Message{
+		WireGuardServerKey:        serverKey,
+		WireGuardEndpoint:         cfg.WireGuardEndpoint,
+		WireGuardAllowedIPs:       clientAllowedIPs,
+		WireGuardAddress4:         clientAddressCIDR(device.Address4, 32),
+		WireGuardAddress6:         clientAddressCIDR(device.Address6, 128),
+		WireGuardKeepaliveSeconds: 25,
+		WireGuardUserID:           device.UserID,
+		WireGuardDeviceID:         device.ID,
+	}, nil
+}
+
+func wireGuardClientAllowedIPs(cfg config.ServerConfig) ([]string, error) {
+	allowed := make([]string, 0, 2)
+	if value := strings.TrimSpace(cfg.WireGuardIPv4Address); value != "" {
+		ip, _, err := net.ParseCIDR(value)
+		if err != nil || ip.To4() == nil {
+			return nil, fmt.Errorf("WireGuard 服务端 IPv4 地址无效: %q", value)
+		}
+		allowed = append(allowed, ip.To4().String()+"/32")
+	}
+	if cfg.WireGuardEnableIPv6 {
+		if value := strings.TrimSpace(cfg.WireGuardIPv6Address); value != "" {
+			ip, _, err := net.ParseCIDR(value)
+			if err != nil || ip.To4() != nil {
+				return nil, fmt.Errorf("WireGuard 服务端 IPv6 地址无效: %q", value)
+			}
+			allowed = append(allowed, ip.String()+"/128")
+		}
+	}
+	if len(allowed) == 0 {
+		return nil, errors.New("WireGuard 服务端未配置可下发的隧道网关地址")
+	}
+	return allowed, nil
+}
+
+func clientAddressCIDR(address string, bits int) string {
+	if strings.TrimSpace(address) == "" {
+		return ""
+	}
+	return strings.TrimSpace(address) + "/" + strconv.Itoa(bits)
 }
 
 // Run 启动所有监听并阻塞运行，直到出错或被 Close。
@@ -203,7 +319,10 @@ func (s *Server) Run() error {
 		if s.wireguardBackend == nil {
 			return errors.New("WireGuard 数据面未初始化")
 		}
-		if err := s.wireguardBackend.Sync(s.wireguardRegistry.Snapshot()); err != nil {
+		if err := s.ensureControlTLS(); err != nil {
+			return fmt.Errorf("WireGuard 普通用户接入要求有效的控制连接 TLS 身份: %w", err)
+		}
+		if err := s.syncWireGuard(s.wireguardRegistry.Snapshot()); err != nil {
 			return fmt.Errorf("同步 WireGuard peer 失败: %w", err)
 		}
 	}
@@ -324,6 +443,30 @@ func (s *Server) handleNewConn(conn net.Conn) {
 	defer guardConn("首包")
 
 	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+	// TLS ClientHello starts with 0x16; the legacy length-prefixed protocol
+	// starts with 0x00 for every allowed first-message size.
+	var firstByte [1]byte
+	if _, err := io.ReadFull(conn, firstByte[:]); err != nil {
+		log.Debugf("读取首包标识失败 %s: %v", conn.RemoteAddr(), err)
+		_ = conn.Close()
+		return
+	}
+	conn = &replayFirstByteConn{Conn: conn, first: firstByte[0], pending: true}
+	if firstByte[0] == 0x16 {
+		if err := s.ensureControlTLS(); err != nil {
+			log.Warnf("拒绝 TLS 控制连接 %s: %v", conn.RemoteAddr(), err)
+			_ = conn.Close()
+			return
+		}
+		tlsConn := tls.Server(conn, s.controlTLSConfig)
+		if err := tlsConn.Handshake(); err != nil {
+			log.Debugf("控制连接 TLS 握手失败 %s: %v", conn.RemoteAddr(), err)
+			_ = conn.Close()
+			return
+		}
+		conn = tlsConn
+	}
+
 	// 首包此时尚未鉴权，用小上限读取，避免未认证连接按 4 MiB 预分配内存
 	first := &msg.Message{}
 	err := msg.ReadMsgLimit(conn, first, maxFirstMsgLen)
@@ -350,27 +493,67 @@ func (s *Server) handleNewConn(conn net.Conn) {
 func (s *Server) handleLogin(conn net.Conn, m *msg.Message) {
 	cfg := s.store.Get()
 	remote := conn.RemoteAddr().String()
+	remoteIP, _, splitErr := net.SplitHostPort(remote)
+	if splitErr != nil {
+		remoteIP = remote
+	}
 
-	if cfg.Token != "" && m.Token != cfg.Token {
+	hasEnrollment := strings.TrimSpace(m.WireGuardEnrollmentToken) != ""
+	hasDeviceToken := strings.TrimSpace(m.WireGuardDeviceToken) != ""
+	if hasEnrollment && hasDeviceToken {
+		_ = msg.WriteMsg(conn, &msg.Message{Type: msg.TypeLoginResp, Error: "首次注册不能同时提交邀请码和设备凭证"})
+		_ = conn.Close()
+		return
+	}
+	usesWireGuardCredential := hasEnrollment || hasDeviceToken
+	hasGlobalToken := cfg.Token != "" && m.Token == cfg.Token
+	tokenAuthorized := cfg.Token == "" || hasGlobalToken
+	wireguardOnly := usesWireGuardCredential && !hasGlobalToken
+	if wireguardOnly {
+		if _, ok := conn.(*tls.Conn); !ok {
+			_ = msg.WriteMsg(conn, &msg.Message{
+				Type:  msg.TypeLoginResp,
+				Error: "WireGuard 设备注册必须使用邀请码绑定的 TLS 安全连接，请管理员重新生成邀请码",
+			})
+			_ = conn.Close()
+			return
+		}
+	}
+	if !tokenAuthorized && !usesWireGuardCredential {
 		log.Warnf("令牌校验失败 from %s", remote)
 		_ = msg.WriteMsg(conn, &msg.Message{Type: msg.TypeLoginResp, Error: "token 不正确"})
 		_ = conn.Close()
 		return
 	}
+
 	var enrollmentResp msg.Message
-	if strings.TrimSpace(m.WireGuardEnrollmentToken) != "" {
+	if usesWireGuardCredential {
+		if allowed, wait := s.wireGuardAuthLimiter.allow(remoteIP); !allowed {
+			_ = msg.WriteMsg(conn, &msg.Message{
+				Type:  msg.TypeLoginResp,
+				Error: fmt.Sprintf("WireGuard 注册/设备认证尝试过多，请 %d 秒后重试", int(wait.Seconds())+1),
+			})
+			_ = conn.Close()
+			return
+		}
 		var err error
-		enrollmentResp, err = s.enrollWireGuard(m, cfg)
+		if hasEnrollment {
+			enrollmentResp, err = s.enrollWireGuard(m, cfg)
+		} else {
+			enrollmentResp, err = s.authenticateWireGuardDevice(m, cfg)
+		}
 		if err != nil {
-			log.Warnf("WireGuard 自动注册失败 from %s: %v", remote, err)
+			s.wireGuardAuthLimiter.fail(remoteIP)
+			log.Warnf("WireGuard 设备认证失败 from %s: %v", remote, err)
 			_ = msg.WriteMsg(conn, &msg.Message{Type: msg.TypeLoginResp, Error: err.Error()})
 			_ = conn.Close()
 			return
 		}
+		s.wireGuardAuthLimiter.success(remoteIP)
 	}
 
 	runID := util.RandomToken(8)
-	ctl := newControl(s, runID, conn, m)
+	ctl := newControl(s, runID, conn, m, wireguardOnly)
 
 	// 同一客户端（以 hostname+ip 标识）重复登录时，踢掉旧的
 	if old := s.ctlHub.GetByFingerprint(ctl.fingerprint()); old != nil && old.runID != runID {
@@ -384,10 +567,17 @@ func (s *Server) handleLogin(conn net.Conn, m *msg.Message) {
 		return
 	}
 
+	if enrollmentResp.WireGuardDeviceID != "" {
+		m.WireGuardDeviceID = enrollmentResp.WireGuardDeviceID
+		m.WireGuardUserID = enrollmentResp.WireGuardUserID
+	}
 	resp := &msg.Message{
-		Type:   msg.TypeLoginResp,
-		RunID:  runID,
-		Server: fmt.Sprintf("%s:%d", cfg.BindAddr, cfg.BindPort),
+		Type:              msg.TypeLoginResp,
+		RunID:             runID,
+		Server:            fmt.Sprintf("%s:%d", cfg.BindAddr, cfg.BindPort),
+		WireGuardOnly:     wireguardOnly,
+		WireGuardUserID:   enrollmentResp.WireGuardUserID,
+		WireGuardDeviceID: enrollmentResp.WireGuardDeviceID,
 	}
 	resp.WireGuardServerKey = enrollmentResp.WireGuardServerKey
 	resp.WireGuardEndpoint = enrollmentResp.WireGuardEndpoint
@@ -395,6 +585,7 @@ func (s *Server) handleLogin(conn net.Conn, m *msg.Message) {
 	resp.WireGuardAddress4 = enrollmentResp.WireGuardAddress4
 	resp.WireGuardAddress6 = enrollmentResp.WireGuardAddress6
 	resp.WireGuardKeepaliveSeconds = enrollmentResp.WireGuardKeepaliveSeconds
+	resp.WireGuardDeviceToken = enrollmentResp.WireGuardDeviceToken
 	if err := msg.WriteMsg(conn, resp); err != nil {
 		log.Errorf("发送登录响应失败: %v", err)
 		s.ctlHub.Unregister(ctl)
@@ -402,8 +593,8 @@ func (s *Server) handleLogin(conn net.Conn, m *msg.Message) {
 		return
 	}
 
-	log.Infof("客户端已接入: name=%s os=%s arch=%s ip=%s runID=%s",
-		m.Hostname, m.OS, m.Arch, remote, runID)
+	log.Infof("客户端已接入: name=%s os=%s arch=%s ip=%s runID=%s wireguardOnly=%t",
+		m.Hostname, m.OS, m.Arch, remote, runID, wireguardOnly)
 
 	ctl.Run() // 阻塞，直到连接断开
 }

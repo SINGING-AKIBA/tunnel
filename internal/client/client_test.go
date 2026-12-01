@@ -187,7 +187,7 @@ func TestLoginAutoEnrollmentSavesWireGuardConfig(t *testing.T) {
 	if err := cli.store.Set(config.ClientConfig{
 		ServerAddr: "server.example", ServerPort: 7000, Token: "control-token",
 		WireGuardPrivateKeyPath:  keyPath,
-		WireGuardEnrollmentToken: "invite-code", WireGuardUserID: "alice", WireGuardDeviceID: "alice-laptop",
+		WireGuardEnrollmentToken: "invite-code",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -201,16 +201,18 @@ func TestLoginAutoEnrollmentSavesWireGuardConfig(t *testing.T) {
 			serverDone <- err
 			return
 		}
-		if login.WireGuardEnrollmentToken != "invite-code" || login.WireGuardUserID != "alice" ||
-			login.WireGuardDeviceID != "alice-laptop" || login.WireGuardPublicKey == "" {
+		if login.WireGuardEnrollmentToken != "invite-code" || login.WireGuardUserID != "" ||
+			login.WireGuardDeviceID != "" || login.WireGuardPublicKey == "" {
 			serverDone <- fmt.Errorf("unexpected enrollment login: %+v", login)
 			return
 		}
 		serverDone <- msg.WriteMsg(peer, &msg.Message{
 			Type: msg.TypeLoginResp, RunID: "run-1", Server: "server.example:7000",
 			WireGuardServerKey: "server-public-key", WireGuardEndpoint: "server.example:51820",
-			WireGuardAllowedIPs: []string{"10.240.0.1/32"}, WireGuardAddress4: "10.240.1.1",
+			WireGuardAllowedIPs: []string{"10.240.0.1/32"}, WireGuardAddress4: "10.240.1.1/32",
 			WireGuardKeepaliveSeconds: 25,
+			WireGuardDeviceToken:      "issued-device-credential",
+			WireGuardOnly:             false,
 		})
 	}()
 	if err := cli.login(clientConn); err != nil {
@@ -224,7 +226,88 @@ func TestLoginAutoEnrollmentSavesWireGuardConfig(t *testing.T) {
 		t.Fatalf("enrollment state not updated: %+v", got)
 	}
 	if got.WireGuardServerKey != "server-public-key" || got.WireGuardEndpoint != "server.example:51820" ||
-		got.WireGuardAddress4 != "10.240.1.1" || len(got.WireGuardAllowedIPs) != 1 {
+		got.WireGuardAddress4 != "10.240.1.1/32" || len(got.WireGuardAllowedIPs) != 1 ||
+		got.WireGuardDeviceToken != "issued-device-credential" {
 		t.Fatalf("WireGuard config not saved: %+v", got)
+	}
+}
+
+func TestLoginReauthenticatesWithScopedDeviceCredential(t *testing.T) {
+	cli := newClientForLifecycleTest(t)
+	keyPath := filepath.Join(t.TempDir(), "client.key")
+	if err := cli.store.Set(config.ClientConfig{
+		ServerAddr: "server.example", ServerPort: 7000,
+		WireGuardPrivateKeyPath: keyPath,
+		WireGuardDeviceToken:    "persisted-device-credential",
+		WireGuardEnabled:        true,
+		WireGuardAutoConnect:    true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	clientConn, peer := net.Pipe()
+	defer clientConn.Close()
+	defer peer.Close()
+	serverDone := make(chan error, 1)
+	go func() {
+		login, err := msg.ReadMsg(peer)
+		if err != nil {
+			serverDone <- err
+			return
+		}
+		if login.Token != "" || login.WireGuardEnrollmentToken != "" ||
+			login.WireGuardDeviceToken != "persisted-device-credential" ||
+			login.WireGuardPublicKey == "" {
+			serverDone <- fmt.Errorf("unexpected device reauthentication login: %+v", login)
+			return
+		}
+		serverDone <- msg.WriteMsg(peer, &msg.Message{
+			Type: msg.TypeLoginResp, RunID: "run-device", Server: "server.example:7000",
+			WireGuardServerKey: "server-public-key", WireGuardEndpoint: "server.example:51820",
+			WireGuardAllowedIPs: []string{"10.240.0.1/32"}, WireGuardAddress4: "10.240.1.1/32",
+			WireGuardKeepaliveSeconds: 25, WireGuardOnly: true,
+		})
+	}()
+	if err := cli.login(clientConn); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-serverDone; err != nil {
+		t.Fatal(err)
+	}
+	got := cli.Config()
+	if got.WireGuardDeviceToken != "persisted-device-credential" || !got.WireGuardOnly {
+		t.Fatalf("device reauthentication state not preserved: %+v", got)
+	}
+}
+
+func TestWireGuardOnlyClientDoesNotReportReverseProxies(t *testing.T) {
+	cli := newClientForLifecycleTest(t)
+	if err := cli.store.Set(config.ClientConfig{
+		WireGuardOnly: true,
+		Proxies:       []*msg.ProxyConf{{Name: "private-service", Type: "tcp", LocalPort: 22, Enabled: true}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.reportProxies(); err != nil {
+		t.Fatalf("WireGuard-only client should not send reverse proxy registrations: %v", err)
+	}
+}
+
+func TestNotifyReloadClosesActiveControlConnection(t *testing.T) {
+	cli := newClientForLifecycleTest(t)
+	clientConn, peer := net.Pipe()
+	defer peer.Close()
+	cli.mu.Lock()
+	cli.conn = clientConn
+	cli.mu.Unlock()
+
+	cli.NotifyReload()
+	select {
+	case <-cli.reloadCh:
+	default:
+		t.Fatal("reload signal was not queued")
+	}
+	_ = peer.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := peer.Read(make([]byte, 1)); err == nil {
+		t.Fatal("active control connection should be closed to unblock readLoop")
 	}
 }

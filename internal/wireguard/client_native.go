@@ -78,6 +78,16 @@ func (b *NativeClientBackend) Connect(ctx context.Context, cfg ClientConfig) err
 	if err != nil {
 		return fmt.Errorf("create native TUN %q: %w", b.name, err)
 	}
+	actualName, err := tunnel.Name()
+	if err != nil {
+		_ = tunnel.Close()
+		return fmt.Errorf("read native TUN interface name: %w", err)
+	}
+	if strings.TrimSpace(actualName) == "" {
+		_ = tunnel.Close()
+		return errors.New("native TUN returned an empty interface name")
+	}
+	b.name = actualName
 	engine := device.NewDevice(tunnel, conn.NewDefaultBind(), device.NewLogger(device.LogLevelError, "tunnel-wireguard: "))
 	if err := engine.Up(); err != nil {
 		tunnel.Close()
@@ -150,6 +160,75 @@ func (b *NativeClientBackend) Connect(ctx context.Context, cfg ClientConfig) err
 	return nil
 }
 
+func (b *NativeClientBackend) InterfaceName() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.name
+}
+
+func (b *NativeClientBackend) PeerStats() ([]PeerStats, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return nil, ErrClientClosed
+	}
+	if b.device == nil {
+		return nil, errors.New("native WireGuard device is not connected")
+	}
+	ipc, err := b.device.IpcGet()
+	if err != nil {
+		return nil, fmt.Errorf("read native WireGuard peer statistics: %w", err)
+	}
+
+	stats := make([]PeerStats, 0, 1)
+	var current *PeerStats
+	var handshakeSeconds int64
+	var handshakeNanos int64
+	flush := func() {
+		if current == nil {
+			return
+		}
+		if handshakeSeconds > 0 || handshakeNanos > 0 {
+			current.LastHandshake = time.Unix(handshakeSeconds, handshakeNanos)
+		}
+		stats = append(stats, *current)
+		current = nil
+		handshakeSeconds = 0
+		handshakeNanos = 0
+	}
+	for _, line := range strings.Split(ipc, "\n") {
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "public_key":
+			flush()
+			decoded, err := hex.DecodeString(value)
+			if err != nil || len(decoded) != 32 {
+				return nil, fmt.Errorf("parse native WireGuard peer public key")
+			}
+			var publicKey wgtypes.Key
+			copy(publicKey[:], decoded)
+			current = &PeerStats{PublicKey: publicKey.String()}
+		case "latest_handshake_time_sec":
+			handshakeSeconds, _ = strconv.ParseInt(value, 10, 64)
+		case "latest_handshake_time_nsec":
+			handshakeNanos, _ = strconv.ParseInt(value, 10, 64)
+		case "rx_bytes":
+			if current != nil {
+				current.ReceiveBytes, _ = strconv.ParseUint(value, 10, 64)
+			}
+		case "tx_bytes":
+			if current != nil {
+				current.TransmitBytes, _ = strconv.ParseUint(value, 10, 64)
+			}
+		}
+	}
+	flush()
+	return stats, nil
+}
+
 func (b *NativeClientBackend) Disconnect(ctx context.Context) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -215,3 +294,4 @@ func nativeMTU(cfg ClientConfig) int {
 }
 
 var _ ClientBackend = (*NativeClientBackend)(nil)
+var _ StatsBackend = (*NativeClientBackend)(nil)

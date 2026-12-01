@@ -53,15 +53,15 @@ func main() {
 
 	log.SetTag("client")
 
-	// 桌面模式且未显式指定 -c 时，配置放到用户数据目录。
-	// macOS 的可执行文件在 .app 包内，包内不可写；Windows 沿用 exe 旁边的绿色版习惯。
+	// 未显式指定 -c 时，所有平台统一使用当前用户的数据目录。
+	// 这样从只读安装目录或桌面快捷方式启动时，也不会尝试写入程序所在目录。
 	explicitConfig := false
 	flag.Visit(func(f *flag.Flag) {
 		if f.Name == "c" {
 			explicitConfig = true
 		}
 	})
-	if *desktop && !explicitConfig {
+	if !explicitConfig {
 		*configPath = filepath.Join(client.ConfigDir(), "client.json")
 	}
 
@@ -79,6 +79,10 @@ func main() {
 	}
 
 	if *genConfig {
+		if err := os.MkdirAll(filepath.Dir(absPath), 0o700); err != nil {
+			fmt.Fprintf(os.Stderr, "创建配置目录失败: %v\n", err)
+			os.Exit(1)
+		}
 		def := config.DefaultClientConfig()
 		def.DashboardPwd, err = util.SecureRandomToken(8)
 		if err != nil {
@@ -101,6 +105,10 @@ func main() {
 		return
 	}
 
+	if err := os.MkdirAll(filepath.Dir(absPath), 0o700); err != nil {
+		fmt.Fprintf(os.Stderr, "创建配置目录失败: %v\n", err)
+		os.Exit(1)
+	}
 	store, err := config.NewStore(absPath, config.DefaultClientConfig)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "读取配置失败: %v\n", err)
@@ -165,6 +173,11 @@ func main() {
 			defer closer()
 		}
 	}
+	if err := client.WriteDashboardAccessInfo(cfg); err != nil {
+		log.Warnf("保存本地面板登录信息失败: %v", err)
+	} else {
+		log.Infof("本地面板登录信息已写入: %s", filepath.Join(client.ConfigDir(), "dashboard-access.txt"))
+	}
 
 	// 配置文件不存在时落盘一份，方便用户后续编辑
 	if _, err := os.Stat(absPath); os.IsNotExist(err) {
@@ -187,8 +200,10 @@ func main() {
 	if *desktop {
 		if url, ok := runningPanelURL(client.ConfigDir()); ok {
 			log.Infof("本机已有客户端实例在运行，打开它的面板 %s", url)
-			if err := openBrowser(url); err != nil {
-				log.Errorf("打开浏览器失败: %v", err)
+			if os.Getenv("TUNNEL_NO_BROWSER") != "1" {
+				if err := openBrowser(url); err != nil {
+					log.Errorf("打开浏览器失败: %v", err)
+				}
 			}
 			return
 		}
@@ -211,8 +226,10 @@ func main() {
 
 	case existing:
 		log.Infof("本机已有客户端实例在运行，打开它的面板")
-		if err := openBrowser(fmt.Sprintf("http://127.0.0.1:%d", cfg.DashboardPort)); err != nil {
-			log.Errorf("打开浏览器失败: %v", err)
+		if os.Getenv("TUNNEL_NO_BROWSER") != "1" {
+			if err := openBrowser(fmt.Sprintf("http://127.0.0.1:%d", cfg.DashboardPort)); err != nil {
+				log.Errorf("打开浏览器失败: %v", err)
+			}
 		}
 		return
 
@@ -226,7 +243,7 @@ func main() {
 	// 客户端主循环（自带断线重连）
 	go cli.Run()
 
-	if *desktop {
+	if *desktop && os.Getenv("TUNNEL_NO_BROWSER") != "1" {
 		if err := openBrowser(panelURL); err != nil {
 			log.Errorf("打开浏览器失败: %v，请手动访问 %s", err, panelURL)
 		}
