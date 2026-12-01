@@ -911,8 +911,11 @@ func ConfigDir() string {
 			return filepath.Join(home, "Library", "Application Support", "TunnelClient")
 		}
 	}
-	if exe, err := os.Executable(); err == nil {
-		return filepath.Dir(exe)
+	if base, err := os.UserConfigDir(); err == nil && base != "" {
+		return filepath.Join(base, "TunnelClient")
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		return filepath.Join(home, ".config", "TunnelClient")
 	}
 	return "."
 }
