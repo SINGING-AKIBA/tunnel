@@ -195,8 +195,10 @@ func main() {
 	if *desktop {
 		if url, ok := runningPanelURL(client.ConfigDir()); ok {
 			log.Infof("本机已有客户端实例在运行，打开它的面板 %s", url)
-			if err := openBrowser(url); err != nil {
-				log.Errorf("打开浏览器失败: %v", err)
+			if os.Getenv("TUNNEL_NO_BROWSER") != "1" {
+				if err := openBrowser(url); err != nil {
+					log.Errorf("打开浏览器失败: %v", err)
+				}
 			}
 			return
 		}
@@ -219,8 +221,10 @@ func main() {
 
 	case existing:
 		log.Infof("本机已有客户端实例在运行，打开它的面板")
-		if err := openBrowser(fmt.Sprintf("http://127.0.0.1:%d", cfg.DashboardPort)); err != nil {
-			log.Errorf("打开浏览器失败: %v", err)
+		if os.Getenv("TUNNEL_NO_BROWSER") != "1" {
+			if err := openBrowser(fmt.Sprintf("http://127.0.0.1:%d", cfg.DashboardPort)); err != nil {
+				log.Errorf("打开浏览器失败: %v", err)
+			}
 		}
 		return
 
@@ -234,7 +238,7 @@ func main() {
 	// 客户端主循环（自带断线重连）
 	go cli.Run()
 
-	if *desktop {
+	if *desktop && os.Getenv("TUNNEL_NO_BROWSER") != "1" {
 		if err := openBrowser(panelURL); err != nil {
 			log.Errorf("打开浏览器失败: %v，请手动访问 %s", err, panelURL)
 		}
