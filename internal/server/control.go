@@ -20,7 +20,8 @@ type Control struct {
 	server *Server
 	runID  string
 	conn   net.Conn
-	info   *msg.Message // 登录信息（hostname/os/arch/version）
+	info          *msg.Message // 登录信息（hostname/os/arch/version）
+	wireguardOnly bool
 
 	loginTime time.Time
 	lastPong  atomic.Int64
@@ -33,15 +34,16 @@ type Control struct {
 	closeOnce sync.Once
 }
 
-func newControl(s *Server, runID string, conn net.Conn, login *msg.Message) *Control {
+func newControl(s *Server, runID string, conn net.Conn, login *msg.Message, wireguardOnly bool) *Control {
 	return &Control{
-		server:    s,
-		runID:     runID,
-		conn:      conn,
-		info:      login,
-		loginTime: time.Now(),
-		proxies:   make(map[string]*Proxy),
-		closed:    make(chan struct{}),
+		server:        s,
+		runID:         runID,
+		conn:          conn,
+		info:          login,
+		wireguardOnly: wireguardOnly,
+		loginTime:     time.Now(),
+		proxies:       make(map[string]*Proxy),
+		closed:        make(chan struct{}),
 	}
 }
 
@@ -116,6 +118,18 @@ func (c *Control) heartbeat() {
 
 // handleMsg 处理客户端发来的控制消息。
 func (c *Control) handleMsg(m *msg.Message) error {
+	if c.wireguardOnly {
+		switch m.Type {
+		case msg.TypePong:
+			c.lastPong.Store(time.Now().Unix())
+			return nil
+		case msg.TypeLog:
+			log.Debugf("[wireguard-client:%s] %s", c.runID, m.Content)
+			return nil
+		default:
+			return fmt.Errorf("WireGuard-only 设备无权执行控制消息 %q", m.Type)
+		}
+	}
 	switch m.Type {
 	case msg.TypeNewProxy:
 		return c.handleNewProxy(m)
