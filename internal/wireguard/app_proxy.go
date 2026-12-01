@@ -18,13 +18,13 @@ type AppProxyConfig struct {
 }
 
 type AppProxy struct {
-	mu             sync.Mutex
-	socks          *proxy.Server
-	http           *proxy.Server
-	socksAddr      string
-	httpAddr       string
-	socksListener  net.Listener
-	httpListener   net.Listener
+	mu            sync.Mutex
+	socks         *proxy.Server
+	http          *proxy.Server
+	socksAddr     string
+	httpAddr      string
+	socksListener net.Listener
+	httpListener  net.Listener
 }
 
 func NewAppProxy(cfg AppProxyConfig) (*AppProxy, error) {
