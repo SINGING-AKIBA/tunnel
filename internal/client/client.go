@@ -149,6 +149,9 @@ type WireGuardStatus struct {
 	Enabled       bool                  `json:"enabled"`
 	State         wireguard.ClientState `json:"state"`
 	Interface     string                `json:"interface"`
+	Mode          string                `json:"mode"`
+	ProxySOCKS5   string                `json:"proxySocks5"`
+	ProxyHTTP     string                `json:"proxyHttp"`
 	PublicKey     string                `json:"publicKey"`
 	Endpoint      string                `json:"endpoint"`
 	HasHandshake  bool                  `json:"hasHandshake"`
@@ -174,9 +177,17 @@ func (c *Client) WireGuardStatus() WireGuardStatus {
 		Enabled:   cfg.WireGuardEnabled,
 		State:     state,
 		Interface: cfg.WireGuardInterface,
+		Mode:      cfg.WireGuardMode,
+		ProxySOCKS5: cfg.WireGuardProxySOCKS5Addr,
+		ProxyHTTP: cfg.WireGuardProxyHTTPAddr,
 		PublicKey: c.wireguardPublicKey,
 		Endpoint:  cfg.WireGuardEndpoint,
 		LastError: c.wireguardLastErr,
+	}
+	if named, ok := backend.(interface{ InterfaceName() string }); ok {
+		if actual := strings.TrimSpace(named.InterfaceName()); actual != "" {
+			status.Interface = actual
+		}
 	}
 	c.wireguardMu.Unlock()
 
@@ -364,11 +375,19 @@ func (c *Client) ConnectWireGuard(ctx context.Context) error {
 			plan = &wireguard.GlobalPlan{InterfaceName: actualInterfaceName}
 		}
 		if err == nil {
-			var appProxy *wireguard.AppProxy
+				var appProxy *wireguard.AppProxy
+			socksAddr := strings.TrimSpace(cfg.WireGuardProxySOCKS5Addr)
+			if socksAddr == "" {
+				socksAddr = "127.0.0.1:10808"
+			}
+			httpAddr := strings.TrimSpace(cfg.WireGuardProxyHTTPAddr)
+			if httpAddr == "" {
+				httpAddr = "127.0.0.1:10809"
+			}
 			appProxy, err = wireguard.NewAppProxy(wireguard.AppProxyConfig{
 				InterfaceName:   actualInterfaceName,
-				SOCKS5Addr:      cfg.WireGuardProxySOCKS5Addr,
-				HTTPConnectAddr: cfg.WireGuardProxyHTTPAddr,
+				SOCKS5Addr:      socksAddr,
+				HTTPConnectAddr: httpAddr,
 			})
 			if err == nil {
 				proxy = appProxy
@@ -402,7 +421,7 @@ func (c *Client) ConnectWireGuard(ctx context.Context) error {
 				IPv4Tunnel:    true,
 				IPv6:          ipv6Policy,
 				DNSServers:    dnsServers,
-				KillSwitch:    cfg.WireGuardKillSwitch,
+				KillSwitch:    true,
 				MTU:           1420,
 			})
 			if err == nil {
