@@ -18,8 +18,8 @@ func configureNativeRoutes(name string, prefixes []netip.Prefix) (func() error, 
 	}
 	for _, prefix := range prefixes {
 		if prefix.Addr().IsUnspecified() && prefix.Bits() == 0 {
-			rollback()
-			return nil, fmt.Errorf("native macOS backend does not install default routes; use the global policy backend")
+			// Default routes are installed by the selected network policy layer.
+			continue
 		}
 		prefix = prefix.Masked()
 		var addArgs, delArgs []string
