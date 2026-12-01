@@ -596,6 +596,12 @@ func (c *Client) connectAndRun() error {
 	close(dialDone)
 	cancelDial()
 	if err != nil {
+		if errors.Is(err, ErrControlTLSIdentityMismatch) && cfg.WireGuardDeviceToken != "" {
+			if disconnectErr := c.DisconnectWireGuard(context.Background()); disconnectErr != nil {
+				log.Warnf("服务端 TLS 身份变化后清理本地 WireGuard 数据面失败: %v", disconnectErr)
+			}
+			c.setWireGuardError(err)
+		}
 		return fmt.Errorf("连接 %s 失败: %w", addr, err)
 	}
 	if !c.beginSession(conn) {
