@@ -158,3 +158,66 @@ func TestClientSessionRequiresMatchingNetworkPlan(t *testing.T) {
 		t.Fatal("expected missing global plan rejection")
 	}
 }
+
+
+func TestClientSessionDisconnectWithoutProxyDoesNotBlock(t *testing.T) {
+	events := []string{}
+	client, err := NewClient(&sessionClientBackend{events: &events})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := NewClientSession(client, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := session.Connect(context.Background(), ClientConfig{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- session.Disconnect(context.Background()) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("disconnect blocked when no application proxy was configured")
+	}
+}
+
+type failingStartProxy struct {
+	startErr error
+}
+
+func (p *failingStartProxy) Start() error {
+	return p.startErr
+}
+
+func (p *failingStartProxy) Serve(context.Context) error {
+	return nil
+}
+
+func TestClientSessionRollsBackWhenProxyListenerCannotStart(t *testing.T) {
+	events := []string{}
+	client, err := NewClient(&sessionClientBackend{events: &events})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := &failingStartProxy{startErr: errors.New("address already in use")}
+	session, err := NewClientSession(client, nil, proxy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := session.Connect(context.Background(), ClientConfig{}, nil); err == nil {
+		t.Fatal("expected proxy listener start failure")
+	}
+	want := []string{"client-connect", "client-disconnect"}
+	if len(events) != len(want) {
+		t.Fatalf("events = %#v, want %#v", events, want)
+	}
+	for i := range want {
+		if events[i] != want[i] {
+			t.Fatalf("events = %#v, want %#v", events, want)
+		}
+	}
+}
