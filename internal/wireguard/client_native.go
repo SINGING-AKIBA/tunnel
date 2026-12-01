@@ -78,6 +78,16 @@ func (b *NativeClientBackend) Connect(ctx context.Context, cfg ClientConfig) err
 	if err != nil {
 		return fmt.Errorf("create native TUN %q: %w", b.name, err)
 	}
+	actualName, err := tunnel.Name()
+	if err != nil {
+		_ = tunnel.Close()
+		return fmt.Errorf("read native TUN interface name: %w", err)
+	}
+	if strings.TrimSpace(actualName) == "" {
+		_ = tunnel.Close()
+		return errors.New("native TUN returned an empty interface name")
+	}
+	b.name = actualName
 	engine := device.NewDevice(tunnel, conn.NewDefaultBind(), device.NewLogger(device.LogLevelError, "tunnel-wireguard: "))
 	if err := engine.Up(); err != nil {
 		tunnel.Close()
@@ -148,6 +158,12 @@ func (b *NativeClientBackend) Connect(ctx context.Context, cfg ClientConfig) err
 		return firstErr
 	}
 	return nil
+}
+
+func (b *NativeClientBackend) InterfaceName() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.name
 }
 
 func (b *NativeClientBackend) PeerStats() ([]PeerStats, error) {
