@@ -16,10 +16,10 @@ import (
 )
 
 const (
-	windowsIPProtocolIP      = 0
-	windowsIPProtocolIPv6    = 41
-	windowsIPUnicastIf       = 31
-	windowsIPv6UnicastIf     = 31
+	windowsIPProtocolIP   = 0
+	windowsIPProtocolIPv6 = 41
+	windowsIPUnicastIf    = 31
+	windowsIPv6UnicastIf  = 31
 )
 
 func NewInterfaceDialContext(interfaceName string) (func(context.Context, string, string) (net.Conn, error), error) {
