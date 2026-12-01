@@ -61,6 +61,8 @@ type Server struct {
 	wireguardNetworkErr      error
 	wireguardNetworkSnapshot wireguard.NetworkSnapshot
 	wireGuardAuthLimiter    wireGuardAuthLimiter
+	wireguardStateMu        sync.Mutex
+	wireguardLastState      wireguard.State
 	controlTLSOnce          sync.Once
 	controlTLSConfig        *tls.Config
 	controlTLSFingerprint   string
@@ -156,7 +158,34 @@ func (s *Server) syncWireGuard(state wireguard.State) error {
 	if s.wireguardBackend == nil {
 		return nil
 	}
-	return s.wireguardBackend.Sync(state)
+	s.wireguardStateMu.Lock()
+	previous := s.wireguardLastState.Devices
+	if err := s.wireguardBackend.Sync(state); err != nil {
+		s.wireguardStateMu.Unlock()
+		return err
+	}
+	var disconnect []string
+	for deviceID, oldDevice := range previous {
+		current, ok := state.Devices[deviceID]
+		if !ok || (oldDevice.Enabled && !current.Enabled) ||
+			(oldDevice.RevokedAt == nil && current.RevokedAt != nil) ||
+			oldDevice.PublicKey != current.PublicKey {
+			disconnect = append(disconnect, deviceID)
+		}
+	}
+	s.wireguardLastState = wireguard.State{Devices: make(map[string]wireguard.Device, len(state.Devices))}
+	for deviceID, device := range state.Devices {
+		device.AllowedIPs = append([]string(nil), device.AllowedIPs...)
+		s.wireguardLastState.Devices[deviceID] = device
+	}
+	s.wireguardStateMu.Unlock()
+
+	if s.ctlHub != nil {
+		for _, deviceID := range disconnect {
+			s.ctlHub.CloseWireGuardDevice(deviceID)
+		}
+	}
+	return nil
 }
 
 func (s *Server) enrollWireGuard(m *msg.Message, cfg config.ServerConfig) (msg.Message, error) {
@@ -201,6 +230,8 @@ func (s *Server) enrollWireGuard(m *msg.Message, cfg config.ServerConfig) (msg.M
 		WireGuardAddress6:         clientAddressCIDR(device.Address6, 128),
 		WireGuardKeepaliveSeconds: 25,
 		WireGuardDeviceToken:      deviceToken,
+		WireGuardUserID:           device.UserID,
+		WireGuardDeviceID:         device.ID,
 	}, nil
 }
 
@@ -238,6 +269,8 @@ func (s *Server) authenticateWireGuardDevice(m *msg.Message, cfg config.ServerCo
 		WireGuardAddress4:         clientAddressCIDR(device.Address4, 32),
 		WireGuardAddress6:         clientAddressCIDR(device.Address6, 128),
 		WireGuardKeepaliveSeconds: 25,
+		WireGuardUserID:           device.UserID,
+		WireGuardDeviceID:         device.ID,
 	}, nil
 }
 
@@ -288,7 +321,7 @@ func (s *Server) Run() error {
 		if err := s.ensureControlTLS(); err != nil {
 			return fmt.Errorf("WireGuard 普通用户接入要求有效的控制连接 TLS 身份: %w", err)
 		}
-		if err := s.wireguardBackend.Sync(s.wireguardRegistry.Snapshot()); err != nil {
+		if err := s.syncWireGuard(s.wireguardRegistry.Snapshot()); err != nil {
 			return fmt.Errorf("同步 WireGuard peer 失败: %w", err)
 		}
 	}
@@ -533,11 +566,17 @@ func (s *Server) handleLogin(conn net.Conn, m *msg.Message) {
 		return
 	}
 
+	if enrollmentResp.WireGuardDeviceID != "" {
+		m.WireGuardDeviceID = enrollmentResp.WireGuardDeviceID
+		m.WireGuardUserID = enrollmentResp.WireGuardUserID
+	}
 	resp := &msg.Message{
-		Type:          msg.TypeLoginResp,
-		RunID:         runID,
-		Server:        fmt.Sprintf("%s:%d", cfg.BindAddr, cfg.BindPort),
-		WireGuardOnly: wireguardOnly,
+		Type:              msg.TypeLoginResp,
+		RunID:             runID,
+		Server:            fmt.Sprintf("%s:%d", cfg.BindAddr, cfg.BindPort),
+		WireGuardOnly:     wireguardOnly,
+		WireGuardUserID:   enrollmentResp.WireGuardUserID,
+		WireGuardDeviceID: enrollmentResp.WireGuardDeviceID,
 	}
 	resp.WireGuardServerKey = enrollmentResp.WireGuardServerKey
 	resp.WireGuardEndpoint = enrollmentResp.WireGuardEndpoint
