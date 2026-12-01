@@ -6,8 +6,10 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strconv"
 	"strings"
@@ -59,6 +61,10 @@ type Server struct {
 	wireguardNetworkErr      error
 	wireguardNetworkSnapshot wireguard.NetworkSnapshot
 	wireGuardAuthLimiter    wireGuardAuthLimiter
+	controlTLSOnce          sync.Once
+	controlTLSConfig        *tls.Config
+	controlTLSFingerprint   string
+	controlTLSErr           error
 
 	bindListener net.Listener
 	vhostHTTP    net.Listener // HTTP 域名路由监听
@@ -270,6 +276,9 @@ func clientAddressCIDR(address string, bits int) string {
 func (s *Server) Run() error {
 	cfg := s.store.Get()
 	if strings.TrimSpace(cfg.WireGuardInterface) != "" {
+		if err := s.ensureControlTLS(); err != nil {
+			return fmt.Errorf("WireGuard 普通用户接入要求有效的控制连接 TLS 身份: %w", err)
+		}
 		if s.wireguardRegistryErr != nil {
 			return fmt.Errorf("初始化 WireGuard 控制面失败: %w", s.wireguardRegistryErr)
 		}
@@ -400,6 +409,30 @@ func (s *Server) handleNewConn(conn net.Conn) {
 	defer guardConn("首包")
 
 	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+	// TLS ClientHello starts with 0x16; the legacy length-prefixed protocol
+	// starts with 0x00 for every allowed first-message size.
+	var firstByte [1]byte
+	if _, err := io.ReadFull(conn, firstByte[:]); err != nil {
+		log.Debugf("读取首包标识失败 %s: %v", conn.RemoteAddr(), err)
+		_ = conn.Close()
+		return
+	}
+	conn = &replayFirstByteConn{Conn: conn, first: firstByte[0], pending: true}
+	if firstByte[0] == 0x16 {
+		if err := s.ensureControlTLS(); err != nil {
+			log.Warnf("拒绝 TLS 控制连接 %s: %v", conn.RemoteAddr(), err)
+			_ = conn.Close()
+			return
+		}
+		tlsConn := tls.Server(conn, s.controlTLSConfig)
+		if err := tlsConn.Handshake(); err != nil {
+			log.Debugf("控制连接 TLS 握手失败 %s: %v", conn.RemoteAddr(), err)
+			_ = conn.Close()
+			return
+		}
+		conn = tlsConn
+	}
+
 	// 首包此时尚未鉴权，用小上限读取，避免未认证连接按 4 MiB 预分配内存
 	first := &msg.Message{}
 	err := msg.ReadMsgLimit(conn, first, maxFirstMsgLen)
@@ -440,6 +473,16 @@ func (s *Server) handleLogin(conn net.Conn, m *msg.Message) {
 	}
 	usesWireGuardCredential := hasEnrollment || hasDeviceToken
 	tokenAuthorized := cfg.Token == "" || m.Token == cfg.Token
+	if usesWireGuardCredential && !tokenAuthorized {
+		if _, ok := conn.(*tls.Conn); !ok {
+			_ = msg.WriteMsg(conn, &msg.Message{
+				Type:  msg.TypeLoginResp,
+				Error: "WireGuard 设备注册必须使用邀请码绑定的 TLS 安全连接，请管理员重新生成邀请码",
+			})
+			_ = conn.Close()
+			return
+		}
+	}
 	if !tokenAuthorized && !usesWireGuardCredential {
 		log.Warnf("令牌校验失败 from %s", remote)
 		_ = msg.WriteMsg(conn, &msg.Message{Type: msg.TypeLoginResp, Error: "token 不正确"})
