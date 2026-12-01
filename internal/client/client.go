@@ -632,7 +632,7 @@ func (c *Client) login(conn net.Conn) error {
 	host := hostname()
 	var wireGuardPublicKey string
 	var err error
-	if strings.TrimSpace(cfg.WireGuardEnrollmentToken) != "" {
+	if strings.TrimSpace(cfg.WireGuardEnrollmentToken) != "" || strings.TrimSpace(cfg.WireGuardDeviceToken) != "" {
 		_, key, keyErr := c.loadOrCreateWireGuardKey()
 		if keyErr != nil {
 			return fmt.Errorf("准备 WireGuard 自动注册密钥失败: %w", keyErr)
@@ -651,6 +651,7 @@ func (c *Client) login(conn net.Conn) error {
 		Timestamp:                time.Now().Unix(),
 		InstanceID:               c.instanceID,
 		WireGuardEnrollmentToken: cfg.WireGuardEnrollmentToken,
+		WireGuardDeviceToken:     cfg.WireGuardDeviceToken,
 		WireGuardUserID:          cfg.WireGuardUserID,
 		WireGuardDeviceID:        cfg.WireGuardDeviceID,
 		WireGuardPublicKey:       wireGuardPublicKey,
@@ -670,6 +671,12 @@ func (c *Client) login(conn net.Conn) error {
 		return fmt.Errorf("意外的响应类型 %q", resp.Type)
 	}
 	if resp.Error != "" {
+		if strings.TrimSpace(cfg.WireGuardDeviceToken) != "" {
+			if disconnectErr := c.DisconnectWireGuard(context.Background()); disconnectErr != nil {
+				log.Warnf("设备认证失败后清理本地 WireGuard 数据面失败: %v", disconnectErr)
+			}
+			c.setWireGuardError(errors.New(resp.Error))
+		}
 		return errors.New(resp.Error)
 	}
 	if resp.WireGuardServerKey != "" {
@@ -685,6 +692,10 @@ func (c *Client) login(conn net.Conn) error {
 				next.WireGuardKeepaliveSeconds = resp.WireGuardKeepaliveSeconds
 			}
 			next.WireGuardEnrollmentToken = ""
+			if resp.WireGuardDeviceToken != "" {
+				next.WireGuardDeviceToken = resp.WireGuardDeviceToken
+			}
+			next.WireGuardOnly = resp.WireGuardOnly
 		}); err != nil {
 			return fmt.Errorf("保存 WireGuard 自动配置失败: %w", err)
 		}
@@ -700,6 +711,9 @@ func (c *Client) login(conn net.Conn) error {
 // reportProxies 把配置里的隧道列表发送给服务端。
 func (c *Client) reportProxies() error {
 	cfg := c.store.Get()
+	if cfg.WireGuardOnly {
+		return nil
+	}
 
 	enabled := make([]*msg.ProxyConf, 0, len(cfg.Proxies))
 	for _, p := range cfg.Proxies {
