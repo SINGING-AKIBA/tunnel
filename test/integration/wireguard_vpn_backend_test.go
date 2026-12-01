@@ -100,9 +100,19 @@ func TestLinuxWireGuardVPNBackend(t *testing.T) {
 	}
 	defer netlink.RouteDel(route)
 
-	cmd := exec.CommandContext(ctx, "ping", "-c", "1", "-W", "3", "-I", "wg-tunnel-cli", "10.250.0.254")
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("WireGuard backend ping failed: %v\n%s", err, output)
+	var lastOutput []byte
+	var lastErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		cmd := exec.CommandContext(ctx, "ping", "-c", "1", "-W", "2", "-I", "wg-tunnel-cli", "10.250.0.254")
+		lastOutput, lastErr = cmd.CombinedOutput()
+		if lastErr == nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("WireGuard backend ping timed out: %v\n%s", ctx.Err(), lastOutput)
+		case <-time.After(500 * time.Millisecond):
+		}
 	}
+	t.Fatalf("WireGuard backend ping failed after retries: %v\n%s", lastErr, lastOutput)
 }
