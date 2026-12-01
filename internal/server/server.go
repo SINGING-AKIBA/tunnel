@@ -120,19 +120,19 @@ func New(store *config.Store[config.ServerConfig]) *Server {
 		}
 	}
 	return &Server{
-		store:               store,
+		store:                store,
 		wireguardRegistry:    registry,
 		wireguardRegistryErr: registryErr,
 		wireguardBackend:     backend,
-		wireguardBackendErr: backendErr,
-		wireguardNetwork:    networkManager,
-		wireguardNetworkErr: networkErr,
-		ctlHub:              newControlHub(),
-		pendingWork:         make(map[string]*pendingWork),
-		portUsed:            make(map[portKey]string),
-		vhostHTTPmap:        make(map[string]*Proxy),
-		vhostHTTPSmap:       make(map[string]*Proxy),
-		closeCh:             make(chan struct{}),
+		wireguardBackendErr:  backendErr,
+		wireguardNetwork:     networkManager,
+		wireguardNetworkErr:  networkErr,
+		ctlHub:               newControlHub(),
+		pendingWork:          make(map[string]*pendingWork),
+		portUsed:             make(map[portKey]string),
+		vhostHTTPmap:         make(map[string]*Proxy),
+		vhostHTTPSmap:        make(map[string]*Proxy),
+		closeCh:              make(chan struct{}),
 	}
 }
 
