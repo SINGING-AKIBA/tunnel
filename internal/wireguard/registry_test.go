@@ -67,7 +67,8 @@ func TestRegistryEnrollmentIsOneTimeAndPersistent(t *testing.T) {
 	if err != nil || code == "" || view.DeviceID != "alice-laptop" {
 		t.Fatalf("create enrollment = %#v %q %v", view, code, err)
 	}
-	device, err := registry.ConsumeEnrollment(code, "alice", "alice-laptop", testPublicKeyFor("enroll"))
+	// 普通客户端只提交邀请码和本机公钥，用户/设备身份从邀请码记录自动解析。
+	device, err := registry.ConsumeEnrollment(code, "", "", testPublicKeyFor("enroll"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,5 +177,19 @@ func TestRegistryRotatesPublicKey(t *testing.T) {
 	}
 	if rotated.PublicKey != testPublicKeyFor("c") {
 		t.Fatalf("unexpected rotated key %q", rotated.PublicKey)
+	}
+}
+
+func TestRegistryEnrollmentRejectsMismatchedOptionalIdentity(t *testing.T) {
+	registry, err := NewRegistry("", "10.247.0.0/29", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, code, err := registry.CreateEnrollment("alice", "alice-laptop", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.ConsumeEnrollment(code, "bob", "", testPublicKeyFor("wrong-user")); err == nil {
+		t.Fatal("expected mismatched optional user id to be rejected")
 	}
 }
