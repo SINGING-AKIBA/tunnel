@@ -187,7 +187,7 @@ func TestLoginAutoEnrollmentSavesWireGuardConfig(t *testing.T) {
 	if err := cli.store.Set(config.ClientConfig{
 		ServerAddr: "server.example", ServerPort: 7000, Token: "control-token",
 		WireGuardPrivateKeyPath:  keyPath,
-		WireGuardEnrollmentToken: "invite-code", WireGuardUserID: "alice", WireGuardDeviceID: "alice-laptop",
+		WireGuardEnrollmentToken: "invite-code",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -201,8 +201,8 @@ func TestLoginAutoEnrollmentSavesWireGuardConfig(t *testing.T) {
 			serverDone <- err
 			return
 		}
-		if login.WireGuardEnrollmentToken != "invite-code" || login.WireGuardUserID != "alice" ||
-			login.WireGuardDeviceID != "alice-laptop" || login.WireGuardPublicKey == "" {
+		if login.WireGuardEnrollmentToken != "invite-code" || login.WireGuardUserID != "" ||
+			login.WireGuardDeviceID != "" || login.WireGuardPublicKey == "" {
 			serverDone <- fmt.Errorf("unexpected enrollment login: %+v", login)
 			return
 		}
@@ -226,5 +226,25 @@ func TestLoginAutoEnrollmentSavesWireGuardConfig(t *testing.T) {
 	if got.WireGuardServerKey != "server-public-key" || got.WireGuardEndpoint != "server.example:51820" ||
 		got.WireGuardAddress4 != "10.240.1.1" || len(got.WireGuardAllowedIPs) != 1 {
 		t.Fatalf("WireGuard config not saved: %+v", got)
+	}
+}
+
+func TestNotifyReloadClosesActiveControlConnection(t *testing.T) {
+	cli := newClientForLifecycleTest(t)
+	clientConn, peer := net.Pipe()
+	defer peer.Close()
+	cli.mu.Lock()
+	cli.conn = clientConn
+	cli.mu.Unlock()
+
+	cli.NotifyReload()
+	select {
+	case <-cli.reloadCh:
+	default:
+		t.Fatal("reload signal was not queued")
+	}
+	_ = peer.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := peer.Read(make([]byte, 1)); err == nil {
+		t.Fatal("active control connection should be closed to unblock readLoop")
 	}
 }
