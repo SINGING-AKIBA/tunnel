@@ -39,6 +39,11 @@ build_target() {
     cp "${root_dir}/deploy/tunnel-client.service" "${package_dir}/tunnel-client.service"
   fi
   printf '%s\n' "${version}" > "${package_dir}/VERSION"
+  if [[ "${goos}" == "darwin" ]]; then
+    cp "${root_dir}/deploy/run-client-macos.command" "${package_dir}/run-client-macos.command"
+    cp "${root_dir}/deploy/stop-client-macos.command" "${package_dir}/stop-client-macos.command"
+    chmod 0755 "${package_dir}/run-client-macos.command" "${package_dir}/stop-client-macos.command"
+  fi
   if [[ "${goos}" == "windows" ]]; then
     local wintun_archive="${stage_dir}/wintun-${WINTUN_VERSION}.zip"
     if [[ ! -f "${wintun_archive}" ]]; then
