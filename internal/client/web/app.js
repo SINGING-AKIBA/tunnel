@@ -635,6 +635,7 @@
      WireGuard
      ============================================================ */
   const wireguardStatusBody = document.getElementById('wireguardStatusBody');
+  document.getElementById('wireguardForm').addEventListener('submit', (e) => e.preventDefault());
 
   function renderWireGuardStatus(status) {
     if (!wireguardStatusBody) return;
@@ -688,53 +689,48 @@
   document.getElementById('connectWireGuardBtn').addEventListener('click', async () => {
     const btn = document.getElementById('connectWireGuardBtn');
     const hint = document.getElementById('wireguardConnectHint');
-    const serverAddr = document.getElementById('cfgQuickServerAddr').value.trim();
-    const serverPort = +document.getElementById('cfgQuickServerPort').value;
-    const enteredToken = document.getElementById('cfgQuickToken').value.trim();
-    const accessToken = enteredToken || (configBaseline && configBaseline.token) || '';
-    const invitation = document.getElementById('cfgWireGuardEnrollmentToken').value.trim();
-    const baseline = configBaseline || {};
-    const serverChanged = serverAddr !== (baseline.serverAddr || '') || serverPort !== (+baseline.serverPort || 0);
-    const needsEnrollment = !baseline.wireguardServerKey || serverChanged;
-
-    if (!serverAddr) {
-      A.toast('请填写服务端地址', 'error');
-      return;
-    }
-    if (!(serverPort >= 1 && serverPort <= 65535)) {
-      A.toast('控制端口必须在 1-65535 之间', 'error');
-      return;
-    }
-    if (!accessToken) {
-      A.toast('请填写服务端接入令牌', 'error');
-      return;
-    }
-    if (needsEnrollment && !invitation) {
-      A.toast('首次连接或更换服务端时，需要管理员提供一次性设备邀请码', 'error');
-      return;
-    }
-
     A.btnLoading(btn, true);
-    hint.textContent = '正在保存连接信息并请求服务端注册设备…';
     try {
+      if (!configLoaded) await loadConfig();
+      if (!configLoaded || !configBaseline) throw new Error('无法读取客户端配置，请刷新页面后重试');
+
+      const serverAddr = document.getElementById('cfgQuickServerAddr').value.trim();
+      const serverPort = +document.getElementById('cfgQuickServerPort').value;
+      const enteredToken = document.getElementById('cfgQuickToken').value.trim();
+      const accessToken = enteredToken || configBaseline.token || '';
+      const invitation = document.getElementById('cfgWireGuardEnrollmentToken').value.trim();
+      const serverChanged = serverAddr !== (configBaseline.serverAddr || '') ||
+        serverPort !== (+configBaseline.serverPort || 0);
+      const needsEnrollment = !configBaseline.wireguardServerKey || serverChanged;
+
+      if (!serverAddr) throw new Error('请填写服务端地址');
+      if (!(serverPort >= 1 && serverPort <= 65535)) throw new Error('控制端口必须在 1-65535 之间');
+      if (!accessToken) throw new Error('请填写服务端接入令牌');
+      if (needsEnrollment && !invitation) {
+        throw new Error('首次连接或更换服务端时，需要管理员提供一次性设备邀请码');
+      }
+
       const nextConfig = {
-        ...baseline,
+        ...configBaseline,
         serverAddr,
         serverPort,
         token: accessToken,
         wireguardEnabled: true,
         wireguardAutoConnect: true,
-        wireguardEnrollmentToken: invitation || baseline.wireguardEnrollmentToken || '',
-        // 邀请码已经绑定用户和设备，普通用户无需重复输入 ID。
+        wireguardEnrollmentToken: invitation || configBaseline.wireguardEnrollmentToken || '',
+        // 邀请码已绑定用户和设备，普通用户无需重复输入 ID。
         wireguardUserId: '',
         wireguardDeviceId: '',
       };
-      await A.api('/api/config', {
+      const result = await A.api('/api/config', {
         method: 'POST',
-        body: { config: nextConfig, baseline: configBaseline || null },
+        body: { config: nextConfig, baseline: configBaseline },
       });
       await loadConfig();
-      hint.textContent = '连接请求已提交。客户端正在验证邀请码、注册设备并自动建立 VPN 隧道…';
+
+      hint.textContent = result.reconnecting
+        ? '连接请求已提交。正在连接服务端、验证邀请码并自动配置 VPN…'
+        : '配置已保存。正在检查 WireGuard 状态…';
       A.toast('连接请求已提交，正在自动配置 VPN', 'success');
 
       let connected = false;
@@ -744,10 +740,10 @@
         renderWireGuardStatus(status);
         if (status.state === 'connected') {
           connected = true;
-          hint.textContent = 'WireGuard 接口已配置。正在等待首次握手并验证数据通道。';
+          hint.textContent = 'WireGuard 接口已配置，正在等待首次握手并验证数据通道。';
           break;
         }
-        if (status.lastError) {
+        if (status.state === 'error' && status.lastError) {
           hint.textContent = 'VPN 连接失败：' + status.lastError;
           A.toast('VPN 连接失败：' + status.lastError, 'error');
           break;
