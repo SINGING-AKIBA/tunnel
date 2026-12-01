@@ -82,7 +82,9 @@ type Client struct {
 	wireguardPublicKey string
 	wireguardLastErr   string
 
-	newWireGuardBackend func(string) (wireguard.ClientBackend, error)
+	newWireGuardBackend                    func(string) (wireguard.ClientBackend, error)
+	newWireGuardAppProxyRouteBackend       func(string) (wireguard.NetworkBackend, error)
+	newWireGuardAppProxy                   func(wireguard.AppProxyConfig) (wireguard.AppProxyRunner, error)
 }
 
 // ProxyStatus 单条隧道在客户端侧的运行状态。
@@ -375,7 +377,11 @@ func (c *Client) ConnectWireGuard(ctx context.Context) error {
 	)
 	switch mode {
 	case "app-proxy":
-		routeBackend, routeErr := wireguard.NewAppProxyRouteBackend(actualInterfaceName)
+		routeFactory := c.newWireGuardAppProxyRouteBackend
+		if routeFactory == nil {
+			routeFactory = wireguard.NewAppProxyRouteBackend
+		}
+		routeBackend, routeErr := routeFactory(actualInterfaceName)
 		if routeErr != nil {
 			_ = wgClient.Close(context.Background())
 			_ = closeWireGuardBackend(backend)
@@ -387,8 +393,7 @@ func (c *Client) ConnectWireGuard(ctx context.Context) error {
 			plan = &wireguard.GlobalPlan{InterfaceName: actualInterfaceName}
 		}
 		if err == nil {
-				var appProxy *wireguard.AppProxy
-			socksAddr := strings.TrimSpace(cfg.WireGuardProxySOCKS5Addr)
+				socksAddr := strings.TrimSpace(cfg.WireGuardProxySOCKS5Addr)
 			if socksAddr == "" {
 				socksAddr = "127.0.0.1:10808"
 			}
@@ -396,14 +401,18 @@ func (c *Client) ConnectWireGuard(ctx context.Context) error {
 			if httpAddr == "" {
 				httpAddr = "127.0.0.1:10809"
 			}
-			appProxy, err = wireguard.NewAppProxy(wireguard.AppProxyConfig{
+			proxyConfig := wireguard.AppProxyConfig{
 				InterfaceName:   actualInterfaceName,
 				SOCKS5Addr:      socksAddr,
 				HTTPConnectAddr: httpAddr,
-			})
-			if err == nil {
-				proxy = appProxy
 			}
+			proxyFactory := c.newWireGuardAppProxy
+			if proxyFactory == nil {
+				proxyFactory = func(cfg wireguard.AppProxyConfig) (wireguard.AppProxyRunner, error) {
+					return wireguard.NewAppProxy(cfg)
+				}
+			}
+			proxy, err = proxyFactory(proxyConfig)
 		}
 	case "global":
 		endpoint, endpointErr := resolveGlobalWireGuardEndpoint(ctx, cfg.WireGuardEndpoint)
