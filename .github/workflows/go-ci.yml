@@ -106,6 +106,12 @@ jobs:
         run: |
           go run ./tools/webexport -out /tmp/tunnel-console.html
           node tools/webexport/verify.js /tmp/tunnel-console.html
+          if ! cmp -s webexport/tunnel-console.html /tmp/tunnel-console.html; then
+            echo "webexport/tunnel-console.html is stale; regenerate it with go run ./tools/webexport"
+            diff -u webexport/tunnel-console.html /tmp/tunnel-console.html
+            exit 1
+          fi
+          node tools/webexport/verify.js webexport/tunnel-console.html
 
       - name: Check deployment upstream consistency
         run: |
