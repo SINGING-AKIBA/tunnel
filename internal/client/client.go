@@ -144,26 +144,31 @@ func closeWireGuardBackend(backend wireguard.ClientBackend) error {
 
 // WireGuardStatus 是客户端面板展示用的本地 WireGuard 状态。
 type WireGuardStatus struct {
-	Enabled   bool                  `json:"enabled"`
-	State     wireguard.ClientState `json:"state"`
-	Interface string                `json:"interface"`
-	PublicKey string                `json:"publicKey"`
-	Endpoint  string                `json:"endpoint"`
-	LastError string                `json:"lastError"`
+	Enabled       bool                  `json:"enabled"`
+	State         wireguard.ClientState `json:"state"`
+	Interface     string                `json:"interface"`
+	PublicKey     string                `json:"publicKey"`
+	Endpoint      string                `json:"endpoint"`
+	HasHandshake  bool                  `json:"hasHandshake"`
+	LastHandshake time.Time             `json:"lastHandshake,omitempty"`
+	ReceiveBytes  uint64                `json:"receiveBytes"`
+	TransmitBytes uint64                `json:"transmitBytes"`
+	LastError     string                `json:"lastError"`
 }
 
-// WireGuardStatus 返回当前本地 WireGuard 会话状态。
+// WireGuardStatus 返回当前本地 WireGuard 会话状态；connected 代表已完成真实握手。
 func (c *Client) WireGuardStatus() WireGuardStatus {
 	cfg := c.Config()
 	c.wireguardMu.Lock()
-	defer c.wireguardMu.Unlock()
+	wgClient := c.wireguardClient
+	backend := c.wireguardBackend
 	state := wireguard.ClientDisconnected
-	if c.wireguardClient != nil {
-		state = c.wireguardClient.State()
+	if wgClient != nil {
+		state = wgClient.State()
 	} else if c.wireguardLastErr != "" {
 		state = wireguard.ClientError
 	}
-	return WireGuardStatus{
+	status := WireGuardStatus{
 		Enabled:   cfg.WireGuardEnabled,
 		State:     state,
 		Interface: cfg.WireGuardInterface,
@@ -171,8 +176,33 @@ func (c *Client) WireGuardStatus() WireGuardStatus {
 		Endpoint:  cfg.WireGuardEndpoint,
 		LastError: c.wireguardLastErr,
 	}
-}
+	c.wireguardMu.Unlock()
 
+	if statsBackend, ok := backend.(wireguard.StatsBackend); ok {
+		stats, err := statsBackend.PeerStats()
+		if err != nil {
+			if status.State == wireguard.ClientConnected {
+				status.State = wireguard.ClientError
+				if status.LastError == "" {
+					status.LastError = err.Error()
+				}
+			}
+			return status
+		}
+		for _, peer := range stats {
+			status.ReceiveBytes += peer.ReceiveBytes
+			status.TransmitBytes += peer.TransmitBytes
+			if peer.LastHandshake.After(status.LastHandshake) {
+				status.LastHandshake = peer.LastHandshake
+			}
+		}
+		status.HasHandshake = !status.LastHandshake.IsZero()
+		if status.State == wireguard.ClientConnected && !status.HasHandshake {
+			status.State = wireguard.ClientConnecting
+		}
+	}
+	return status
+}
 // ConnectWireGuard 从客户端配置建立原生 WireGuard 会话。
 // 私钥自动生成并写入独立的 0600 key store，普通配置和日志不保存私钥。
 func (c *Client) ConnectWireGuard(ctx context.Context) error {
