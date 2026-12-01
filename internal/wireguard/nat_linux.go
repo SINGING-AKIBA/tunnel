@@ -111,7 +111,7 @@ func buildNftScript(table, wan, wg, ipv4, ipv6 string) string {
 
 func validateInterfaceName(value string) error {
 	value = strings.TrimSpace(value)
-	if value == "" || strings.ContainsAny(value, " \\t\r\n\"'") {
+	if value == "" || strings.ContainsAny(value, " \t\r\n\\\"'") {
 		return fmt.Errorf("invalid interface name %q", value)
 	}
 	return nil
