@@ -1,3 +1,3 @@
 @echo off
 setlocal
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0run-as-admin.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0run-client-as-admin.ps1"
