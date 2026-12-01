@@ -187,6 +187,28 @@ func routeUsesLink(routes []netlink.Route, linkIndex int) bool {
 	return false
 }
 
+func (b *LinuxClientBackend) PeerStats() ([]PeerStats, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return nil, ErrClientClosed
+	}
+	device, err := b.client.Device(b.name)
+	if err != nil {
+		return nil, fmt.Errorf("read WireGuard client device %q: %w", b.name, err)
+	}
+	stats := make([]PeerStats, 0, len(device.Peers))
+	for _, peer := range device.Peers {
+		stats = append(stats, PeerStats{
+			PublicKey:     peer.PublicKey.String(),
+			LastHandshake: peer.LastHandshakeTime,
+			ReceiveBytes:  uint64(maxInt64(peer.ReceiveBytes)),
+			TransmitBytes: uint64(maxInt64(peer.TransmitBytes)),
+		})
+	}
+	return stats, nil
+}
+
 func (b *LinuxClientBackend) Disconnect(ctx context.Context) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -296,3 +318,4 @@ func isMissingLink(err error) bool {
 }
 
 var _ ClientBackend = (*LinuxClientBackend)(nil)
+var _ StatsBackend = (*LinuxClientBackend)(nil)
