@@ -76,6 +76,8 @@ type Client struct {
 	wireguardMu        sync.Mutex
 	wireguardClient    *wireguard.Client
 	wireguardBackend   wireguard.ClientBackend
+	wireguardSession   *wireguard.ClientSession
+	wireguardMode      string
 	wireguardConfig    *wireguard.ClientConfig
 	wireguardPublicKey string
 	wireguardLastErr   string
@@ -220,6 +222,21 @@ func (c *Client) ConnectWireGuard(ctx context.Context) error {
 		c.setWireGuardError(err)
 		return err
 	}
+	mode := strings.TrimSpace(cfg.WireGuardMode)
+	if mode == "" {
+		mode = "app-proxy"
+	}
+	if mode != "app-proxy" && mode != "global" {
+		err := fmt.Errorf("不支持的 WireGuard 代理模式 %q", mode)
+		c.setWireGuardError(err)
+		return err
+	}
+	if mode == "global" && runtime.GOOS != "linux" {
+		err := fmt.Errorf("当前平台 %s 尚未实现全局代理；请先使用应用代理模式", runtime.GOOS)
+		c.setWireGuardError(err)
+		return err
+	}
+
 	interfaceName := strings.TrimSpace(cfg.WireGuardInterface)
 	if interfaceName == "" && runtime.GOOS == "linux" {
 		interfaceName = "wg-tunnel"
@@ -228,12 +245,23 @@ func (c *Client) ConnectWireGuard(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	allowedIPs := append([]string(nil), cfg.WireGuardAllowedIPs...)
+	hasIPv4Default := false
+	for _, allowedIP := range allowedIPs {
+		if strings.TrimSpace(allowedIP) == "0.0.0.0/0" {
+			hasIPv4Default = true
+			break
+		}
+	}
+	if !hasIPv4Default {
+		allowedIPs = append(allowedIPs, "0.0.0.0/0")
+	}
 	wgConfig := wireguard.ClientConfig{
 		InterfaceName: interfaceName,
 		PrivateKey:    privateKey,
 		ServerKey:     cfg.WireGuardServerKey,
 		Endpoint:      cfg.WireGuardEndpoint,
-		AllowedIPs:    append([]string(nil), cfg.WireGuardAllowedIPs...),
+		AllowedIPs:    allowedIPs,
 		Address4:      cfg.WireGuardAddress4,
 		Address6:      cfg.WireGuardAddress6,
 		ListenPort:    cfg.WireGuardListenPort,
@@ -243,20 +271,31 @@ func (c *Client) ConnectWireGuard(ctx context.Context) error {
 	c.wireguardMu.Lock()
 	currentClient := c.wireguardClient
 	currentBackend := c.wireguardBackend
+	currentSession := c.wireguardSession
 	currentConfig := c.wireguardConfig
+	currentMode := c.wireguardMode
 	if currentClient != nil && currentConfig != nil &&
 		currentClient.State() == wireguard.ClientConnected &&
-		sameWireGuardClientConfig(*currentConfig, wgConfig) {
+		currentMode == mode && sameWireGuardClientConfig(*currentConfig, wgConfig) {
 		c.wireguardLastErr = ""
 		c.wireguardMu.Unlock()
 		return nil
 	}
 	c.wireguardClient = nil
 	c.wireguardBackend = nil
+	c.wireguardSession = nil
+	c.wireguardMode = ""
 	c.wireguardConfig = nil
 	c.wireguardMu.Unlock()
 
-	if currentClient != nil {
+	if currentSession != nil {
+		if err := currentSession.Close(ctx); err != nil {
+			_ = closeWireGuardBackend(currentBackend)
+			wrapped := fmt.Errorf("关闭旧 WireGuard 会话失败: %w", err)
+			c.setWireGuardError(wrapped)
+			return wrapped
+		}
+	} else if currentClient != nil {
 		if err := currentClient.Close(ctx); err != nil {
 			_ = closeWireGuardBackend(currentBackend)
 			wrapped := fmt.Errorf("关闭旧 WireGuard 会话失败: %w", err)
@@ -300,15 +339,133 @@ func (c *Client) ConnectWireGuard(ctx context.Context) error {
 		return err
 	}
 
+	actualInterfaceName := interfaceName
+	if named, ok := backend.(interface{ InterfaceName() string }); ok {
+		if actual := strings.TrimSpace(named.InterfaceName()); actual != "" {
+			actualInterfaceName = actual
+		}
+	}
+	var (
+		network *wireguard.GlobalManager
+		plan    *wireguard.GlobalPlan
+		proxy   wireguard.AppProxyRunner
+	)
+	switch mode {
+	case "app-proxy":
+		routeBackend, routeErr := wireguard.NewAppProxyRouteBackend(actualInterfaceName)
+		if routeErr != nil {
+			_ = wgClient.Close(context.Background())
+			_ = closeWireGuardBackend(backend)
+			c.setWireGuardError(routeErr)
+			return routeErr
+		}
+		network, err = wireguard.NewGlobalManager(routeBackend)
+		if err == nil {
+			plan = &wireguard.GlobalPlan{InterfaceName: actualInterfaceName}
+		}
+		if err == nil {
+			var appProxy *wireguard.AppProxy
+			appProxy, err = wireguard.NewAppProxy(wireguard.AppProxyConfig{
+				InterfaceName:   actualInterfaceName,
+				SOCKS5Addr:      cfg.WireGuardProxySOCKS5Addr,
+				HTTPConnectAddr: cfg.WireGuardProxyHTTPAddr,
+			})
+			if err == nil {
+				proxy = appProxy
+			}
+		}
+	case "global":
+		endpoint, endpointErr := resolveGlobalWireGuardEndpoint(ctx, cfg.WireGuardEndpoint)
+		if endpointErr != nil {
+			err = endpointErr
+			break
+		}
+		globalBackend, backendErr := wireguard.NewLinuxGlobalBackend(actualInterfaceName, endpoint, "/etc/resolv.conf")
+		if backendErr != nil {
+			err = backendErr
+			break
+		}
+		network, err = wireguard.NewGlobalManager(globalBackend)
+		if err == nil {
+			ipv6Policy := wireguard.IPv6Policy(cfg.WireGuardIPv6Policy)
+			if ipv6Policy == "" {
+				ipv6Policy = wireguard.IPv6Blocked
+			}
+			dnsServers := append([]string(nil), cfg.WireGuardDNSServers...)
+			if len(dnsServers) == 0 {
+				dnsServers = []string{"1.1.1.1", "1.0.0.1"}
+			}
+			var globalPlan wireguard.GlobalPlan
+			globalPlan, err = wireguard.BuildGlobalPlan(wireguard.GlobalPolicy{
+				InterfaceName: actualInterfaceName,
+				Endpoint:      endpoint,
+				IPv4Tunnel:    true,
+				IPv6:          ipv6Policy,
+				DNSServers:    dnsServers,
+				KillSwitch:    cfg.WireGuardKillSwitch,
+				MTU:           1420,
+			})
+			if err == nil {
+				plan = &globalPlan
+			}
+		}
+	}
+	if err != nil {
+		_ = wgClient.Close(context.Background())
+		_ = closeWireGuardBackend(backend)
+		c.setWireGuardError(err)
+		return err
+	}
+
+	session, err := wireguard.NewClientSession(wgClient, network, proxy)
+	if err == nil {
+		err = session.Connect(ctx, wgConfig, plan)
+	}
+	if err != nil {
+		if session != nil {
+			_ = session.Close(context.Background())
+		} else {
+			_ = wgClient.Close(context.Background())
+		}
+		_ = closeWireGuardBackend(backend)
+		c.setWireGuardError(err)
+		return err
+	}
+
 	configCopy := wgConfig
 	c.wireguardMu.Lock()
 	c.wireguardClient = wgClient
 	c.wireguardBackend = backend
+	c.wireguardSession = session
+	c.wireguardMode = mode
 	c.wireguardConfig = &configCopy
 	c.wireguardPublicKey = key.PublicKey().String()
 	c.wireguardLastErr = ""
 	c.wireguardMu.Unlock()
 	return nil
+}
+
+func resolveGlobalWireGuardEndpoint(ctx context.Context, endpoint string) (string, error) {
+	host, port, err := net.SplitHostPort(strings.TrimSpace(endpoint))
+	if err != nil {
+		return "", fmt.Errorf("解析 WireGuard endpoint 失败: %w", err)
+	}
+	if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil {
+		return net.JoinHostPort(ip.String(), port), nil
+	}
+	addresses, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return "", fmt.Errorf("解析全局代理 endpoint 主机名失败: %w", err)
+	}
+	for _, address := range addresses {
+		if ipv4 := address.IP.To4(); ipv4 != nil {
+			return net.JoinHostPort(ipv4.String(), port), nil
+		}
+	}
+	if len(addresses) > 0 {
+		return net.JoinHostPort(addresses[0].IP.String(), port), nil
+	}
+	return "", fmt.Errorf("WireGuard endpoint %q 未解析到 IP 地址", host)
 }
 
 func waitForWireGuardHandshake(ctx context.Context, backend wireguard.ClientBackend, allowedIPs []string) error {
@@ -467,13 +624,20 @@ func (c *Client) disconnectWireGuardLocked(ctx context.Context) error {
 	c.wireguardMu.Lock()
 	wgClient := c.wireguardClient
 	backend := c.wireguardBackend
+	session := c.wireguardSession
 	c.wireguardClient = nil
 	c.wireguardBackend = nil
+	c.wireguardSession = nil
+	c.wireguardMode = ""
 	c.wireguardConfig = nil
 	c.wireguardMu.Unlock()
 
 	var firstErr error
-	if wgClient != nil {
+	if session != nil {
+		if err := session.Close(ctx); err != nil {
+			firstErr = err
+		}
+	} else if wgClient != nil {
 		if err := wgClient.Close(ctx); err != nil {
 			firstErr = err
 		}
