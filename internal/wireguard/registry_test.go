@@ -222,7 +222,7 @@ func TestRegistryIssuesScopedDeviceCredentialAndPersistsOnlyHash(t *testing.T) {
 	if _, err := registry.AuthenticateDeviceToken(credential, testPublicKeyFor("wrong-key")); !errors.Is(err, ErrInvalidDeviceToken) {
 		t.Fatalf("wrong public key should be rejected, got %v", err)
 	}
-	if _, err := registry.ConsumeEnrollmentWithDeviceToken(invitation, "", "", testPublicKeyFor("replay")); err == nil {
+	if _, _, err := registry.ConsumeEnrollmentWithDeviceToken(invitation, "", "", testPublicKeyFor("replay")); err == nil {
 		t.Fatal("consumed invitation must not be reusable")
 	}
 
