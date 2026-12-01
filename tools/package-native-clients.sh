@@ -61,6 +61,7 @@ build_target() {
     cat > "${package_dir}/WINTUN-NOTICE.txt" <<EOF
 Wintun ${WINTUN_VERSION}
 Upstream: https://www.wintun.net/
+Source: https://git.zx2c4.com/wintun/
 Archive SHA-256: ${WINTUN_SHA256}
 License: GPL-2.0-only (see WINTUN-COPYING)
 EOF
