@@ -3,6 +3,9 @@ package client
 import (
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
 	"net/http/httptest"
 	"testing"
 
@@ -120,5 +123,26 @@ func TestUpdateClientSettingsPreservesConcurrentStoreChanges(t *testing.T) {
 	}
 	if len(got.Proxies) != 2 || got.Proxies[0].Name != "existing" || got.Proxies[1].Name != "concurrent" {
 		t.Fatalf("设置更新覆盖了最新隧道列表: %+v", got.Proxies)
+	}
+}
+
+func TestConfigDirHonorsTunnelHomeOverride(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private-tunnel-home")
+	t.Setenv("TUNNEL_HOME", dir)
+	if got := ConfigDir(); got != dir {
+		t.Fatalf("ConfigDir() = %q, want TUNNEL_HOME %q", got, dir)
+	}
+}
+
+func TestConfigDirUsesXDGConfigHomeOnLinux(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("XDG config directory behavior is Linux-specific")
+	}
+	t.Setenv("TUNNEL_HOME", "")
+	base := filepath.Join(t.TempDir(), "xdg")
+	t.Setenv("XDG_CONFIG_HOME", base)
+	want := filepath.Join(base, "TunnelClient")
+	if got := ConfigDir(); got != want {
+		t.Fatalf("ConfigDir() = %q, want %q", got, want)
 	}
 }
