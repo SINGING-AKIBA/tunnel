@@ -18,7 +18,7 @@ WireGuard 数据面使用官方 WireGuard Go 库、平台 TUN 驱动和 Linux ne
 在开发机上交叉编译，产物全在 `dist/`（已被 git 忽略）：
 
 ```bash
-go run ./tools/pack                      # Windows 客户端 exe + macOS .app + Linux 服务端
+go run ./tools/pack                      # 旧版桌面壳和 Linux 服务端（非完整 WireGuard 发布包）
 go run ./tools/pack -target server       # 只出 Linux 服务端
 go run ./tools/pack -arch arm64          # 只出 macOS Apple Silicon 客户端
 go run ./tools/pack -out build -version 1.1.0
@@ -36,6 +36,16 @@ go run ./tools/pack -out build -version 1.1.0
 
 服务端产物已带 `-s -w` 去符号，客户端额外用 `-H=windowsgui` 隐藏控制台窗口。
 macOS 的 `.app` 从 Windows 传输请用 zip/tar，`Compress-Archive` 会丢掉可执行权限。
+
+原生 WireGuard 客户端发布包使用：
+
+```bash
+VERSION=dev bash ./tools/package-native-clients.sh
+```
+
+该脚本生成 Linux、Windows amd64 和 macOS arm64 完整包；Windows 包含校验过的 Wintun DLL 与 UAC 启动器，
+Linux 包含 CAP_NET_ADMIN 安装脚本与 systemd unit，macOS 包含管理员授权启动/停止脚本。
+日常测试和分发应使用这些 `tunnel-*.tar.gz / .zip` 原生包，不要把上面的旧版单文件 exe 当作完整 VPN 安装包。
 
 ---
 
