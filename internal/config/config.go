@@ -119,6 +119,8 @@ type ClientConfig struct {
 	WireGuardListenPort       int      `json:"wireguardListenPort,omitempty"`
 	WireGuardKeepaliveSeconds int      `json:"wireguardKeepaliveSeconds,omitempty"`
 	WireGuardEnrollmentToken  string   `json:"wireguardEnrollmentToken,omitempty"`
+	WireGuardDeviceToken      string   `json:"wireguardDeviceToken,omitempty"`
+	WireGuardOnly             bool     `json:"wireguardOnly,omitempty"`
 	WireGuardUserID           string   `json:"wireguardUserId,omitempty"`
 	WireGuardDeviceID         string   `json:"wireguardDeviceId,omitempty"`
 	WireGuardAutoConnect      bool     `json:"wireguardAutoConnect,omitempty"`
