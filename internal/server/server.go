@@ -60,13 +60,13 @@ type Server struct {
 	wireguardNetwork         *wireguard.LinuxNetworkManager
 	wireguardNetworkErr      error
 	wireguardNetworkSnapshot wireguard.NetworkSnapshot
-	wireGuardAuthLimiter    wireGuardAuthLimiter
-	wireguardStateMu        sync.Mutex
-	wireguardLastState      wireguard.State
-	controlTLSOnce          sync.Once
-	controlTLSConfig        *tls.Config
-	controlTLSFingerprint   string
-	controlTLSErr           error
+	wireGuardAuthLimiter     wireGuardAuthLimiter
+	wireguardStateMu         sync.Mutex
+	wireguardLastState       wireguard.State
+	controlTLSOnce           sync.Once
+	controlTLSConfig         *tls.Config
+	controlTLSFingerprint    string
+	controlTLSErr            error
 
 	bindListener net.Listener
 	vhostHTTP    net.Listener // HTTP 域名路由监听
