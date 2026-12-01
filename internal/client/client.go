@@ -583,7 +583,6 @@ func (c *Client) connectAndRun() error {
 	c.setStatus(StatusConnecting, "")
 	log.Infof("正在连接服务端 %s …", addr)
 
-	dialer := net.Dialer{Timeout: 15 * time.Second}
 	dialCtx, cancelDial := context.WithCancel(context.Background())
 	dialDone := make(chan struct{})
 	go func() {
@@ -593,7 +592,7 @@ func (c *Client) connectAndRun() error {
 		case <-dialDone:
 		}
 	}()
-	conn, err := dialer.DialContext(dialCtx, "tcp", addr)
+	conn, err := dialControl(dialCtx, cfg)
 	close(dialDone)
 	cancelDial()
 	if err != nil {
@@ -630,6 +629,18 @@ func (c *Client) connectAndRun() error {
 func (c *Client) login(conn net.Conn) error {
 	cfg := c.store.Get()
 	host := hostname()
+	enrollmentToken := strings.TrimSpace(cfg.WireGuardEnrollmentToken)
+	serverFingerprint := strings.ToLower(strings.TrimSpace(cfg.WireGuardServerFingerprint))
+	if enrollmentToken != "" {
+		parsedToken, invitationFingerprint, parseErr := wireguard.ParseEnrollmentCode(enrollmentToken)
+		if parseErr != nil {
+			return fmt.Errorf("解析 WireGuard 邀请码失败: %w", parseErr)
+		}
+		enrollmentToken = parsedToken
+		if invitationFingerprint != "" {
+			serverFingerprint = invitationFingerprint
+		}
+	}
 	var wireGuardPublicKey string
 	var err error
 	if strings.TrimSpace(cfg.WireGuardEnrollmentToken) != "" || strings.TrimSpace(cfg.WireGuardDeviceToken) != "" {
@@ -650,7 +661,7 @@ func (c *Client) login(conn net.Conn) error {
 		Version:                  Version,
 		Timestamp:                time.Now().Unix(),
 		InstanceID:               c.instanceID,
-		WireGuardEnrollmentToken: cfg.WireGuardEnrollmentToken,
+		WireGuardEnrollmentToken: enrollmentToken,
 		WireGuardDeviceToken:     cfg.WireGuardDeviceToken,
 		WireGuardUserID:          cfg.WireGuardUserID,
 		WireGuardDeviceID:        cfg.WireGuardDeviceID,
@@ -694,6 +705,9 @@ func (c *Client) login(conn net.Conn) error {
 			next.WireGuardEnrollmentToken = ""
 			if resp.WireGuardDeviceToken != "" {
 				next.WireGuardDeviceToken = resp.WireGuardDeviceToken
+			}
+			if serverFingerprint != "" {
+				next.WireGuardServerFingerprint = serverFingerprint
 			}
 			next.WireGuardOnly = resp.WireGuardOnly
 		}); err != nil {
