@@ -23,8 +23,16 @@ build_target() {
   if [[ "${goos}" == "windows" ]]; then
     exe_suffix=".exe"
   fi
-  CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}"     go build -trimpath -ldflags "-s -w"     -o "${package_dir}/tunnel-client${exe_suffix}" "${root_dir}/cmd/tunnel-client"
-  CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}"     go build -trimpath -ldflags "-s -w"     -o "${package_dir}/tunnel-server${exe_suffix}" "${root_dir}/cmd/tunnel-server"
+  local client_ldflags="-s -w"
+  if [[ "${goos}" == "windows" ]]; then
+    client_ldflags="-s -w -H=windowsgui"
+  fi
+  CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" \
+    go build -trimpath -ldflags "${client_ldflags}" \
+    -o "${package_dir}/tunnel-client${exe_suffix}" "${root_dir}/cmd/tunnel-client"
+  CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" \
+    go build -trimpath -ldflags "-s -w" \
+    -o "${package_dir}/tunnel-server${exe_suffix}" "${root_dir}/cmd/tunnel-server"
   cp "${root_dir}/deploy/native-wireguard/${goos}.md" "${package_dir}/NATIVE-WIREGUARD.md"
   if [[ "${goos}" == "linux" ]]; then
     cp "${root_dir}/deploy/install-client-linux.sh" "${package_dir}/install-client-linux.sh"
