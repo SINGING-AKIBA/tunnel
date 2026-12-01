@@ -17,6 +17,12 @@ import (
 	"tunnel/internal/wireguard"
 )
 
+func logWireGuardDiagnostic(t *testing.T, label string, args ...string) {
+	t.Helper()
+	output, err := exec.Command(args[0], args[1:]...).CombinedOutput()
+	t.Logf("%s (err=%v):\n%s", label, err, strings.TrimSpace(string(output)))
+}
+
 func TestLinuxWireGuardVPNBackend(t *testing.T) {
 	if os.Getenv("TUNNEL_REQUIRE_WIREGUARD") != "1" {
 		t.Skip("set TUNNEL_REQUIRE_WIREGUARD=1 to run privileged VPN backend test")
@@ -114,5 +120,16 @@ func TestLinuxWireGuardVPNBackend(t *testing.T) {
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
-	t.Fatalf("WireGuard backend ping failed after retries: %v\n%s", lastErr, lastOutput)
+	t.Logf("WireGuard backend ping failed after retries: %v\n%s", lastErr, lastOutput)
+	logWireGuardDiagnostic(t, "client WireGuard device", "wg", "show", "wg-tunnel-cli")
+	logWireGuardDiagnostic(t, "server WireGuard device", "wg", "show", "wg-tunnel-srv")
+	logWireGuardDiagnostic(t, "client interface", "ip", "-details", "-statistics", "link", "show", "dev", "wg-tunnel-cli")
+	logWireGuardDiagnostic(t, "server interface", "ip", "-details", "-statistics", "link", "show", "dev", "wg-tunnel-srv")
+	logWireGuardDiagnostic(t, "IPv4 addresses", "ip", "-4", "addr", "show")
+	logWireGuardDiagnostic(t, "IPv4 routes", "ip", "-4", "route", "show", "table", "all")
+	logWireGuardDiagnostic(t, "route to VPN gateway", "ip", "-4", "route", "get", "10.250.0.254")
+	logWireGuardDiagnostic(t, "UDP listeners", "ss", "-lunp")
+	logWireGuardDiagnostic(t, "nftables rules", "nft", "list", "ruleset")
+	logWireGuardDiagnostic(t, "iptables rules", "iptables", "-nvL")
+	t.Fatalf("WireGuard backend ping failed after retries: %v", lastErr)
 }
