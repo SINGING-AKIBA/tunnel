@@ -267,8 +267,13 @@ func (r *Registry) ConsumeEnrollment(code, userID, deviceID, publicKey string) (
 		if item.RevokedAt != nil || item.UsedAt != nil || !time.Now().UTC().Before(item.ExpiresAt) {
 			return Device{}, errors.New("enrollment token expired or already used")
 		}
-		if item.UserID != strings.TrimSpace(userID) || item.DeviceID != strings.TrimSpace(deviceID) {
-			return Device{}, errors.New("enrollment token does not match user or device")
+		// 邀请码本身已绑定用户与设备。客户端可以不再重复输入这两个 ID；
+		// 如果旧客户端仍提交 ID，则必须与邀请码记录一致。
+		if suppliedUserID := strings.TrimSpace(userID); suppliedUserID != "" && item.UserID != suppliedUserID {
+			return Device{}, errors.New("enrollment token does not match user")
+		}
+		if suppliedDeviceID := strings.TrimSpace(deviceID); suppliedDeviceID != "" && item.DeviceID != suppliedDeviceID {
+			return Device{}, errors.New("enrollment token does not match device")
 		}
 		device, err := r.createDeviceLocked(item.UserID, item.DeviceID, publicKey)
 		if err != nil {
