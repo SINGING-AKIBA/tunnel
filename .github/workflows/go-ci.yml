@@ -197,3 +197,10 @@ jobs:
           test -s dist/tunnel-linux-amd64.tar.gz
           test -s dist/tunnel-windows-amd64.zip
           test -s dist/tunnel-darwin-arm64.tar.gz
+          tar -tzf dist/tunnel-linux-amd64.tar.gz | grep -Fq '/install-client-linux.sh'
+          tar -tzf dist/tunnel-linux-amd64.tar.gz | grep -Fq '/tunnel-client.service'
+          unzip -Z1 dist/tunnel-windows-amd64.zip | grep -Fq '/wintun.dll'
+          unzip -Z1 dist/tunnel-windows-amd64.zip | grep -Fq '/run-client-as-admin.cmd'
+          tar -tzf dist/tunnel-darwin-arm64.tar.gz | grep -Fq '/run-client-macos.command'
+          tar -tzf dist/tunnel-darwin-arm64.tar.gz | grep -Fq '/stop-client-macos.command'
+          bash -n tools/package-native-clients.sh deploy/install-client-linux.sh deploy/run-client-macos.command deploy/stop-client-macos.command
