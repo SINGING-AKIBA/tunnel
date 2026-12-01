@@ -541,6 +541,9 @@
       document.getElementById('cfgDashboardPwd').value = c.dashboardPwd || '';
       document.getElementById('cfgLogLevel').value = c.logLevel || 'info';
       document.getElementById('cfgWireGuardEnabled').checked = !!c.wireguardEnabled;
+      document.getElementById('cfgWireGuardMode').value = c.wireguardMode || 'app-proxy';
+      updateWireGuardModeHint();
+      await loadWireGuardCapabilities();
       document.getElementById('cfgWireGuardUserID').value = c.wireguardUserId || '';
       document.getElementById('cfgWireGuardDeviceID').value = c.wireguardDeviceId || '';
       document.getElementById('cfgWireGuardEnrollmentToken').value = c.wireguardEnrollmentToken || '';
@@ -599,6 +602,7 @@
       dashboardPwd: document.getElementById('cfgDashboardPwd').value,
       logLevel: document.getElementById('cfgLogLevel').value,
       wireguardEnabled: document.getElementById('cfgWireGuardEnabled').checked,
+      wireguardMode: document.getElementById('cfgWireGuardMode').value,
       wireguardUserId: document.getElementById('cfgWireGuardUserID').value.trim(),
       wireguardDeviceId: document.getElementById('cfgWireGuardDeviceID').value.trim(),
       wireguardEnrollmentToken: document.getElementById('cfgWireGuardEnrollmentToken').value.trim(),
@@ -673,6 +677,35 @@
       (status.lastError ? '<tr><td>最近错误</td><td class="error-text">' + A.escapeHtml(status.lastError) + '</td></tr>' : '') +
       '</tbody></table>';
   }
+
+  function updateWireGuardModeHint() {
+    const mode = document.getElementById('cfgWireGuardMode')?.value || 'app-proxy';
+    const hint = document.getElementById('wireguardModeHint');
+    if (!hint) return;
+    hint.textContent = mode === 'global'
+      ? '全局代理会把电脑的 IPv4 流量经 VPN 转发，并启用 Kill Switch。切换网络前请先断开 VPN。'
+      : '应用代理会提供本机 SOCKS5 127.0.0.1:10808 和 HTTP CONNECT 127.0.0.1:10809；只需在需要走 VPN 的应用中配置代理，不影响其他应用。';
+  }
+
+  async function loadWireGuardCapabilities() {
+    const option = document.getElementById('cfgWireGuardModeGlobal');
+    if (!option) return;
+    try {
+      const capabilities = await A.api('/api/wireguard/capabilities');
+      const supported = (capabilities.supportedModes || []).includes('global');
+      option.disabled = !supported;
+      option.textContent = supported ? '全局代理（整机流量经 VPN）' : '全局代理（当前平台暂不支持）';
+      if (!supported && document.getElementById('cfgWireGuardMode').value === 'global') {
+        document.getElementById('cfgWireGuardMode').value = 'app-proxy';
+      }
+      updateWireGuardModeHint();
+    } catch (_) {
+      option.disabled = true;
+      option.textContent = '全局代理（当前平台暂不支持）';
+    }
+  }
+
+  document.getElementById('cfgWireGuardMode').addEventListener('change', updateWireGuardModeHint);
 
   async function loadWireGuard() {
     if (!wireguardStatusBody) return;
