@@ -670,6 +670,8 @@
       '<table class="ui-table"><tbody>' +
       '<tr><td style="width:150px">状态</td><td><span class="badge ' + meta[1] + '">' + meta[0] + '</span></td></tr>' +
       '<tr><td>接口</td><td class="mono">' + A.escapeHtml(status.interface || '—') + '</td></tr>' +
+      '<tr><td>代理模式</td><td>' + (status.mode === 'global' ? '全局代理' : '应用代理') + '</td></tr>' +
+      (status.mode === 'app-proxy' && status.state === 'connected' ? '<tr><td>SOCKS5</td><td class="mono">' + A.escapeHtml(status.proxySocks5 || '127.0.0.1:10808') + '</td></tr><tr><td>HTTP CONNECT</td><td class="mono">' + A.escapeHtml(status.proxyHttp || '127.0.0.1:10809') + '</td></tr>' : '') +
       '<tr><td>服务端 endpoint</td><td class="mono">' + A.escapeHtml(status.endpoint || '—') + '</td></tr>' +
       '<tr><td>本机公钥</td><td><span class="mono">' + A.escapeHtml(status.publicKey || '连接后自动生成') + '</span></td></tr>' +
       '<tr><td>首次握手</td><td>' + (status.hasHandshake ? A.escapeHtml(new Date(status.lastHandshake).toLocaleString()) : '等待服务端响应') + '</td></tr>' +
@@ -791,7 +793,9 @@
         renderWireGuardStatus(status);
         if (status.state === 'connected') {
           connected = true;
-          hint.textContent = 'WireGuard 已完成首次握手，VPN 数据通道可用。';
+          hint.textContent = status.mode === 'global'
+            ? '全局 VPN 已连接，IPv4 流量正在通过隧道转发。'
+            : 'VPN 已连接。请在需要代理的应用中配置 SOCKS5 ' + (status.proxySocks5 || '127.0.0.1:10808') + ' 或 HTTP CONNECT ' + (status.proxyHttp || '127.0.0.1:10809') + '。';
           break;
         }
         if (status.state === 'error' && status.lastError) {
