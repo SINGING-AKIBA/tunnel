@@ -276,9 +276,6 @@ func clientAddressCIDR(address string, bits int) string {
 func (s *Server) Run() error {
 	cfg := s.store.Get()
 	if strings.TrimSpace(cfg.WireGuardInterface) != "" {
-		if err := s.ensureControlTLS(); err != nil {
-			return fmt.Errorf("WireGuard 普通用户接入要求有效的控制连接 TLS 身份: %w", err)
-		}
 		if s.wireguardRegistryErr != nil {
 			return fmt.Errorf("初始化 WireGuard 控制面失败: %w", s.wireguardRegistryErr)
 		}
@@ -287,6 +284,9 @@ func (s *Server) Run() error {
 		}
 		if s.wireguardBackend == nil {
 			return errors.New("WireGuard 数据面未初始化")
+		}
+		if err := s.ensureControlTLS(); err != nil {
+			return fmt.Errorf("WireGuard 普通用户接入要求有效的控制连接 TLS 身份: %w", err)
 		}
 		if err := s.wireguardBackend.Sync(s.wireguardRegistry.Snapshot()); err != nil {
 			return fmt.Errorf("同步 WireGuard peer 失败: %w", err)
