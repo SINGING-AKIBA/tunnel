@@ -72,11 +72,15 @@ type Client struct {
 	closeCh   chan struct{}
 	closeOnce sync.Once
 
+	wireguardOpMu      sync.Mutex
 	wireguardMu        sync.Mutex
 	wireguardClient    *wireguard.Client
 	wireguardBackend   wireguard.ClientBackend
+	wireguardConfig    *wireguard.ClientConfig
 	wireguardPublicKey string
 	wireguardLastErr   string
+
+	newWireGuardBackend func(string) (wireguard.ClientBackend, error)
 }
 
 // ProxyStatus 单条隧道在客户端侧的运行状态。
@@ -106,7 +110,8 @@ func New(store *config.Store[config.ClientConfig]) *Client {
 		status:     StatusDisconnected,
 		proxies:    make(map[string]*ProxyStatus),
 		reloadCh:   make(chan struct{}, 1),
-		closeCh:    make(chan struct{}),
+		closeCh:             make(chan struct{}),
+		newWireGuardBackend: wireguard.NewClientBackend,
 	}
 }
 
@@ -169,6 +174,9 @@ func (c *Client) WireGuardStatus() WireGuardStatus {
 // ConnectWireGuard 从客户端配置建立原生 WireGuard 会话。
 // 私钥自动生成并写入独立的 0600 key store，普通配置和日志不保存私钥。
 func (c *Client) ConnectWireGuard(ctx context.Context) error {
+	c.wireguardOpMu.Lock()
+	defer c.wireguardOpMu.Unlock()
+
 	cfg := c.Config()
 	if !cfg.WireGuardEnabled {
 		return errors.New("WireGuard 客户端未启用")
@@ -180,22 +188,11 @@ func (c *Client) ConnectWireGuard(ctx context.Context) error {
 	if interfaceName == "" && runtime.GOOS == "linux" {
 		interfaceName = "wg-tunnel"
 	}
-	backend, err := wireguard.NewClientBackend(interfaceName)
-	if err != nil {
-		return err
-	}
 	privateKey, key, err := c.loadOrCreateWireGuardKey()
 	if err != nil {
-		_ = closeWireGuardBackend(backend)
 		return err
 	}
-	keepalive := time.Duration(cfg.WireGuardKeepaliveSeconds) * time.Second
-	wgClient, err := wireguard.NewClient(backend)
-	if err != nil {
-		_ = closeWireGuardBackend(backend)
-		return err
-	}
-	if err := wgClient.Connect(ctx, wireguard.ClientConfig{
+	wgConfig := wireguard.ClientConfig{
 		InterfaceName: interfaceName,
 		PrivateKey:    privateKey,
 		ServerKey:     cfg.WireGuardServerKey,
@@ -204,22 +201,96 @@ func (c *Client) ConnectWireGuard(ctx context.Context) error {
 		Address4:      cfg.WireGuardAddress4,
 		Address6:      cfg.WireGuardAddress6,
 		ListenPort:    cfg.WireGuardListenPort,
-		Keepalive:     keepalive,
-	}); err != nil {
-		_ = wgClient.Close(context.Background())
-		_ = closeWireGuardBackend(backend)
-		c.wireguardMu.Lock()
-		c.wireguardLastErr = err.Error()
+		Keepalive:     time.Duration(cfg.WireGuardKeepaliveSeconds) * time.Second,
+	}
+
+	c.wireguardMu.Lock()
+	currentClient := c.wireguardClient
+	currentBackend := c.wireguardBackend
+	currentConfig := c.wireguardConfig
+	if currentClient != nil && currentConfig != nil &&
+		currentClient.State() == wireguard.ClientConnected &&
+		sameWireGuardClientConfig(*currentConfig, wgConfig) {
 		c.wireguardMu.Unlock()
+		return nil
+	}
+	c.wireguardClient = nil
+	c.wireguardBackend = nil
+	c.wireguardConfig = nil
+	c.wireguardMu.Unlock()
+
+	if currentClient != nil {
+		if err := currentClient.Close(ctx); err != nil {
+			_ = closeWireGuardBackend(currentBackend)
+			return fmt.Errorf("关闭旧 WireGuard 会话失败: %w", err)
+		}
+	}
+	if currentBackend != nil {
+		if err := closeWireGuardBackend(currentBackend); err != nil {
+			return fmt.Errorf("释放旧 WireGuard backend 失败: %w", err)
+		}
+	}
+
+	factory := c.newWireGuardBackend
+	if factory == nil {
+		factory = wireguard.NewClientBackend
+	}
+	backend, err := factory(interfaceName)
+	if err != nil {
+		c.setWireGuardError(err)
 		return err
 	}
+	wgClient, err := wireguard.NewClient(backend)
+	if err != nil {
+		_ = closeWireGuardBackend(backend)
+		c.setWireGuardError(err)
+		return err
+	}
+	if err := wgClient.Connect(ctx, wgConfig); err != nil {
+		_ = wgClient.Close(context.Background())
+		_ = closeWireGuardBackend(backend)
+		c.setWireGuardError(err)
+		return err
+	}
+
+	configCopy := wgConfig
 	c.wireguardMu.Lock()
 	c.wireguardClient = wgClient
 	c.wireguardBackend = backend
+	c.wireguardConfig = &configCopy
 	c.wireguardPublicKey = key.PublicKey().String()
 	c.wireguardLastErr = ""
 	c.wireguardMu.Unlock()
 	return nil
+}
+
+func sameWireGuardClientConfig(a, b wireguard.ClientConfig) bool {
+	if a.InterfaceName != b.InterfaceName ||
+		a.PrivateKey != b.PrivateKey ||
+		a.ServerKey != b.ServerKey ||
+		a.Endpoint != b.Endpoint ||
+		a.Address4 != b.Address4 ||
+		a.Address6 != b.Address6 ||
+		a.ListenPort != b.ListenPort ||
+		a.Keepalive != b.Keepalive ||
+		len(a.AllowedIPs) != len(b.AllowedIPs) {
+		return false
+	}
+	for i := range a.AllowedIPs {
+		if a.AllowedIPs[i] != b.AllowedIPs[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *Client) setWireGuardError(err error) {
+	if err == nil {
+		return
+	}
+	c.wireguardMu.Lock()
+	c.wireguardLastErr = err.Error()
+	c.wireguardMu.Unlock()
 }
 
 func (c *Client) loadOrCreateWireGuardKey() (string, wgtypes.Key, error) {
@@ -294,32 +365,35 @@ func (c *Client) GenerateWireGuardKey() (string, error) {
 
 // DisconnectWireGuard 清理本地 WireGuard 接口、地址和路由。
 func (c *Client) DisconnectWireGuard(ctx context.Context) error {
+	c.wireguardOpMu.Lock()
+	defer c.wireguardOpMu.Unlock()
+	return c.disconnectWireGuardLocked(ctx)
+}
+
+func (c *Client) disconnectWireGuardLocked(ctx context.Context) error {
 	c.wireguardMu.Lock()
 	wgClient := c.wireguardClient
 	backend := c.wireguardBackend
 	c.wireguardClient = nil
 	c.wireguardBackend = nil
+	c.wireguardConfig = nil
 	c.wireguardMu.Unlock()
-	if wgClient == nil {
-		return nil
-	}
-	err := wgClient.Disconnect(ctx)
-	closeErr := wgClient.Close(context.Background())
-	if err == nil {
-		err = closeErr
-	}
-	if backend != nil {
-		backendErr := closeWireGuardBackend(backend)
-		if err == nil {
-			err = backendErr
+
+	var firstErr error
+	if wgClient != nil {
+		if err := wgClient.Close(ctx); err != nil {
+			firstErr = err
 		}
 	}
-	if err != nil {
-		c.wireguardMu.Lock()
-		c.wireguardLastErr = err.Error()
-		c.wireguardMu.Unlock()
+	if backend != nil {
+		if err := closeWireGuardBackend(backend); err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
-	return err
+	if firstErr != nil {
+		c.setWireGuardError(firstErr)
+	}
+	return firstErr
 }
 
 // RunID 当前会话 ID。
