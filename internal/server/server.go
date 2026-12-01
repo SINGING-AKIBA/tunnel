@@ -52,6 +52,7 @@ type pendingWork struct {
 type Server struct {
 	store                    *config.Store[config.ServerConfig]
 	wireguardRegistry        *wireguard.Registry
+	wireguardRegistryErr     error
 	wireguardBackend         wireguard.Backend
 	wireguardBackendErr      error
 	wireguardNetwork         *wireguard.LinuxNetworkManager
@@ -92,6 +93,7 @@ func New(store *config.Store[config.ServerConfig]) *Server {
 	if err != nil {
 		log.Errorf("初始化 WireGuard 控制面失败: %v", err)
 	}
+	registryErr := err
 	var backend wireguard.Backend
 	var backendErr error
 	var networkManager *wireguard.LinuxNetworkManager
@@ -118,18 +120,19 @@ func New(store *config.Store[config.ServerConfig]) *Server {
 		}
 	}
 	return &Server{
-		store:               store,
-		wireguardRegistry:   registry,
-		wireguardBackend:    backend,
-		wireguardBackendErr: backendErr,
-		wireguardNetwork:    networkManager,
-		wireguardNetworkErr: networkErr,
-		ctlHub:              newControlHub(),
-		pendingWork:         make(map[string]*pendingWork),
-		portUsed:            make(map[portKey]string),
-		vhostHTTPmap:        make(map[string]*Proxy),
-		vhostHTTPSmap:       make(map[string]*Proxy),
-		closeCh:             make(chan struct{}),
+		store:                store,
+		wireguardRegistry:    registry,
+		wireguardRegistryErr: registryErr,
+		wireguardBackend:     backend,
+		wireguardBackendErr:  backendErr,
+		wireguardNetwork:     networkManager,
+		wireguardNetworkErr:  networkErr,
+		ctlHub:               newControlHub(),
+		pendingWork:          make(map[string]*pendingWork),
+		portUsed:             make(map[portKey]string),
+		vhostHTTPmap:         make(map[string]*Proxy),
+		vhostHTTPSmap:        make(map[string]*Proxy),
+		closeCh:              make(chan struct{}),
 	}
 }
 
@@ -150,6 +153,9 @@ func (s *Server) syncWireGuard(state wireguard.State) error {
 }
 
 func (s *Server) enrollWireGuard(m *msg.Message, cfg config.ServerConfig) (msg.Message, error) {
+	if s.wireguardRegistryErr != nil {
+		return msg.Message{}, fmt.Errorf("初始化 WireGuard 控制面失败: %w", s.wireguardRegistryErr)
+	}
 	if s.wireguardRegistry == nil || s.wireguardBackend == nil {
 		return msg.Message{}, errors.New("WireGuard 服务端数据面未启用")
 	}
@@ -188,6 +194,9 @@ func (s *Server) enrollWireGuard(m *msg.Message, cfg config.ServerConfig) (msg.M
 func (s *Server) Run() error {
 	cfg := s.store.Get()
 	if strings.TrimSpace(cfg.WireGuardInterface) != "" {
+		if s.wireguardRegistryErr != nil {
+			return fmt.Errorf("初始化 WireGuard 控制面失败: %w", s.wireguardRegistryErr)
+		}
 		if s.wireguardBackendErr != nil {
 			return fmt.Errorf("WireGuard 数据面不可用: %w", s.wireguardBackendErr)
 		}

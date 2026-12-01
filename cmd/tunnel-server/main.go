@@ -32,16 +32,21 @@ import (
 
 func main() {
 	var (
-		configPath = flag.String("c", "server.json", "配置文件路径")
-		genConfig  = flag.Bool("gen-config", false, "生成默认配置文件后退出")
-		bindPort   = flag.Int("port", 0, "客户端接入端口（覆盖配置文件）")
-		dashPort   = flag.Int("dashboard", 0, "面板端口（覆盖配置文件）")
-		dashUser   = flag.String("dashboard-user", "", "面板用户名（覆盖配置文件）")
-		dashPwd    = flag.String("dashboard-pwd", "", "面板密码（覆盖配置文件）")
-		token      = flag.String("token", "", "客户端接入令牌（覆盖配置文件）")
-		logLevel   = flag.String("log-level", "", "日志级别 debug/info/warn/error")
+		configPath    = flag.String("c", "server.json", "配置文件路径")
+		genConfig     = flag.Bool("gen-config", false, "生成默认配置文件后退出")
+		wireguardHost = flag.String("wireguard-host", "", "与 -gen-config 一起使用：初始化 WireGuard，填写客户端可访问的域名或 IP")
+		bindPort      = flag.Int("port", 0, "客户端接入端口（覆盖配置文件）")
+		dashPort      = flag.Int("dashboard", 0, "面板端口（覆盖配置文件）")
+		dashUser      = flag.String("dashboard-user", "", "面板用户名（覆盖配置文件）")
+		dashPwd       = flag.String("dashboard-pwd", "", "面板密码（覆盖配置文件）")
+		token         = flag.String("token", "", "客户端接入令牌（覆盖配置文件）")
+		logLevel      = flag.String("log-level", "", "日志级别 debug/info/warn/error")
 	)
 	flag.Parse()
+	if *wireguardHost != "" && !*genConfig {
+		fmt.Fprintln(os.Stderr, "-wireguard-host 需要与 -gen-config 一起使用")
+		os.Exit(2)
+	}
 
 	log.SetTag("server")
 
@@ -64,13 +69,19 @@ func main() {
 			os.Exit(1)
 		}
 		// 绝不覆盖已存在的配置：token 一旦被换掉，所有已接入的客户端都会连不上
-		if _, err := os.Stat(absPath); err == nil {
+		if _, err := os.Lstat(absPath); err == nil {
 			fmt.Fprintf(os.Stderr, "配置已存在，未覆盖: %s\n"+
 				"要重新生成请先删除该文件，或用 -c 指定另一个路径\n", absPath)
 			os.Exit(1)
 		}
-		if err := config.SaveConfig(absPath, def); err != nil {
-			fmt.Fprintf(os.Stderr, "生成配置文件失败: %v\n", err)
+		var saveErr error
+		if *wireguardHost != "" {
+			saveErr = initializeWireGuardConfig(absPath, *wireguardHost, def)
+		} else {
+			saveErr = config.SaveConfig(absPath, def)
+		}
+		if saveErr != nil {
+			fmt.Fprintf(os.Stderr, "生成配置文件失败: %v\n", saveErr)
 			os.Exit(1)
 		}
 		fmt.Printf("已生成默认服务端配置: %s\n", absPath)

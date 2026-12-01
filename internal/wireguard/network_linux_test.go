@@ -129,3 +129,16 @@ func TestLinuxGlobalBackendRejectsMismatchedPlan(t *testing.T) {
 		t.Fatal("expected interface mismatch")
 	}
 }
+
+func TestValidateInterfaceName(t *testing.T) {
+	for _, name := range []string{"eth0", "ens3", "wg-tunnel-srv", "enp0s3"} {
+		if err := validateInterfaceName(name); err != nil {
+			t.Errorf("valid interface name %q rejected: %v", name, err)
+		}
+	}
+	for _, name := range []string{"", "eth 0", "eth\\t0", "eth\\r0", "eth\\n0", "eth\\\\0", "eth\\\"0", "eth'0"} {
+		if err := validateInterfaceName(name); err == nil {
+			t.Errorf("invalid interface name %q accepted", name)
+		}
+	}
+}

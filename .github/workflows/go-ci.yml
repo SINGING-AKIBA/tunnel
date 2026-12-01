@@ -118,6 +118,9 @@ jobs:
           grep -Fq 'proxy_set_header Host $http_host;' deploy/nginx-tunnel-dashboard.conf
           grep -Fq 'proxy_set_header X-Forwarded-Proto $scheme;' deploy/nginx-tunnel-dashboard.conf
           grep -Fq 'access_log off;' deploy/nginx-tunnel-dashboard.conf
+          grep -Fq 'AmbientCapabilities=CAP_NET_ADMIN' deploy/tunnel-server.service
+          grep -Fq 'CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE' deploy/tunnel-server.service
+          grep -Fq 'sudo ufw allow 51820/udp' deploy/README.md
 
       - name: Validate Nginx dashboard, HTTP and HTTPS stream configuration
         run: |
@@ -190,7 +193,7 @@ jobs:
       - name: Verify package checksums
         run: |
           test -s dist/SHA256SUMS
-          sha256sum --check dist/SHA256SUMS
+          (cd dist && sha256sum --check SHA256SUMS)
           test -s dist/tunnel-linux-amd64.tar.gz
           test -s dist/tunnel-windows-amd64.zip
           test -s dist/tunnel-darwin-arm64.tar.gz
