@@ -220,6 +220,7 @@ func (s *Server) enrollWireGuard(m *msg.Message, cfg config.ServerConfig) (msg.M
 	}
 	if err := s.syncWireGuard(s.wireguardRegistry.Snapshot()); err != nil {
 		_ = s.wireguardRegistry.Revoke(device.ID)
+		_ = s.syncWireGuard(s.wireguardRegistry.Snapshot())
 		return msg.Message{}, fmt.Errorf("同步 WireGuard peer 失败: %w", err)
 	}
 	return msg.Message{
