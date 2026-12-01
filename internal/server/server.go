@@ -172,11 +172,11 @@ func (s *Server) enrollWireGuard(m *msg.Message, cfg config.ServerConfig) (msg.M
 	if strings.TrimSpace(m.WireGuardEnrollmentToken) == "" || strings.TrimSpace(m.WireGuardPublicKey) == "" {
 		return msg.Message{}, errors.New("WireGuard 自动注册缺少邀请码或公钥")
 	}
-	device, err := s.wireguardRegistry.ConsumeEnrollment(m.WireGuardEnrollmentToken, m.WireGuardUserID, m.WireGuardDeviceID, m.WireGuardPublicKey)
+	clientAllowedIPs, err := wireGuardClientAllowedIPs(cfg)
 	if err != nil {
 		return msg.Message{}, err
 	}
-	clientAllowedIPs, err := wireGuardClientAllowedIPs(cfg)
+	device, err := s.wireguardRegistry.ConsumeEnrollment(m.WireGuardEnrollmentToken, m.WireGuardUserID, m.WireGuardDeviceID, m.WireGuardPublicKey)
 	if err != nil {
 		return msg.Message{}, err
 	}
