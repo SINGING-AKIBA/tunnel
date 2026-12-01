@@ -173,14 +173,26 @@ func (c *Client) WireGuardStatus() WireGuardStatus {
 	} else if c.wireguardLastErr != "" {
 		state = wireguard.ClientError
 	}
+	mode := strings.TrimSpace(cfg.WireGuardMode)
+	if mode == "" {
+		mode = "app-proxy"
+	}
+	proxySOCKS5 := strings.TrimSpace(cfg.WireGuardProxySOCKS5Addr)
+	if proxySOCKS5 == "" {
+		proxySOCKS5 = "127.0.0.1:10808"
+	}
+	proxyHTTP := strings.TrimSpace(cfg.WireGuardProxyHTTPAddr)
+	if proxyHTTP == "" {
+		proxyHTTP = "127.0.0.1:10809"
+	}
 	status := WireGuardStatus{
-		Enabled:   cfg.WireGuardEnabled,
-		State:     state,
-		Interface: cfg.WireGuardInterface,
-		Mode:      cfg.WireGuardMode,
-		ProxySOCKS5: cfg.WireGuardProxySOCKS5Addr,
-		ProxyHTTP: cfg.WireGuardProxyHTTPAddr,
-		PublicKey: c.wireguardPublicKey,
+		Enabled:     cfg.WireGuardEnabled,
+		State:       state,
+		Interface:   cfg.WireGuardInterface,
+		Mode:        mode,
+		ProxySOCKS5: proxySOCKS5,
+		ProxyHTTP:   proxyHTTP,
+		PublicKey:   c.wireguardPublicKey,
 		Endpoint:  cfg.WireGuardEndpoint,
 		LastError: c.wireguardLastErr,
 	}
