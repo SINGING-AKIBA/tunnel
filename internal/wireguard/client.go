@@ -11,10 +11,10 @@ import (
 type ClientState string
 
 const (
-	ClientDisconnected ClientState = "disconnected"
-	ClientConnecting   ClientState = "connecting"
-	ClientConnected    ClientState = "connected"
-	ClientReconnecting     ClientState = "reconnecting"
+	ClientDisconnected    ClientState = "disconnected"
+	ClientConnecting      ClientState = "connecting"
+	ClientConnected       ClientState = "connected"
+	ClientReconnecting    ClientState = "reconnecting"
 	ClientPendingApproval ClientState = "pending"
 	ClientError           ClientState = "error"
 )
