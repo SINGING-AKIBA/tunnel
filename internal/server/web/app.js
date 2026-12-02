@@ -351,13 +351,14 @@
       wireguardBody.innerHTML = A.emptyState({
         icon: 'link',
         title: '还没有 WireGuard 设备',
-        desc: '在客户端生成密钥后，提交公钥登记第一台设备。',
+        desc: '创建连接邀请后，客户端首次连接会自动生成密钥并完成设备登记。',
       });
       return;
     }
     const rows = list.map((device) => {
       const id = String(wgField(device, 'ID', 'id'));
       const user = String(wgField(device, 'UserID', 'userId'));
+      const name = String(wgField(device, 'Name', 'name') || id);
       const publicKey = String(wgField(device, 'PublicKey', 'publicKey'));
       const address4 = String(wgField(device, 'Address4', 'address4') || '—');
       const address6 = String(wgField(device, 'Address6', 'address6') || '—');
@@ -370,7 +371,7 @@
           : '<span class="badge badge--warning"><span class="badge__dot"></span>已停用</span>';
       const actionDisabled = revoked ? ' disabled' : '';
       return '<tr>' +
-        '<td><div class="strong">' + A.escapeHtml(id) + '</div><div class="muted">' + A.escapeHtml(user) + '</div></td>' +
+        '<td><div class="strong">' + A.escapeHtml(name) + '</div><div class="muted mono">' + A.escapeHtml(id) + '</div><div class="muted">' + A.escapeHtml(user) + '</div></td>' +
         '<td><div class="mono" style="font-size:11px;max-width:260px;overflow:hidden;text-overflow:ellipsis">' + A.escapeHtml(publicKey) + '</div></td>' +
         '<td><div class="mono">' + A.escapeHtml(address4) + '</div><div class="mono muted">' + A.escapeHtml(address6) + '</div></td>' +
         '<td>' + status + '</td>' +
@@ -480,27 +481,59 @@
 
   const wireguardEnrollmentForm = document.getElementById('wireguardEnrollmentForm');
   if (wireguardEnrollmentForm) {
+    const copyEnrollmentValue = (inputID) => {
+      const input = document.getElementById(inputID);
+      if (input && input.value) A.copyText(input.value);
+    };
+    document.getElementById('copyWireguardEnrollmentCodeBtn').addEventListener('click', () => copyEnrollmentValue('wireguardEnrollmentCode'));
+    document.getElementById('copyWireguardEnrollmentUserIDBtn').addEventListener('click', () => copyEnrollmentValue('wireguardEnrollmentUserIDResult'));
+    document.getElementById('copyWireguardEnrollmentDeviceIDBtn').addEventListener('click', () => copyEnrollmentValue('wireguardEnrollmentDeviceIDResult'));
+
     wireguardEnrollmentForm.addEventListener('submit', async (event) => {
       event.preventDefault();
       const userId = document.getElementById('wireguardEnrollmentUserID').value.trim();
-      const deviceId = document.getElementById('wireguardEnrollmentDeviceID').value.trim();
+      const deviceName = document.getElementById('wireguardEnrollmentDeviceName').value.trim();
       const ttlSeconds = Number(document.getElementById('wireguardEnrollmentTTL').value) || 600;
-      if (!userId || !deviceId || ttlSeconds < 60 || ttlSeconds > 86400) {
-        A.toast('请输入有效的用户、设备和有效期', 'warning');
+      if (ttlSeconds < 60 || ttlSeconds > 86400) {
+        A.toast('有效期必须在 60 到 86400 秒之间', 'warning');
         return;
       }
       const button = document.getElementById('wireguardEnrollmentCreateBtn');
+      const resultPanel = document.getElementById('wireguardEnrollmentResult');
+      resultPanel.classList.add('hidden');
       A.btnLoading(button, true);
       try {
         const result = await A.api('/api/wireguard/enrollments', {
           method: 'POST',
-          body: { userId, deviceId, ttlSeconds },
+          body: { userId, deviceName, ttlSeconds },
         });
+        const enrollment = result.enrollment || {};
         document.getElementById('wireguardEnrollmentCode').value = result.code || '';
+        document.getElementById('wireguardEnrollmentUserIDResult').value = enrollment.userId || '';
+        document.getElementById('wireguardEnrollmentDeviceIDResult').value = enrollment.deviceId || '';
+        const expiresAt = enrollment.expiresAt ? new Date(enrollment.expiresAt).toLocaleString() : '—';
+        document.getElementById('wireguardEnrollmentMeta').textContent =
+          '设备名称：' + (enrollment.deviceName || deviceName || '新设备') + ' · 到期时间：' + expiresAt;
+        resultPanel.classList.remove('hidden');
+
+        const qrHost = document.getElementById('wireguardEnrollmentQR');
+        qrHost.innerHTML = '';
+        if (result.code && window.QRCode) {
+          new QRCode(qrHost, {
+            text: result.code,
+            width: 200,
+            height: 200,
+            colorDark: '#111827',
+            colorLight: '#ffffff',
+            correctLevel: QRCode.CorrectLevel.M,
+          });
+        } else {
+          qrHost.textContent = '二维码暂不可用，请复制邀请码';
+        }
         if (result.code) A.copyText(result.code);
-        A.toast('邀请码已生成并复制', 'success');
+        A.toast('连接邀请已生成；用户和设备标识已自动创建', 'success');
       } catch (err) {
-        if (!handleAuthError(err)) A.toast('生成邀请码失败：' + err.message, 'error');
+        if (!handleAuthError(err)) A.toast('生成连接邀请失败：' + err.message, 'error');
       } finally {
         A.btnLoading(button, false);
       }
