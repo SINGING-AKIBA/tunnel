@@ -939,7 +939,7 @@
           break;
         }
         if (status.state === 'pending') {
-          hint.textContent = '设备已完成注册，等待服务端管理员批准；批准后客户端下次重新连接时会自动接入，如同时使用反向隧道请点击“立即重连”。';
+          hint.textContent = '设备已完成注册，等待服务端管理员批准；批准后客户端下次重新连接时会自动接入，如同时使用反向隧道，请点击上方“连接并自动配置”重新连接。';
           break;
         }
         if (status.state === 'error' && status.lastError) {
