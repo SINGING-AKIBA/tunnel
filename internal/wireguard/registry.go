@@ -92,10 +92,10 @@ type Enrollment struct {
 	DeviceID   string     `json:"deviceId"`
 	DeviceName string     `json:"deviceName,omitempty"`
 	TokenHash  string     `json:"tokenHash"`
-	CreatedAt time.Time  `json:"createdAt"`
-	ExpiresAt time.Time  `json:"expiresAt"`
-	UsedAt    *time.Time `json:"usedAt,omitempty"`
-	RevokedAt *time.Time `json:"revokedAt,omitempty"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	ExpiresAt  time.Time  `json:"expiresAt"`
+	UsedAt     *time.Time `json:"usedAt,omitempty"`
+	RevokedAt  *time.Time `json:"revokedAt,omitempty"`
 }
 
 // EnrollmentView 是面板可见的邀请摘要，不包含邀请码哈希。
@@ -105,9 +105,9 @@ type EnrollmentView struct {
 	DeviceID   string     `json:"deviceId"`
 	DeviceName string     `json:"deviceName,omitempty"`
 	CreatedAt  time.Time  `json:"createdAt"`
-	ExpiresAt time.Time  `json:"expiresAt"`
-	UsedAt    *time.Time `json:"usedAt,omitempty"`
-	RevokedAt *time.Time `json:"revokedAt,omitempty"`
+	ExpiresAt  time.Time  `json:"expiresAt"`
+	UsedAt     *time.Time `json:"usedAt,omitempty"`
+	RevokedAt  *time.Time `json:"revokedAt,omitempty"`
 }
 
 type AuditEvent struct {
