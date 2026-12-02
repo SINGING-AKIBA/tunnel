@@ -657,6 +657,135 @@
   const wireguardStatusBody = document.getElementById('wireguardStatusBody');
   document.getElementById('wireguardForm').addEventListener('submit', (e) => e.preventDefault());
 
+  /* ---------- WireGuard 邀请二维码扫描 ---------- */
+  const qrScanner = document.getElementById('wireguardQRScanner');
+  const qrVideo = document.getElementById('wireguardQRVideo');
+  const qrCanvas = document.getElementById('wireguardQRCanvas');
+  const qrHint = document.getElementById('wireguardQRScannerHint');
+  const qrImageInput = document.getElementById('wireguardQRImageInput');
+  let qrStream = null;
+  let qrFrame = 0;
+  let qrScanning = false;
+
+  function stopWireGuardQRScanner() {
+    qrScanning = false;
+    if (qrFrame) cancelAnimationFrame(qrFrame);
+    qrFrame = 0;
+    if (qrStream) {
+      qrStream.getTracks().forEach((track) => track.stop());
+      qrStream = null;
+    }
+    if (qrVideo) qrVideo.srcObject = null;
+  }
+
+  function closeWireGuardQRScanner() {
+    stopWireGuardQRScanner();
+    if (qrScanner) {
+      qrScanner.classList.add('hidden');
+      qrScanner.style.display = 'none';
+    }
+  }
+
+  function applyScannedEnrollment(value) {
+    let invitation = String(value || '').trim();
+    if (!invitation) return false;
+    // 兼容将来通过分享链接承载邀请码的二维码；目前服务端二维码直接编码 wg1 邀请码。
+    try {
+      const parsed = new URL(invitation);
+      if (parsed.protocol === 'tunnel:') {
+        invitation = parsed.searchParams.get('invite') || parsed.searchParams.get('code') || invitation;
+      } else if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        invitation = parsed.searchParams.get('invite') || parsed.searchParams.get('code') || invitation;
+      }
+    } catch (_) { /* 普通邀请码不是 URL */ }
+    if (!invitation || invitation === String(value || '').trim() && /^(https?:|tunnel:)/i.test(invitation)) {
+      qrHint.textContent = '二维码中没有可识别的邀请码，请使用服务端面板生成的 WireGuard 邀请二维码。';
+      return false;
+    }
+    document.getElementById('cfgWireGuardEnrollmentToken').value = invitation;
+    closeWireGuardQRScanner();
+    A.toast('邀请码已从二维码读取，请确认服务端地址和控制端口后连接', 'success');
+    return true;
+  }
+
+  function scanWireGuardQRFrame() {
+    if (!qrScanning || !qrVideo || !qrCanvas) return;
+    if (qrVideo.readyState >= 2 && qrVideo.videoWidth > 0 && window.jsQR) {
+      const scale = Math.min(1, 1280 / qrVideo.videoWidth);
+      const width = Math.max(1, Math.round(qrVideo.videoWidth * scale));
+      const height = Math.max(1, Math.round(qrVideo.videoHeight * scale));
+      qrCanvas.width = width;
+      qrCanvas.height = height;
+      const context = qrCanvas.getContext('2d', { willReadFrequently: true });
+      context.drawImage(qrVideo, 0, 0, width, height);
+      const image = context.getImageData(0, 0, width, height);
+      const result = window.jsQR(image.data, width, height, { inversionAttempts: 'attemptBoth' });
+      if (result && applyScannedEnrollment(result.data)) return;
+    }
+    qrFrame = requestAnimationFrame(scanWireGuardQRFrame);
+  }
+
+  async function openWireGuardQRScanner() {
+    if (!qrScanner) return;
+    qrScanner.classList.remove('hidden');
+    qrScanner.style.display = 'flex';
+    qrHint.textContent = '正在请求摄像头权限…';
+    if (!window.jsQR) {
+      qrHint.textContent = '二维码识别组件未加载，请刷新客户端后重试。';
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      qrHint.textContent = '当前运行环境不支持摄像头访问，请点击“从图片识别二维码”。';
+      return;
+    }
+    try {
+      qrStream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      });
+      qrVideo.srcObject = qrStream;
+      await qrVideo.play();
+      qrHint.textContent = '摄像头已启动，请将邀请码二维码放入取景框。';
+      qrScanning = true;
+      qrFrame = requestAnimationFrame(scanWireGuardQRFrame);
+    } catch (err) {
+      qrHint.textContent = '无法启动摄像头：' + (err.message || err.name || '权限被拒绝') + '。仍可从图片识别二维码。';
+      stopWireGuardQRScanner();
+    }
+  }
+
+  document.getElementById('scanWireGuardQRBtn').addEventListener('click', openWireGuardQRScanner);
+  document.getElementById('closeWireGuardQRScannerBtn').addEventListener('click', closeWireGuardQRScanner);
+  document.getElementById('wireguardQRImageBtn').addEventListener('click', () => qrImageInput.click());
+  qrScanner.addEventListener('click', (event) => {
+    if (event.target === qrScanner) closeWireGuardQRScanner();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !qrScanner.classList.contains('hidden')) closeWireGuardQRScanner();
+  });
+  qrImageInput.addEventListener('change', async () => {
+    const file = qrImageInput.files && qrImageInput.files[0];
+    qrImageInput.value = '';
+    if (!file) return;
+    try {
+      if (!window.createImageBitmap) throw new Error('当前环境不支持图片解码，请使用摄像头扫描');
+      const bitmap = await createImageBitmap(file);
+      const scale = Math.min(1, 1800 / Math.max(bitmap.width, bitmap.height));
+      qrCanvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      qrCanvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const context = qrCanvas.getContext('2d', { willReadFrequently: true });
+      context.drawImage(bitmap, 0, 0, qrCanvas.width, qrCanvas.height);
+      bitmap.close();
+      const image = context.getImageData(0, 0, qrCanvas.width, qrCanvas.height);
+      const result = window.jsQR(image.data, qrCanvas.width, qrCanvas.height, { inversionAttempts: 'attemptBoth' });
+      if (!result || !applyScannedEnrollment(result.data)) {
+        qrHint.textContent = '图片中没有识别到有效二维码，请换一张清晰、完整的二维码图片。';
+      }
+    } catch (err) {
+      qrHint.textContent = '图片识别失败：' + err.message;
+    }
+  });
+
   function renderWireGuardStatus(status) {
     if (!wireguardStatusBody) return;
     const state = status.state || 'disconnected';
