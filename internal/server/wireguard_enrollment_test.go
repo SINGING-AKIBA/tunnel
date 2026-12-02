@@ -2,6 +2,7 @@ package server
 
 import (
 	"crypto/tls"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -307,5 +308,62 @@ func TestRunFailsFastForPartiallyConfiguredWireGuard(t *testing.T) {
 	err = srv.Run()
 	if err == nil || !strings.Contains(err.Error(), "数据面未启用") {
 		t.Fatalf("Run() error = %v, want fail-fast for partial WireGuard config", err)
+	}
+}
+
+func TestWireGuardCredentialsRequireTLSEvenWithGlobalToken(t *testing.T) {
+	cfg := config.DefaultServerConfig()
+	cfg.Token = "shared-global-token"
+	store, err := config.NewStore("", func() config.ServerConfig { return cfg })
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{store: store}
+
+	clientConn, serverConn := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		srv.handleNewConn(serverConn)
+		close(done)
+	}()
+	if err := msg.WriteMsg(clientConn, &msg.Message{
+		Type: msg.TypeLogin,
+		Token: "shared-global-token",
+		WireGuardEnrollmentToken: "one-time-invite",
+		WireGuardPublicKey: "client-public-key",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	response, err := msg.ReadMsg(clientConn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = clientConn.Close()
+	<-done
+	if !strings.Contains(response.Error, "TLS") {
+		t.Fatalf("plaintext WireGuard credential request should be rejected before readiness/auth checks: %+v", response)
+	}
+}
+
+func TestWireGuardAuthenticationFailureClassification(t *testing.T) {
+	for _, err := range []error{
+		wireguard.ErrInvalidEnrollmentToken,
+		wireguard.ErrInvalidDeviceToken,
+		wireguard.ErrInvalidKey,
+	} {
+		if !isWireGuardAuthenticationFailure(err) {
+			t.Errorf("%v should count as a credential failure", err)
+		}
+	}
+	for _, err := range []error{
+		wireguard.ErrRevoked,
+		wireguard.ErrDeviceDisabled,
+		wireguard.ErrQuotaExceeded,
+		errors.New("WireGuard 服务端数据面未启用"),
+		errors.New("同步 WireGuard peer 失败"),
+	} {
+		if isWireGuardAuthenticationFailure(err) {
+			t.Errorf("%v must not count as a credential failure", err)
+		}
 	}
 }
