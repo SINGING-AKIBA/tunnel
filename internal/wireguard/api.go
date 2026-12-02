@@ -337,7 +337,7 @@ func writeRegistryError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, ErrDuplicate), errors.Is(err, ErrApprovalPending), errors.Is(err, ErrAddressExhaust):
+	case errors.Is(err, ErrDuplicate), errors.Is(err, ErrApprovalPending), errors.Is(err, ErrApprovalNotPending), errors.Is(err, ErrAddressExhaust):
 		status = http.StatusConflict
 	case errors.Is(err, ErrInvalidKey), errors.Is(err, ErrInvalidDeviceName), errors.Is(err, ErrInvalidAllowed), errors.Is(err, ErrInvalidQuota):
 		status = http.StatusBadRequest
@@ -353,6 +353,8 @@ func registryErrorMessage(err error) string {
 	switch {
 	case errors.Is(err, ErrApprovalPending):
 		return "设备等待管理员批准，批准后客户端会自动连接"
+	case errors.Is(err, ErrApprovalNotPending):
+		return "设备当前不处于待批准状态"
 	case errors.Is(err, ErrInvalidKey):
 		return "WireGuard 公钥格式无效：必须是 Base64 编码，解码后恰好为 32 字节"
 	case errors.Is(err, ErrInvalidDeviceName):
