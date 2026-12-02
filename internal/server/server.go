@@ -271,7 +271,7 @@ func (s *Server) enrollWireGuard(m *msg.Message, cfg config.ServerConfig) (msg.M
 		WireGuardDeviceToken:      deviceToken,
 		WireGuardUserID:           device.UserID,
 		WireGuardDeviceID:         device.ID,
-		WireGuardApprovalPending: device.ApprovalStatus == "pending",
+		WireGuardApprovalPending:  device.ApprovalStatus == "pending",
 	}, nil
 }
 
@@ -305,7 +305,7 @@ func (s *Server) authenticateWireGuardDevice(m *msg.Message, cfg config.ServerCo
 		WireGuardKeepaliveSeconds: 25,
 		WireGuardUserID:           device.UserID,
 		WireGuardDeviceID:         device.ID,
-		WireGuardApprovalPending: device.ApprovalStatus == "pending",
+		WireGuardApprovalPending:  device.ApprovalStatus == "pending",
 	}, nil
 }
 
