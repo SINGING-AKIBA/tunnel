@@ -113,28 +113,62 @@ func testPublicKeyFor(value string) string {
 	return base64.StdEncoding.EncodeToString(raw)
 }
 
-func TestRegistryEnforcesUserQuota(t *testing.T) {
-	registry, err := NewRegistry("", "10.243.0.0/29", "")
+func TestRegistryEnforcesUserQuotaAcrossDevicesAndDisablesPeers(t *testing.T) {
+	registry, err := NewRegistry("", "10.243.0.0/28", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := registry.SetQuota("u", UserQuota{MaxDevices: 1, MaxReceiveBytes: 100, MaxTransmitBytes: 200}); err != nil {
+	if err := registry.SetQuota("u", UserQuota{
+		MaxDevices: 2, MaxReceiveBytes: 100, MaxTransmitBytes: 200, Period: QuotaPeriodLifetime,
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := registry.CreateDevice("u", "a", testPublicKeyFor("a")); err != nil {
-		t.Fatal(err)
+	for _, item := range []struct{ id, key string }{{"a", "a"}, {"b", "b"}} {
+		if _, err := registry.CreateDevice("u", item.id, testPublicKeyFor(item.key)); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := registry.CreateDevice("u", "b", testPublicKeyFor("b")); err != ErrQuotaExceeded {
+	if _, err := registry.CreateDevice("u", "c", testPublicKeyFor("c")); !errors.Is(err, ErrQuotaExceeded) {
 		t.Fatalf("expected device quota error, got %v", err)
 	}
-	if err := registry.RecordHandshake("a", time.Now(), 101, 1); err != ErrQuotaExceeded {
-		t.Fatalf("expected receive quota error, got %v", err)
-	}
-	if err := registry.RecordHandshake("a", time.Now(), 100, 201); err != ErrQuotaExceeded {
-		t.Fatalf("expected transmit quota error, got %v", err)
-	}
-	if err := registry.RecordHandshake("a", time.Now(), 100, 200); err != nil {
+
+	if err := registry.RecordPeerStats(testPublicKeyFor("a"), time.Now(), 60, 80); err != nil {
 		t.Fatal(err)
+	}
+	if err := registry.RecordPeerStats(testPublicKeyFor("b"), time.Now(), 41, 20); !errors.Is(err, ErrQuotaExceeded) {
+		t.Fatalf("expected aggregate receive quota error, got %v", err)
+	}
+	for _, id := range []string{"a", "b"} {
+		device, err := registry.Get(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if device.Enabled {
+			t.Fatalf("device %q must be disabled after user quota is exceeded", id)
+		}
+	}
+	usage, ok := registry.GetUsage("u")
+	if !ok || usage.ReceiveBytes != 101 || usage.TransmitBytes != 100 {
+		t.Fatalf("unexpected aggregate user usage: %+v, found=%v", usage, ok)
+	}
+	if err := registry.RecordPeerStats(testPublicKeyFor("a"), time.Now(), 70, 90); !errors.Is(err, ErrDeviceDisabled) {
+		t.Fatalf("disabled peer stats must not be accepted, got %v", err)
+	}
+}
+
+func TestQuotaPeriodStartBoundaries(t *testing.T) {
+	instant := time.Date(2026, time.December, 2, 15, 4, 5, 0, time.FixedZone("PST", -8*60*60))
+	if got, want := quotaPeriodStart(instant, QuotaPeriodDaily), time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Fatalf("daily period start = %s, want %s", got, want)
+	}
+	if got, want := quotaPeriodStart(instant, QuotaPeriodWeekly), time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Fatalf("weekly period start = %s, want %s", got, want)
+	}
+	if got, want := quotaPeriodStart(instant, QuotaPeriodMonthly), time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC); !got.Equal(want) {
+		t.Fatalf("monthly period start = %s, want %s", got, want)
+	}
+	if got := quotaPeriodStart(instant, QuotaPeriodLifetime); !got.IsZero() {
+		t.Fatalf("lifetime period start = %s, want zero", got)
 	}
 }
 
