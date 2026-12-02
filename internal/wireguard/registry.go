@@ -18,18 +18,18 @@ import (
 )
 
 var (
-	ErrNotFound           = errors.New("wireguard device not found")
-	ErrDuplicate          = errors.New("wireguard device already exists")
-	ErrAddressExhaust     = errors.New("wireguard address pool exhausted")
-	ErrInvalidKey         = errors.New("invalid wireguard public key")
-	ErrInvalidDeviceName  = errors.New("invalid wireguard device name")
-	ErrInvalidAllowed     = errors.New("invalid allowed ips")
-	ErrRevoked            = errors.New("wireguard device is revoked")
-	ErrDeviceDisabled     = errors.New("wireguard device is disabled")
+	ErrNotFound               = errors.New("wireguard device not found")
+	ErrDuplicate              = errors.New("wireguard device already exists")
+	ErrAddressExhaust         = errors.New("wireguard address pool exhausted")
+	ErrInvalidKey             = errors.New("invalid wireguard public key")
+	ErrInvalidDeviceName      = errors.New("invalid wireguard device name")
+	ErrInvalidAllowed         = errors.New("invalid allowed ips")
+	ErrRevoked                = errors.New("wireguard device is revoked")
+	ErrDeviceDisabled         = errors.New("wireguard device is disabled")
 	ErrInvalidDeviceToken     = errors.New("invalid wireguard device credential")
 	ErrInvalidEnrollmentToken = errors.New("invalid wireguard enrollment token")
-	ErrQuotaExceeded      = errors.New("wireguard user quota exceeded")
-	ErrInvalidQuota       = errors.New("invalid wireguard quota")
+	ErrQuotaExceeded          = errors.New("wireguard user quota exceeded")
+	ErrInvalidQuota           = errors.New("invalid wireguard quota")
 )
 
 type Device struct {
