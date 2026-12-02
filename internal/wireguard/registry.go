@@ -27,6 +27,7 @@ var (
 	ErrDeviceDisabled     = errors.New("wireguard device is disabled")
 	ErrInvalidDeviceToken = errors.New("invalid wireguard device credential")
 	ErrQuotaExceeded      = errors.New("wireguard user quota exceeded")
+	ErrInvalidQuota       = errors.New("invalid wireguard quota")
 )
 
 type Device struct {
@@ -508,7 +509,7 @@ func (r *Registry) SetQuota(userID string, quota UserQuota) error {
 		return errors.New("user id is required")
 	}
 	if quota.MaxDevices < 0 {
-		return errors.New("max devices cannot be negative")
+		return fmt.Errorf("%w: max devices cannot be negative", ErrInvalidQuota)
 	}
 	period, err := normalizeQuotaPeriod(quota.Period)
 	if err != nil {
@@ -703,7 +704,7 @@ func normalizeQuotaPeriod(period QuotaPeriod) (QuotaPeriod, error) {
 	case QuotaPeriodLifetime, QuotaPeriodDaily, QuotaPeriodWeekly, QuotaPeriodMonthly:
 		return period, nil
 	default:
-		return "", fmt.Errorf("unsupported quota period %q", period)
+		return "", fmt.Errorf("%w: unsupported quota period %q", ErrInvalidQuota, period)
 	}
 }
 
