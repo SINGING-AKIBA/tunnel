@@ -1,9 +1,9 @@
 package wireguard
 
 import (
+	"bytes"
 	"context"
 	"errors"
-	"bytes"
 	"os"
 	"path/filepath"
 	"runtime"
