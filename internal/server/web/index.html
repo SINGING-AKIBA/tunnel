@@ -260,6 +260,16 @@
         </form>
         <div class="muted" id="wireguardQuotaUsage" style="margin-top:var(--space-4)">输入用户 ID 后读取当前配额和周期用量。</div>
       </div>
+
+      <div class="card" style="margin-top:var(--space-4);padding:0;overflow:hidden">
+        <div class="card__head" style="padding:var(--space-4) var(--space-5)">
+          <div>
+            <div class="card__title">最近管理审计</div>
+            <div class="card__sub">展示最近 50 条设备、邀请码和配额变更记录</div>
+          </div>
+        </div>
+        <div id="wireguardAuditBody"></div>
+      </div>
     </section>
 
     <!-- ---------- 配置 ---------- -->
