@@ -666,6 +666,7 @@
   let qrStream = null;
   let qrFrame = 0;
   let qrScanning = false;
+  let qrRequestID = 0;
 
   function stopWireGuardQRScanner() {
     qrScanning = false;
@@ -679,6 +680,7 @@
   }
 
   function closeWireGuardQRScanner() {
+    qrRequestID++;
     stopWireGuardQRScanner();
     if (qrScanner) {
       qrScanner.classList.add('hidden');
@@ -727,6 +729,7 @@
 
   async function openWireGuardQRScanner() {
     if (!qrScanner) return;
+    const requestID = ++qrRequestID;
     qrScanner.classList.remove('hidden');
     qrScanner.style.display = 'flex';
     qrHint.textContent = '正在请求摄像头权限…';
@@ -739,16 +742,22 @@
       return;
     }
     try {
-      qrStream = await navigator.mediaDevices.getUserMedia({
+      const stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
         video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
       });
+      if (requestID !== qrRequestID || qrScanner.classList.contains('hidden')) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      qrStream = stream;
       qrVideo.srcObject = qrStream;
       await qrVideo.play();
       qrHint.textContent = '摄像头已启动，请将邀请码二维码放入取景框。';
       qrScanning = true;
       qrFrame = requestAnimationFrame(scanWireGuardQRFrame);
     } catch (err) {
+      if (requestID !== qrRequestID) return;
       qrHint.textContent = '无法启动摄像头：' + (err.message || err.name || '权限被拒绝') + '。仍可从图片识别二维码。';
       stopWireGuardQRScanner();
     }
