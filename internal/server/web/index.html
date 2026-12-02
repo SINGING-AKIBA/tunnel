@@ -217,6 +217,49 @@
           </div>
         </form>
       </div>
+
+      <div class="card" style="margin-top:var(--space-4)">
+        <div class="card__head">
+          <div>
+            <div class="card__title">用户流量配额</div>
+            <div class="card__sub">按用户汇总所有设备流量；超出上限后自动停用该用户全部设备。0 表示不限。</div>
+          </div>
+        </div>
+        <form id="wireguardQuotaForm" novalidate>
+          <div class="form-grid">
+            <div class="field">
+              <label class="field__label" for="wireguardQuotaUserID">用户 ID<span class="req">*</span></label>
+              <input class="input" id="wireguardQuotaUserID" required placeholder="例如：alice">
+            </div>
+            <div class="field">
+              <label class="field__label" for="wireguardQuotaMaxDevices">最大设备数</label>
+              <input class="input input--mono" id="wireguardQuotaMaxDevices" type="number" min="0" step="1" value="0">
+            </div>
+            <div class="field">
+              <label class="field__label" for="wireguardQuotaReceive">接收流量上限（字节）</label>
+              <input class="input input--mono" id="wireguardQuotaReceive" type="number" min="0" step="1" value="0">
+            </div>
+            <div class="field">
+              <label class="field__label" for="wireguardQuotaTransmit">发送流量上限（字节）</label>
+              <input class="input input--mono" id="wireguardQuotaTransmit" type="number" min="0" step="1" value="0">
+            </div>
+            <div class="field">
+              <label class="field__label" for="wireguardQuotaPeriod">统计周期</label>
+              <select class="input" id="wireguardQuotaPeriod">
+                <option value="lifetime">累计</option>
+                <option value="daily">每日</option>
+                <option value="weekly">每周</option>
+                <option value="monthly">每月</option>
+              </select>
+            </div>
+          </div>
+          <div class="row" style="margin-top:var(--space-4)">
+            <button class="btn btn--secondary" type="button" id="wireguardQuotaLoadBtn">读取配额</button>
+            <button class="btn btn--primary" type="submit" id="wireguardQuotaSaveBtn">保存配额</button>
+          </div>
+        </form>
+        <div class="muted" id="wireguardQuotaUsage" style="margin-top:var(--space-4)">输入用户 ID 后读取当前配额和周期用量。</div>
+      </div>
     </section>
 
     <!-- ---------- 配置 ---------- -->
