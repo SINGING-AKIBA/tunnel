@@ -366,12 +366,58 @@ func (r *Registry) RevokeEnrollment(id string) error {
 		if r.state.Enrollments[i].UsedAt != nil {
 			return ErrDuplicate
 		}
+		if r.state.Enrollments[i].RevokedAt != nil {
+			return nil
+		}
+		previous := r.state.Enrollments[i].RevokedAt
+		previousAuditLen, previousUpdatedAt := len(r.state.Audit), r.state.UpdatedAt
 		now := time.Now().UTC()
 		r.state.Enrollments[i].RevokedAt = &now
 		r.auditLocked("enrollment-revoke", r.state.Enrollments[i].DeviceID, r.state.Enrollments[i].UserID, true, "")
-		return r.saveLocked()
+		if err := r.saveLocked(); err != nil {
+			r.state.Enrollments[i].RevokedAt = previous
+			r.state.Audit = r.state.Audit[:previousAuditLen]
+			r.state.UpdatedAt = previousUpdatedAt
+			return err
+		}
+		return nil
 	}
 	return ErrNotFound
+}
+
+// CleanupExpiredEnrollments marks expired, unused invitations as revoked while
+// retaining their audit/history rows and permanently reserving their device IDs.
+func (r *Registry) CleanupExpiredEnrollments(now time.Time) (int, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	previous := append([]Enrollment(nil), r.state.Enrollments...)
+	previousAuditLen, previousUpdatedAt := len(r.state.Audit), r.state.UpdatedAt
+	cleaned := 0
+	for i := range r.state.Enrollments {
+		item := &r.state.Enrollments[i]
+		if item.UsedAt != nil || item.RevokedAt != nil || now.Before(item.ExpiresAt) {
+			continue
+		}
+		expiredAt := now
+		item.RevokedAt = &expiredAt
+		r.auditLocked("enrollment-expire", item.DeviceID, item.UserID, true, "invitation expired and cleaned")
+		cleaned++
+	}
+	if cleaned == 0 {
+		return 0, nil
+	}
+	if err := r.saveLocked(); err != nil {
+		r.state.Enrollments = previous
+		r.state.Audit = r.state.Audit[:previousAuditLen]
+		r.state.UpdatedAt = previousUpdatedAt
+		return 0, err
+	}
+	return cleaned, nil
 }
 
 // ConsumeEnrollment 校验并一次性消费邀请码，同时创建 WireGuard 设备。
