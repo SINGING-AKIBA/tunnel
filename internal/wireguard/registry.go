@@ -527,28 +527,24 @@ func (r *Registry) AuthenticateDeviceToken(token, publicKey string) (Device, err
 			continue
 		}
 		switch {
-		case device.RevokedAt != nil:
+		case device.RevokedAt != nil || device.ApprovalStatus == "rejected":
 			r.auditLocked("device-auth", deviceID, device.UserID, false, ErrRevoked.Error())
 			_ = r.saveLocked()
 			return Device{}, ErrRevoked
+		case device.PublicKey != publicKey:
+			r.auditLocked("device-auth", deviceID, device.UserID, false, "device public key mismatch")
+			_ = r.saveLocked()
+			return Device{}, ErrInvalidDeviceToken
 		case device.ApprovalStatus == "pending":
 			r.auditLocked("device-auth-pending", deviceID, device.UserID, true, ErrApprovalPending.Error())
 			if err := r.saveLocked(); err != nil {
 				return Device{}, err
 			}
 			return cloneDevice(device), nil
-		case device.ApprovalStatus == "rejected":
-			r.auditLocked("device-auth", deviceID, device.UserID, false, ErrRevoked.Error())
-			_ = r.saveLocked()
-			return Device{}, ErrRevoked
 		case !device.Enabled:
 			r.auditLocked("device-auth", deviceID, device.UserID, false, ErrDeviceDisabled.Error())
 			_ = r.saveLocked()
 			return Device{}, ErrDeviceDisabled
-		case device.PublicKey != publicKey:
-			r.auditLocked("device-auth", deviceID, device.UserID, false, "device public key mismatch")
-			_ = r.saveLocked()
-			return Device{}, ErrInvalidDeviceToken
 		}
 		r.auditLocked("device-auth", deviceID, device.UserID, true, "")
 		if err := r.saveLocked(); err != nil {
