@@ -37,6 +37,8 @@ const (
 	StatusRetrying     = "retrying"
 )
 
+var ErrWireGuardServerNotReady = errors.New("wireguard server data plane is not ready")
+
 // Client 客户端实例。
 type Client struct {
 	store *config.Store[config.ClientConfig]
@@ -758,11 +760,7 @@ func (c *Client) Run() {
 		n := c.retry
 		c.mu.Unlock()
 
-		delay := time.Duration(1<<minInt(n, 5)) * time.Second
-		if delay > 30*time.Second {
-			delay = 30 * time.Second
-		}
-		delay += time.Duration(rand.Int63n(int64(time.Second)))
+		delay := reconnectDelay(n, err)
 
 		log.Infof("将在 %s 后重连服务端…", util.FormatDuration(delay))
 		c.setStatus(StatusRetrying, "")
@@ -776,6 +774,19 @@ func (c *Client) Run() {
 			return
 		}
 	}
+}
+
+func reconnectDelay(retry int, err error) time.Duration {
+	if errors.Is(err, ErrWireGuardServerNotReady) {
+		// Server configuration failures are not credential failures. Poll slowly
+		// while the administrator enables the data plane, without retry storms.
+		return 30 * time.Second
+	}
+	delay := time.Duration(1<<minInt(retry, 5)) * time.Second
+	if delay > 30*time.Second {
+		delay = 30 * time.Second
+	}
+	return delay + time.Duration(rand.Int63n(int64(time.Second)))
 }
 
 func minInt(a, b int) int {
@@ -903,6 +914,9 @@ func (c *Client) login(conn net.Conn) error {
 				log.Warnf("设备认证失败后清理本地 WireGuard 数据面失败: %v", disconnectErr)
 			}
 			c.setWireGuardError(errors.New(resp.Error))
+		}
+		if resp.ErrorCode == msg.ErrorCodeWireGuardServerNotReady {
+			return fmt.Errorf("%w: %s", ErrWireGuardServerNotReady, resp.Error)
 		}
 		return errors.New(resp.Error)
 	}
