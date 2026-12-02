@@ -151,3 +151,40 @@ func TestConfigRejectsInvalidAllowPorts(t *testing.T) {
 		t.Fatalf("非法 allowPorts 不应写入配置，得到 %q", got)
 	}
 }
+
+
+func TestWireGuardManagementRoutesMounted(t *testing.T) {
+	cfg := config.DefaultServerConfig()
+	cfg.DashboardUser = "admin"
+	cfg.DashboardPwd = "pwd"
+	d, _ := newDashTest(t, cfg)
+
+	request := func(method, path, body string, authenticated bool) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		if authenticated {
+			d.sessMu.Lock()
+			d.sessions["test-sess"] = time.Now().Add(time.Hour)
+			d.sessMu.Unlock()
+			req.AddCookie(&http.Cookie{Name: "tunnel_srv_sess", Value: "test-sess"})
+		}
+		response := httptest.NewRecorder()
+		d.mux.ServeHTTP(response, req)
+		return response
+	}
+
+	if got := request(http.MethodGet, "/api/wireguard/enrollments", "", false).Code; got != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated enrollment request status = %d, want %d", got, http.StatusUnauthorized)
+	}
+	if got := request(http.MethodGet, "/api/wireguard/enrollments", "", true).Code; got != http.StatusOK {
+		t.Fatalf("enrollment list status = %d, want %d", got, http.StatusOK)
+	}
+
+	quota := `{"maxDevices":3,"maxReceiveBytes":1000,"maxTransmitBytes":2000}`
+	if got := request(http.MethodPut, "/api/wireguard/users/alice", quota, true).Code; got != http.StatusOK {
+		t.Fatalf("set user quota status = %d, want %d", got, http.StatusOK)
+	}
+	if got := request(http.MethodGet, "/api/wireguard/users/alice", "", true).Code; got != http.StatusOK {
+		t.Fatalf("get user quota status = %d, want %d", got, http.StatusOK)
+	}
+}
