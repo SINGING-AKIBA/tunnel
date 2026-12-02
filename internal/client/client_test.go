@@ -214,6 +214,7 @@ func TestLoginAutoEnrollmentSavesWireGuardConfig(t *testing.T) {
 			WireGuardKeepaliveSeconds: 25,
 			WireGuardDeviceToken:      "issued-device-credential",
 			WireGuardOnly:             false,
+			WireGuardApprovalPending:  true,
 		})
 	}()
 	if err := cli.login(clientConn); err != nil {
@@ -228,8 +229,8 @@ func TestLoginAutoEnrollmentSavesWireGuardConfig(t *testing.T) {
 	}
 	if got.WireGuardServerKey != "server-public-key" || got.WireGuardEndpoint != "server.example:51820" ||
 		got.WireGuardAddress4 != "10.240.1.1/32" || len(got.WireGuardAllowedIPs) != 1 ||
-		got.WireGuardDeviceToken != "issued-device-credential" {
-		t.Fatalf("WireGuard config not saved: %+v", got)
+		got.WireGuardDeviceToken != "issued-device-credential" || !got.WireGuardApprovalPending {
+		t.Fatalf("WireGuard config or pending approval state not saved: %+v", got)
 	}
 }
 
@@ -277,6 +278,25 @@ func TestLoginReauthenticatesWithScopedDeviceCredential(t *testing.T) {
 	got := cli.Config()
 	if got.WireGuardDeviceToken != "persisted-device-credential" || !got.WireGuardOnly {
 		t.Fatalf("device reauthentication state not preserved: %+v", got)
+	}
+}
+
+func TestWireGuardStatusAndConnectRespectPendingApproval(t *testing.T) {
+	cli := newClientForLifecycleTest(t)
+	if err := cli.store.Set(config.ClientConfig{
+		WireGuardEnabled: true, WireGuardApprovalPending: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	status := cli.WireGuardStatus()
+	if string(status.State) != "pending" || status.LastError == "" {
+		t.Fatalf("WireGuard status should report pending approval: %+v", status)
+	}
+	if err := cli.ConnectWireGuard(context.Background()); !errors.Is(err, ErrWireGuardApprovalPending) {
+		t.Fatalf("ConnectWireGuard error = %v, want ErrWireGuardApprovalPending", err)
+	}
+	if delay := reconnectDelay(1, ErrWireGuardApprovalPending); delay != 30*time.Second {
+		t.Fatalf("pending approval reconnect delay = %s, want 30s", delay)
 	}
 }
 
