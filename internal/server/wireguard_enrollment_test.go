@@ -157,6 +157,12 @@ func TestWireGuardEnrollmentCanRequireAdminApproval(t *testing.T) {
 	if _, err := registry.SetApproval(device.ID, true); err != nil {
 		t.Fatal(err)
 	}
+	if err := srv.syncWireGuard(); err != nil {
+		t.Fatal(err)
+	}
+	if !backend.state.Devices[device.ID].Enabled {
+		t.Fatalf("approved device was not synchronized into the active peer state: %+v", backend.state.Devices[device.ID])
+	}
 	approvedResponse, err := srv.authenticateWireGuardDevice(&msg.Message{
 		WireGuardDeviceToken: response.WireGuardDeviceToken,
 		WireGuardPublicKey:   clientPrivate.PublicKey().String(),
