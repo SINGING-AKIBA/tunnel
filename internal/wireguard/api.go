@@ -68,6 +68,20 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	const enrollmentsPrefix = "/api/wireguard/enrollments"
+	if r.URL.Path == enrollmentsPrefix+"/cleanup" {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		cleaned, err := a.registry.CleanupExpiredEnrollments(time.Now().UTC())
+		if err != nil {
+			http.Error(w, "清理过期邀请码失败: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]int{"cleaned": cleaned})
+		return
+	}
 	if r.URL.Path == enrollmentsPrefix || r.URL.Path == enrollmentsPrefix+"/" {
 		a.enrollments(w, r, "")
 		return
