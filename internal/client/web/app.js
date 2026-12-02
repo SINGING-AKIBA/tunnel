@@ -792,6 +792,7 @@
     const meta = {
       connected: ['已连接', 'badge--success'],
       connecting: ['连接中', 'badge--warning'],
+      pending: ['待管理员批准', 'badge--warning'],
       error: ['错误', 'badge--error'],
       disconnected: ['未连接', 'badge--neutral'],
     }[state] || [state, 'badge--neutral'];
@@ -927,6 +928,10 @@
             : 'VPN 已连接。请在需要代理的应用中配置 SOCKS5 ' + (status.proxySocks5 || '127.0.0.1:10808') + ' 或 HTTP CONNECT ' + (status.proxyHttp || '127.0.0.1:10809') + '。';
           break;
         }
+        if (status.state === 'pending') {
+          hint.textContent = '设备已完成注册，等待服务端管理员批准；批准后客户端会自动连接。';
+          break;
+        }
         if (status.state === 'error' && status.lastError) {
           hint.textContent = 'VPN 连接失败：' + status.lastError;
           A.toast('VPN 连接失败：' + status.lastError, 'error');
@@ -936,7 +941,7 @@
       if (connected) {
         await loadConfig();
         A.toast('WireGuard 隧道已连接并完成握手', 'success');
-      } else if (!hint.textContent.startsWith('VPN 连接失败')) {
+      } else if (!hint.textContent.startsWith('VPN 连接失败') && !hint.textContent.startsWith('设备已完成注册')) {
         hint.textContent = '请求仍在处理。请检查服务端地址、令牌和邀请码，或稍后刷新状态。';
       }
       await loadWireGuard();
