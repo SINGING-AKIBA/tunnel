@@ -155,6 +155,25 @@ func TestConfigCanToggleWireGuardApprovalPolicy(t *testing.T) {
 	if store.Get().WireGuardRequireApproval {
 		t.Fatal("WireGuard approval policy should be disabled")
 	}
+
+	// A pre-existing dashboard client that omits the new optional field must
+	// not silently turn off a policy already enabled by the administrator.
+	legacyBase := config.DefaultServerConfig()
+	legacyBase.DashboardPwd = "pwd"
+	legacyBase.WireGuardRequireApproval = true
+	legacyDashboard, legacyStore := newDashTest(t, legacyBase)
+	legacyPayload := map[string]any{
+		"bindAddr": "0.0.0.0", "bindPort": 7000,
+		"dashboardAddr": "127.0.0.1", "dashboardPort": 7500,
+		"dashboardUser": "admin", "dashboardPwd": "********", "token": "********",
+		"allowPorts": legacyBase.AllowPorts, "logLevel": "info",
+	}
+	if response := postConfig(t, legacyDashboard, legacyPayload); response.Code != http.StatusOK {
+		t.Fatalf("legacy config update status = %d body=%s", response.Code, response.Body.String())
+	}
+	if !legacyStore.Get().WireGuardRequireApproval {
+		t.Fatal("legacy config update must preserve WireGuard approval policy")
+	}
 }
 
 func TestConfigRejectsInvalidAllowPorts(t *testing.T) {
