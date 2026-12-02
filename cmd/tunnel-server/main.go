@@ -32,16 +32,16 @@ import (
 
 func main() {
 	var (
-		configPath    = flag.String("c", "server.json", "配置文件路径")
-		genConfig     = flag.Bool("gen-config", false, "生成默认配置文件后退出")
-		wireguardHost = flag.String("wireguard-host", "", "与 -gen-config 一起使用：初始化 WireGuard，填写客户端可访问的域名或 IP")
+		configPath     = flag.String("c", "server.json", "配置文件路径")
+		genConfig      = flag.Bool("gen-config", false, "生成默认配置文件后退出")
+		wireguardHost  = flag.String("wireguard-host", "", "与 -gen-config 一起使用：初始化 WireGuard，填写客户端可访问的域名或 IP")
 		setupWireGuard = flag.Bool("setup-wireguard", false, "为现有服务端配置启用 WireGuard；需同时指定 -wireguard-host")
-		bindPort      = flag.Int("port", 0, "客户端接入端口（覆盖配置文件）")
-		dashPort      = flag.Int("dashboard", 0, "面板端口（覆盖配置文件）")
-		dashUser      = flag.String("dashboard-user", "", "面板用户名（覆盖配置文件）")
-		dashPwd       = flag.String("dashboard-pwd", "", "面板密码（覆盖配置文件）")
-		token         = flag.String("token", "", "客户端接入令牌（覆盖配置文件）")
-		logLevel      = flag.String("log-level", "", "日志级别 debug/info/warn/error")
+		bindPort       = flag.Int("port", 0, "客户端接入端口（覆盖配置文件）")
+		dashPort       = flag.Int("dashboard", 0, "面板端口（覆盖配置文件）")
+		dashUser       = flag.String("dashboard-user", "", "面板用户名（覆盖配置文件）")
+		dashPwd        = flag.String("dashboard-pwd", "", "面板密码（覆盖配置文件）")
+		token          = flag.String("token", "", "客户端接入令牌（覆盖配置文件）")
+		logLevel       = flag.String("log-level", "", "日志级别 debug/info/warn/error")
 	)
 	flag.Parse()
 	if *wireguardHost != "" && !*genConfig && !*setupWireGuard {
@@ -68,25 +68,25 @@ func main() {
 	// 控制 TLS 身份和状态文件；必须先停止正在运行的服务。
 	if *setupWireGuard {
 		if _, err := os.Stat(absPath); err != nil {
-			fmt.Fprintf(os.Stderr, "读取现有配置失败: %v\\n请先使用 -gen-config 创建配置文件\\n", err)
+			fmt.Fprintf(os.Stderr, "读取现有配置失败: %v\n请先使用 -gen-config 创建配置文件\n", err)
 			os.Exit(1)
 		}
 		store, err := config.NewStore(absPath, config.DefaultServerConfig)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "读取配置失败: %v\\n", err)
+			fmt.Fprintf(os.Stderr, "读取配置失败: %v\n", err)
 			os.Exit(1)
 		}
 		updated, err := setupExistingWireGuardConfig(absPath, *wireguardHost, store.Get())
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "初始化 WireGuard 配置失败: %v\\n", err)
+			fmt.Fprintf(os.Stderr, "初始化 WireGuard 配置失败: %v\n", err)
 			os.Exit(1)
 		}
 		if err := store.Set(updated); err != nil {
-			fmt.Fprintf(os.Stderr, "保存 WireGuard 配置失败: %v\\n", err)
+			fmt.Fprintf(os.Stderr, "保存 WireGuard 配置失败: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Printf("已为现有服务端配置启用 WireGuard: %s\\n", absPath)
-		fmt.Printf("  接口 %s  Endpoint %s  WAN %s  UDP %d\\n", updated.WireGuardInterface, updated.WireGuardEndpoint, updated.WireGuardWANInterface, updated.WireGuardListenPort)
+		fmt.Printf("已为现有服务端配置启用 WireGuard: %s\n", absPath)
+		fmt.Printf("  接口 %s  Endpoint %s  WAN %s  UDP %d\n", updated.WireGuardInterface, updated.WireGuardEndpoint, updated.WireGuardWANInterface, updated.WireGuardListenPort)
 		fmt.Println("  原有 Token、面板凭据、控制 TLS 路径和 WireGuard 状态路径均已保留。")
 		fmt.Println("  请启动服务并确认 TCP 控制端口与 WireGuard UDP 端口已在防火墙/云安全组放行。")
 		return
