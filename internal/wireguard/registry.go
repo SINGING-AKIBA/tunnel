@@ -22,6 +22,7 @@ var (
 	ErrDuplicate          = errors.New("wireguard device already exists")
 	ErrAddressExhaust     = errors.New("wireguard address pool exhausted")
 	ErrInvalidKey         = errors.New("invalid wireguard public key")
+	ErrInvalidDeviceName  = errors.New("invalid wireguard device name")
 	ErrInvalidAllowed     = errors.New("invalid allowed ips")
 	ErrRevoked            = errors.New("wireguard device is revoked")
 	ErrDeviceDisabled     = errors.New("wireguard device is disabled")
@@ -33,6 +34,7 @@ var (
 
 type Device struct {
 	ID              string
+	Name            string `json:"name,omitempty"`
 	UserID          string
 	PublicKey       string
 	Address4        string
@@ -85,10 +87,11 @@ type State struct {
 // Enrollment 是一次性 WireGuard 设备注册邀请。TokenHash 只用于持久化，
 // 不通过管理 API 返回；明文邀请码仅在创建时返回一次。
 type Enrollment struct {
-	ID        string     `json:"id"`
-	UserID    string     `json:"userId"`
-	DeviceID  string     `json:"deviceId"`
-	TokenHash string     `json:"tokenHash"`
+	ID         string     `json:"id"`
+	UserID     string     `json:"userId"`
+	DeviceID   string     `json:"deviceId"`
+	DeviceName string     `json:"deviceName,omitempty"`
+	TokenHash  string     `json:"tokenHash"`
 	CreatedAt time.Time  `json:"createdAt"`
 	ExpiresAt time.Time  `json:"expiresAt"`
 	UsedAt    *time.Time `json:"usedAt,omitempty"`
@@ -97,10 +100,11 @@ type Enrollment struct {
 
 // EnrollmentView 是面板可见的邀请摘要，不包含邀请码哈希。
 type EnrollmentView struct {
-	ID        string     `json:"id"`
-	UserID    string     `json:"userId"`
-	DeviceID  string     `json:"deviceId"`
-	CreatedAt time.Time  `json:"createdAt"`
+	ID         string     `json:"id"`
+	UserID     string     `json:"userId"`
+	DeviceID   string     `json:"deviceId"`
+	DeviceName string     `json:"deviceName,omitempty"`
+	CreatedAt  time.Time  `json:"createdAt"`
 	ExpiresAt time.Time  `json:"expiresAt"`
 	UsedAt    *time.Time `json:"usedAt,omitempty"`
 	RevokedAt *time.Time `json:"revokedAt,omitempty"`
@@ -220,9 +224,22 @@ func (r *Registry) createDeviceLockedUnpersisted(userID, deviceID, publicKey str
 }
 
 // CreateEnrollment 创建一次性设备注册邀请，并返回明文邀请码。
+// 为兼容旧调用，显式传入的用户/设备 ID 会被保留。
 func (r *Registry) CreateEnrollment(userID, deviceID string, ttl time.Duration) (EnrollmentView, string, error) {
-	if strings.TrimSpace(userID) == "" || strings.TrimSpace(deviceID) == "" {
-		return EnrollmentView{}, "", errors.New("user id and device id are required")
+	return r.CreateEnrollmentWithName(userID, deviceID, "", ttl)
+}
+
+// CreateEnrollmentWithName 在管理员未提供 ID 时安全生成身份标识，
+// 并将设备显示名称、邀请和身份绑定在同一份持久化状态中。
+func (r *Registry) CreateEnrollmentWithName(userID, deviceID, deviceName string, ttl time.Duration) (EnrollmentView, string, error) {
+	userID = strings.TrimSpace(userID)
+	deviceID = strings.TrimSpace(deviceID)
+	deviceName = strings.TrimSpace(deviceName)
+	if deviceName == "" {
+		deviceName = "新设备"
+	}
+	if len([]rune(deviceName)) > 64 {
+		return EnrollmentView{}, "", fmt.Errorf("%w: 最多 64 个字符", ErrInvalidDeviceName)
 	}
 	if ttl <= 0 {
 		ttl = 10 * time.Minute
@@ -239,17 +256,51 @@ func (r *Registry) CreateEnrollment(userID, deviceID string, ttl time.Duration) 
 	if _, err := rand.Read(idRaw); err != nil {
 		return EnrollmentView{}, "", fmt.Errorf("generate enrollment id: %w", err)
 	}
-	now := time.Now().UTC()
-	record := Enrollment{
-		ID: idForEnrollment(idRaw), UserID: strings.TrimSpace(userID), DeviceID: strings.TrimSpace(deviceID),
-		TokenHash: hashEnrollmentToken(code), CreatedAt: now, ExpiresAt: now.Add(ttl),
-	}
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if userID == "" {
+		for attempt := 0; attempt < 4; attempt++ {
+			candidate, err := randomRegistryID("usr")
+			if err != nil {
+				return EnrollmentView{}, "", fmt.Errorf("generate user id: %w", err)
+			}
+			if !r.userIDExistsLocked(candidate) {
+				userID = candidate
+				break
+			}
+		}
+		if userID == "" {
+			return EnrollmentView{}, "", errors.New("failed to allocate a unique wireguard user id")
+		}
+	}
+	if deviceID == "" {
+		for attempt := 0; attempt < 4; attempt++ {
+			candidate, err := randomRegistryID("dev")
+			if err != nil {
+				return EnrollmentView{}, "", fmt.Errorf("generate device id: %w", err)
+			}
+			if !r.deviceIDExistsLocked(candidate) {
+				deviceID = candidate
+				break
+			}
+		}
+		if deviceID == "" {
+			return EnrollmentView{}, "", errors.New("failed to allocate a unique wireguard device id")
+		}
+	}
+	if _, exists := r.state.Devices[deviceID]; exists {
+		return EnrollmentView{}, "", ErrDuplicate
+	}
+	now := time.Now().UTC()
 	for _, existing := range r.state.Enrollments {
-		if existing.DeviceID == record.DeviceID && existing.UsedAt == nil && existing.RevokedAt == nil && time.Now().Before(existing.ExpiresAt) {
+		if existing.DeviceID == deviceID && existing.UsedAt == nil && existing.RevokedAt == nil && now.Before(existing.ExpiresAt) {
 			return EnrollmentView{}, "", ErrDuplicate
 		}
+	}
+	record := Enrollment{
+		ID: idForEnrollment(idRaw), UserID: userID, DeviceID: deviceID, DeviceName: deviceName,
+		TokenHash: hashEnrollmentToken(code), CreatedAt: now, ExpiresAt: now.Add(ttl),
 	}
 	r.state.Enrollments = append(r.state.Enrollments, record)
 	r.auditLocked("enrollment-create", record.DeviceID, record.UserID, true, "")
@@ -258,6 +309,47 @@ func (r *Registry) CreateEnrollment(userID, deviceID string, ttl time.Duration) 
 		return EnrollmentView{}, "", err
 	}
 	return enrollmentView(record), code, nil
+}
+
+func randomRegistryID(prefix string) (string, error) {
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	return prefix + "_" + hex.EncodeToString(raw), nil
+}
+
+func (r *Registry) userIDExistsLocked(userID string) bool {
+	if _, ok := r.state.UserQuotas[userID]; ok {
+		return true
+	}
+	if _, ok := r.state.UserUsage[userID]; ok {
+		return true
+	}
+	for _, device := range r.state.Devices {
+		if device.UserID == userID {
+			return true
+		}
+	}
+	for _, enrollment := range r.state.Enrollments {
+		if enrollment.UserID == userID {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Registry) deviceIDExistsLocked(deviceID string) bool {
+	if _, ok := r.state.Devices[deviceID]; ok {
+		return true
+	}
+	now := time.Now().UTC()
+	for _, enrollment := range r.state.Enrollments {
+		if enrollment.DeviceID == deviceID && enrollment.UsedAt == nil && enrollment.RevokedAt == nil && now.Before(enrollment.ExpiresAt) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Registry) ListEnrollments() []EnrollmentView {
@@ -350,6 +442,7 @@ func (r *Registry) consumeEnrollment(code, userID, deviceID, publicKey, credenti
 			_ = r.saveLocked()
 			return Device{}, false, err
 		}
+		device.Name = item.DeviceName
 		device.DeviceTokenHash = credentialHash
 		r.state.Devices[device.ID] = device
 		now := time.Now().UTC()
@@ -407,7 +500,7 @@ func (r *Registry) AuthenticateDeviceToken(token, publicKey string) (Device, err
 }
 
 func enrollmentView(item Enrollment) EnrollmentView {
-	return EnrollmentView{ID: item.ID, UserID: item.UserID, DeviceID: item.DeviceID, CreatedAt: item.CreatedAt, ExpiresAt: item.ExpiresAt, UsedAt: item.UsedAt, RevokedAt: item.RevokedAt}
+	return EnrollmentView{ID: item.ID, UserID: item.UserID, DeviceID: item.DeviceID, DeviceName: item.DeviceName, CreatedAt: item.CreatedAt, ExpiresAt: item.ExpiresAt, UsedAt: item.UsedAt, RevokedAt: item.RevokedAt}
 }
 
 func hashEnrollmentToken(value string) string {
