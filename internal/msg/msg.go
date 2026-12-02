@@ -123,6 +123,7 @@ type Message struct {
 	WireGuardAddress6         string   `json:"wireguardAddress6,omitempty"`
 	WireGuardKeepaliveSeconds int      `json:"wireguardKeepaliveSeconds,omitempty"`
 	WireGuardOnly             bool     `json:"wireguardOnly,omitempty"`
+	WireGuardApprovalPending  bool     `json:"wireguardApprovalPending,omitempty"`
 
 	// Proxy 配置
 	Proxies []*ProxyConf `json:"proxies,omitempty"`
