@@ -1183,6 +1183,11 @@ func (r *Registry) load() error {
 	defer r.mu.Unlock()
 	r.state = state
 	for id, device := range state.Devices {
+		// States written before approval support represent already-active devices.
+		if device.ApprovalStatus == "" {
+			device.ApprovalStatus = "approved"
+			r.state.Devices[id] = device
+		}
 		if device.RevokedAt == nil {
 			if r.v4 != nil && device.Address4 != "" && !r.v4.claim(device.Address4, id) {
 				return fmt.Errorf("duplicate IPv4 address %q", device.Address4)
