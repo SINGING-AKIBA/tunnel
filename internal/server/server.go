@@ -548,25 +548,25 @@ func (s *Server) handleLogin(conn net.Conn, m *msg.Message) {
 		return
 	}
 	usesWireGuardCredential := hasEnrollment || hasDeviceToken
+	hasGlobalToken := cfg.Token != "" && m.Token == cfg.Token
+	tokenAuthorized := cfg.Token == "" || hasGlobalToken
+	wireguardOnly := usesWireGuardCredential && !hasGlobalToken
 	if usesWireGuardCredential {
+		// Any WireGuard credential is secret material and must be sent over TLS,
+		// even if the same request also carries the legacy global token.
+		if _, ok := conn.(*tls.Conn); !ok {
+			_ = msg.WriteMsg(conn, &msg.Message{
+				Type:  msg.TypeLoginResp,
+				Error: "WireGuard 设备注册必须使用邀请码绑定的 TLS 安全连接，请管理员重新生成邀请码",
+			})
+			_ = conn.Close()
+			return
+		}
 		if err := s.wireGuardReadinessError(cfg); err != nil {
 			_ = msg.WriteMsg(conn, &msg.Message{
 				Type:      msg.TypeLoginResp,
 				Error:     err.Error(),
 				ErrorCode: msg.ErrorCodeWireGuardServerNotReady,
-			})
-			_ = conn.Close()
-			return
-		}
-	}
-	hasGlobalToken := cfg.Token != "" && m.Token == cfg.Token
-	tokenAuthorized := cfg.Token == "" || hasGlobalToken
-	wireguardOnly := usesWireGuardCredential && !hasGlobalToken
-	if wireguardOnly {
-		if _, ok := conn.(*tls.Conn); !ok {
-			_ = msg.WriteMsg(conn, &msg.Message{
-				Type:  msg.TypeLoginResp,
-				Error: "WireGuard 设备注册必须使用邀请码绑定的 TLS 安全连接，请管理员重新生成邀请码",
 			})
 			_ = conn.Close()
 			return
