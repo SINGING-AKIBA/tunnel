@@ -64,7 +64,7 @@ func callDPAPI(data []byte, protect bool) ([]byte, error) {
 		)
 	} else {
 		result, _, callErr = cryptUnprotectDataProc.Call(
-			uintptr(unsafe.Pointer(&input)), 0, 0, 0, 0, 0,
+			uintptr(unsafe.Pointer(&input)), 0, 0, 0, 0,
 			cryptProtectUIForbidden, uintptr(unsafe.Pointer(&output)),
 		)
 	}
@@ -75,9 +75,12 @@ func callDPAPI(data []byte, protect bool) ([]byte, error) {
 		}
 		return nil, fmt.Errorf("Windows DPAPI operation failed: %w", callErr)
 	}
-	if output.pbData == nil || output.cbData == 0 {
+	if output.pbData == nil {
 		return nil, errors.New("Windows DPAPI returned an empty result")
 	}
 	defer localFreeProc.Call(uintptr(unsafe.Pointer(output.pbData)))
+	if output.cbData == 0 {
+		return nil, errors.New("Windows DPAPI returned an empty result")
+	}
 	return append([]byte(nil), unsafe.Slice(output.pbData, int(output.cbData))...), nil
 }
