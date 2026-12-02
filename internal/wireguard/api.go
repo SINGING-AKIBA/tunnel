@@ -282,7 +282,7 @@ func writeRegistryError(w http.ResponseWriter, err error) {
 		status = http.StatusNotFound
 	case errors.Is(err, ErrDuplicate), errors.Is(err, ErrAddressExhaust):
 		status = http.StatusConflict
-	case errors.Is(err, ErrInvalidKey), errors.Is(err, ErrInvalidAllowed):
+	case errors.Is(err, ErrInvalidKey), errors.Is(err, ErrInvalidAllowed), errors.Is(err, ErrInvalidQuota):
 		status = http.StatusBadRequest
 	case errors.Is(err, ErrRevoked):
 		status = http.StatusGone
