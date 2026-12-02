@@ -77,6 +77,9 @@ func TestEnrollWireGuardUsesIdentityBoundToInvitation(t *testing.T) {
 	if device.UserID != "alice" || device.PublicKey != clientPrivate.PublicKey().String() {
 		t.Fatalf("unexpected enrolled device: %+v", device)
 	}
+	if device.ApprovalStatus != "approved" || !device.Enabled || response.WireGuardApprovalPending {
+		t.Fatalf("default invitation flow should auto-approve: device=%+v response=%+v", device, response)
+	}
 	if response.WireGuardDeviceToken == "" {
 		t.Fatal("first enrollment must return a one-time device credential")
 	}
