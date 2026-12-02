@@ -31,20 +31,20 @@ var (
 )
 
 type Device struct {
-	ID            string
-	UserID        string
-	PublicKey     string
-	Address4      string
-	Address6      string
-	AllowedIPs    []string
-	Enabled       bool
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	ID              string
+	UserID          string
+	PublicKey       string
+	Address4        string
+	Address6        string
+	AllowedIPs      []string
+	Enabled         bool
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
 	RevokedAt       *time.Time
 	QuotaDisabledAt *time.Time `json:"quotaDisabledAt,omitempty"`
 	LastHandshake   time.Time
-	ReceiveBytes  uint64
-	TransmitBytes uint64
+	ReceiveBytes    uint64
+	TransmitBytes   uint64
 	// DeviceTokenHash is persisted for device-level reauthentication; cloneDevice
 	// removes it from every management/API snapshot.
 	DeviceTokenHash string `json:"deviceTokenHash,omitempty"`
