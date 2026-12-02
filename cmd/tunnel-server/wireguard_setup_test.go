@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"tunnel/internal/config"
@@ -59,6 +60,9 @@ func TestBuildExistingWireGuardConfigAddsMissingDefaults(t *testing.T) {
 }
 
 func TestEnsureSetupKeyCreates0600AndNeverOverwrites(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not expose POSIX 0600 permission bits")
+	}
 	path := filepath.Join(t.TempDir(), "server.key")
 	if err := ensureSetupKey(path); err != nil {
 		t.Fatal(err)
