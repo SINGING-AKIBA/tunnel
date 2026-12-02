@@ -99,10 +99,12 @@ jobs:
         with:
           node-version: 22
 
-      - name: Check server dashboard JavaScript syntax
+      - name: Check dashboard JavaScript syntax
         run: |
           node --check internal/server/web/app.js
           node --check internal/server/web/qrcode.js
+          node --check internal/client/web/app.js
+          node --check internal/client/web/jsqr.js
 
       - name: Build and verify standalone web panel
         run: |
