@@ -111,6 +111,10 @@ func TestNftScriptUsesValidatedCanonicalInputs(t *testing.T) {
 	if !strings.Contains(script, `oifname "eth0"`) || !strings.Contains(script, "masquerade") {
 		t.Fatalf("script: %s", script)
 	}
+	if !strings.Contains(script, `forward iifname "wg0" oifname "eth0" accept`) ||
+		!strings.Contains(script, `forward iifname "eth0" oifname "wg0" ct state established,related accept`) {
+		t.Fatalf("forwarding rules missing from script: %s", script)
+	}
 	if !strings.Contains(script, "10.240.0.0/16") || !strings.Contains(script, "fd00:240::/48") {
 		t.Fatalf("networks: %s", script)
 	}
