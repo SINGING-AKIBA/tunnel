@@ -305,6 +305,7 @@ func (s *Server) authenticateWireGuardDevice(m *msg.Message, cfg config.ServerCo
 		WireGuardKeepaliveSeconds: 25,
 		WireGuardUserID:           device.UserID,
 		WireGuardDeviceID:         device.ID,
+		WireGuardApprovalPending: device.ApprovalStatus == "pending",
 	}, nil
 }
 
