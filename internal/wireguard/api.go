@@ -351,6 +351,8 @@ func writeRegistryError(w http.ResponseWriter, err error) {
 
 func registryErrorMessage(err error) string {
 	switch {
+	case errors.Is(err, ErrApprovalPending):
+		return "设备等待管理员批准，批准后客户端会自动连接"
 	case errors.Is(err, ErrInvalidKey):
 		return "WireGuard 公钥格式无效：必须是 Base64 编码，解码后恰好为 32 字节"
 	case errors.Is(err, ErrInvalidDeviceName):
