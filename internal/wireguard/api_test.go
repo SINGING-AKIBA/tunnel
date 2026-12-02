@@ -196,7 +196,13 @@ func TestDeviceAPIApprovalWorkflow(t *testing.T) {
 		t.Fatalf("pending device must still verify its public key, got %v", err)
 	}
 
-	handler := NewAPI(registry, func(*http.Request) bool { return true })
+	syncCalls := 0
+	handler := NewAPIWithSyncAndFingerprint(
+		registry,
+		func(*http.Request) bool { return true },
+		func() error { syncCalls++; return nil },
+		func() string { return strings.Repeat("ab", 32) },
+	)
 	request := httptest.NewRequest(http.MethodPatch, "/api/wireguard/devices/"+device.ID,
 		bytes.NewBufferString(`{"approved":true}`))
 	response := httptest.NewRecorder()
@@ -210,6 +216,9 @@ func TestDeviceAPIApprovalWorkflow(t *testing.T) {
 	}
 	if !approved.Enabled || approved.ApprovalStatus != "approved" {
 		t.Fatalf("device was not approved: %+v", approved)
+	}
+	if syncCalls != 1 {
+		t.Fatalf("WireGuard backend sync calls after approval = %d, want 1", syncCalls)
 	}
 	if _, err := registry.AuthenticateDeviceToken(credential, device.PublicKey); err != nil {
 		t.Fatalf("approved device credential should authenticate: %v", err)
@@ -238,6 +247,9 @@ func TestDeviceAPIApprovalWorkflow(t *testing.T) {
 	}
 	if rejected.ApprovalStatus != "rejected" || rejected.RevokedAt == nil || rejected.Enabled {
 		t.Fatalf("device was not rejected and revoked: %+v", rejected)
+	}
+	if syncCalls != 2 {
+		t.Fatalf("WireGuard backend sync calls after rejection = %d, want 2", syncCalls)
 	}
 }
 
