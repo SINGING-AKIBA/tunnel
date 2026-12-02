@@ -26,6 +26,7 @@ var (
 	ErrInvalidAllowed         = errors.New("invalid allowed ips")
 	ErrRevoked                = errors.New("wireguard device is revoked")
 	ErrDeviceDisabled         = errors.New("wireguard device is disabled")
+	ErrApprovalPending        = errors.New("wireguard device is awaiting administrator approval")
 	ErrInvalidDeviceToken     = errors.New("invalid wireguard device credential")
 	ErrInvalidEnrollmentToken = errors.New("invalid wireguard enrollment token")
 	ErrQuotaExceeded          = errors.New("wireguard user quota exceeded")
@@ -35,6 +36,7 @@ var (
 type Device struct {
 	ID              string
 	Name            string `json:"name,omitempty"`
+	ApprovalStatus  string `json:"approvalStatus,omitempty"`
 	UserID          string
 	PublicKey       string
 	Address4        string
@@ -216,7 +218,7 @@ func (r *Registry) createDeviceLockedUnpersisted(userID, deviceID, publicKey str
 		ID: deviceID, UserID: userID, PublicKey: publicKey,
 		Address4: address4, Address6: address6,
 		AllowedIPs: allowedIPs(address4, address6),
-		Enabled:    true, CreatedAt: now, UpdatedAt: now,
+		Enabled: true, ApprovalStatus: "approved", CreatedAt: now, UpdatedAt: now,
 	}
 	r.state.Devices[deviceID] = device
 	r.auditLocked("create", deviceID, userID, true, "")
@@ -423,7 +425,7 @@ func (r *Registry) CleanupExpiredEnrollments(now time.Time) (int, error) {
 // ConsumeEnrollment 校验并一次性消费邀请码，同时创建 WireGuard 设备。
 // Deprecated for client authentication; use ConsumeEnrollmentWithDeviceToken.
 func (r *Registry) ConsumeEnrollment(code, userID, deviceID, publicKey string) (Device, error) {
-	device, _, err := r.consumeEnrollment(code, userID, deviceID, publicKey, "")
+	device, _, err := r.consumeEnrollment(code, userID, deviceID, publicKey, "", false)
 	return device, err
 }
 
@@ -431,19 +433,25 @@ func (r *Registry) ConsumeEnrollment(code, userID, deviceID, publicKey string) (
 // the device and persists only a hash of the newly issued device credential.
 // The plaintext credential is returned exactly once to the registering client.
 func (r *Registry) ConsumeEnrollmentWithDeviceToken(code, userID, deviceID, publicKey string) (Device, string, error) {
+	return r.ConsumeEnrollmentWithDeviceTokenAndApproval(code, userID, deviceID, publicKey, false)
+}
+
+// ConsumeEnrollmentWithDeviceTokenAndApproval binds the server's approval policy
+// to the device at the moment its one-time invitation is consumed.
+func (r *Registry) ConsumeEnrollmentWithDeviceTokenAndApproval(code, userID, deviceID, publicKey string, requireApproval bool) (Device, string, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return Device{}, "", fmt.Errorf("generate device credential: %w", err)
 	}
 	credential := base64.RawURLEncoding.EncodeToString(raw)
-	device, _, err := r.consumeEnrollment(code, userID, deviceID, publicKey, hashEnrollmentToken(credential))
+	device, _, err := r.consumeEnrollment(code, userID, deviceID, publicKey, hashEnrollmentToken(credential), requireApproval)
 	if err != nil {
 		return Device{}, "", err
 	}
 	return device, credential, nil
 }
 
-func (r *Registry) consumeEnrollment(code, userID, deviceID, publicKey, credentialHash string) (Device, bool, error) {
+func (r *Registry) consumeEnrollment(code, userID, deviceID, publicKey, credentialHash string, requireApproval bool) (Device, bool, error) {
 	if err := validatePublicKey(publicKey); err != nil {
 		return Device{}, false, err
 	}
@@ -483,6 +491,10 @@ func (r *Registry) consumeEnrollment(code, userID, deviceID, publicKey, credenti
 			return Device{}, false, err
 		}
 		device.Name = item.DeviceName
+		if requireApproval {
+			device.Enabled = false
+			device.ApprovalStatus = "pending"
+		}
 		device.DeviceTokenHash = credentialHash
 		r.state.Devices[device.ID] = device
 		now := time.Now().UTC()
@@ -516,6 +528,16 @@ func (r *Registry) AuthenticateDeviceToken(token, publicKey string) (Device, err
 		}
 		switch {
 		case device.RevokedAt != nil:
+			r.auditLocked("device-auth", deviceID, device.UserID, false, ErrRevoked.Error())
+			_ = r.saveLocked()
+			return Device{}, ErrRevoked
+		case device.ApprovalStatus == "pending":
+			r.auditLocked("device-auth-pending", deviceID, device.UserID, true, ErrApprovalPending.Error())
+			if err := r.saveLocked(); err != nil {
+				return Device{}, err
+			}
+			return cloneDevice(device), nil
+		case device.ApprovalStatus == "rejected":
 			r.auditLocked("device-auth", deviceID, device.UserID, false, ErrRevoked.Error())
 			_ = r.saveLocked()
 			return Device{}, ErrRevoked
@@ -562,6 +584,12 @@ func (r *Registry) SetEnabled(deviceID string, enabled bool) (Device, error) {
 	if device.RevokedAt != nil {
 		return Device{}, ErrRevoked
 	}
+	if device.ApprovalStatus == "pending" {
+		return Device{}, ErrApprovalPending
+	}
+	if device.ApprovalStatus == "rejected" {
+		return Device{}, ErrRevoked
+	}
 
 	previous := device
 	previousUsage, usageExisted := r.state.UserUsage[device.UserID]
@@ -606,6 +634,75 @@ func (r *Registry) SetEnabled(deviceID string, enabled bool) (Device, error) {
 		r.state.Audit = r.state.Audit[:previousAuditLen]
 		r.state.UpdatedAt = previousUpdatedAt
 		return Device{}, err
+	}
+	return cloneDevice(device), nil
+}
+
+// SetApproval approves or rejects a newly enrolled device.
+func (r *Registry) SetApproval(deviceID string, approved bool) (Device, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	device, ok := r.state.Devices[deviceID]
+	if !ok {
+		return Device{}, ErrNotFound
+	}
+	if device.RevokedAt != nil || device.ApprovalStatus == "rejected" {
+		return Device{}, ErrRevoked
+	}
+	if device.ApprovalStatus == "approved" {
+		if approved {
+			return cloneDevice(device), nil
+		}
+		return Device{}, errors.New("only pending devices can be rejected")
+	}
+	if device.ApprovalStatus != "pending" {
+		return Device{}, errors.New("device has no pending approval")
+	}
+
+	previous := device
+	previousUsage, usageExisted := r.state.UserUsage[device.UserID]
+	previousAuditLen, previousUpdatedAt := len(r.state.Audit), r.state.UpdatedAt
+	now := time.Now().UTC()
+	if approved {
+		if quota, exists := r.state.UserQuotas[device.UserID]; exists {
+			period, err := normalizeQuotaPeriod(quota.Period)
+			if err != nil {
+				return Device{}, err
+			}
+			usage := r.state.UserUsage[device.UserID]
+			periodStart := quotaPeriodStart(now, period)
+			if !usage.PeriodStart.Equal(periodStart) {
+				usage = UserUsage{PeriodStart: periodStart}
+				r.state.UserUsage[device.UserID] = usage
+			}
+			if userQuotaExceeded(usage, quota) {
+				return Device{}, ErrQuotaExceeded
+			}
+		}
+		device.Enabled = true
+		device.ApprovalStatus = "approved"
+		r.auditLocked("device-approve", deviceID, device.UserID, true, "")
+	} else {
+		device.Enabled = false
+		device.ApprovalStatus = "rejected"
+		device.RevokedAt = &now
+		r.auditLocked("device-reject", deviceID, device.UserID, true, "")
+	}
+	device.UpdatedAt = now
+	r.state.Devices[deviceID] = device
+	if err := r.saveLocked(); err != nil {
+		r.state.Devices[deviceID] = previous
+		if usageExisted {
+			r.state.UserUsage[device.UserID] = previousUsage
+		} else {
+			delete(r.state.UserUsage, device.UserID)
+		}
+		r.state.Audit = r.state.Audit[:previousAuditLen]
+		r.state.UpdatedAt = previousUpdatedAt
+		return Device{}, err
+	}
+	if !approved {
+		r.releaseLocked(device)
 	}
 	return cloneDevice(device), nil
 }
