@@ -466,6 +466,22 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "配置解析失败: " + err.Error()})
 			return
 		}
+
+		// Older dashboard/API clients do not know this optional field. Preserve
+		// the current policy when it is omitted instead of silently disabling it.
+		var topLevel map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &topLevel); err == nil {
+			policyFields := topLevel
+			if nested, ok := topLevel["config"]; ok {
+				var nestedFields map[string]json.RawMessage
+				if json.Unmarshal(nested, &nestedFields) == nil {
+					policyFields = nestedFields
+				}
+			}
+			if _, supplied := policyFields["wireguardRequireApproval"]; !supplied {
+				incoming.WireGuardRequireApproval = cur.WireGuardRequireApproval
+			}
+		}
 		if incoming.BindPort <= 0 || incoming.BindPort > 65535 {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bindPort 非法"})
 			return
