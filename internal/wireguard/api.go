@@ -150,9 +150,10 @@ func (a *API) userQuota(w http.ResponseWriter, r *http.Request, userID string) {
 	case http.MethodGet:
 		quota, ok := a.registry.GetQuota(userID)
 		if !ok {
-			quota = UserQuota{}
+			quota = UserQuota{Period: QuotaPeriodLifetime}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"userId": userID, "quota": quota})
+		usage, _ := a.registry.GetUsage(userID)
+		writeJSON(w, http.StatusOK, map[string]any{"userId": userID, "quota": quota, "usage": usage})
 	case http.MethodPut:
 		var request UserQuota
 		if !decodeJSON(w, r, &request) {
@@ -162,7 +163,11 @@ func (a *API) userQuota(w http.ResponseWriter, r *http.Request, userID string) {
 			writeRegistryError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"userId": userID, "quota": request})
+		if !a.syncState(w) {
+			return
+		}
+		quota, _ := a.registry.GetQuota(userID)
+		writeJSON(w, http.StatusOK, map[string]any{"userId": userID, "quota": quota})
 	default:
 		w.Header().Set("Allow", "GET, PUT")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
