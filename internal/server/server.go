@@ -250,8 +250,8 @@ func (s *Server) enrollWireGuard(m *msg.Message, cfg config.ServerConfig) (msg.M
 	if err != nil {
 		return msg.Message{}, err
 	}
-	device, deviceToken, err := s.wireguardRegistry.ConsumeEnrollmentWithDeviceToken(
-		m.WireGuardEnrollmentToken, m.WireGuardUserID, m.WireGuardDeviceID, m.WireGuardPublicKey,
+	device, deviceToken, err := s.wireguardRegistry.ConsumeEnrollmentWithDeviceTokenAndApproval(
+		m.WireGuardEnrollmentToken, m.WireGuardUserID, m.WireGuardDeviceID, m.WireGuardPublicKey, cfg.WireGuardRequireApproval,
 	)
 	if err != nil {
 		return msg.Message{}, err
@@ -271,6 +271,7 @@ func (s *Server) enrollWireGuard(m *msg.Message, cfg config.ServerConfig) (msg.M
 		WireGuardDeviceToken:      deviceToken,
 		WireGuardUserID:           device.UserID,
 		WireGuardDeviceID:         device.ID,
+		WireGuardApprovalPending: device.ApprovalStatus == "pending",
 	}, nil
 }
 
