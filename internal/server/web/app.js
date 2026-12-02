@@ -468,6 +468,87 @@
 
 
   /* ============================================================
+     WireGuard 用户配额
+     ============================================================ */
+  const wireguardQuotaForm = document.getElementById('wireguardQuotaForm');
+  const wireguardQuotaLoadBtn = document.getElementById('wireguardQuotaLoadBtn');
+  const wireguardQuotaUsage = document.getElementById('wireguardQuotaUsage');
+
+  function wireguardQuotaPath(userID) {
+    return '/api/wireguard/users/' + encodeURIComponent(userID);
+  }
+
+  async function loadWireGuardQuota() {
+    const userID = document.getElementById('wireguardQuotaUserID').value.trim();
+    if (!userID) {
+      A.toast('请先填写用户 ID', 'warning');
+      return;
+    }
+    try {
+      const result = await A.api(wireguardQuotaPath(userID));
+      const quota = result.quota || {};
+      const usage = result.usage || {};
+      document.getElementById('wireguardQuotaMaxDevices').value = String(quota.maxDevices || 0);
+      document.getElementById('wireguardQuotaReceive').value = String(quota.maxReceiveBytes || 0);
+      document.getElementById('wireguardQuotaTransmit').value = String(quota.maxTransmitBytes || 0);
+      document.getElementById('wireguardQuotaPeriod').value = quota.period || 'lifetime';
+      const periodStart = usage.periodStart ? new Date(usage.periodStart).toLocaleString() : '累计周期';
+      if (wireguardQuotaUsage) {
+        wireguardQuotaUsage.textContent =
+          '周期起点：' + periodStart +
+          '；接收：' + String(usage.receiveBytes || 0) + ' 字节' +
+          '；发送：' + String(usage.transmitBytes || 0) + ' 字节';
+      }
+    } catch (err) {
+      if (!handleAuthError(err)) A.toast('读取用户配额失败：' + err.message, 'error');
+    }
+  }
+
+  if (wireguardQuotaLoadBtn) {
+    wireguardQuotaLoadBtn.addEventListener('click', loadWireGuardQuota);
+  }
+
+  if (wireguardQuotaForm) {
+    wireguardQuotaForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const userID = document.getElementById('wireguardQuotaUserID').value.trim();
+      const readLimit = (id, label) => {
+        const value = Number(document.getElementById(id).value || 0);
+        if (!Number.isSafeInteger(value) || value < 0) throw new Error(label + '必须是非负安全整数');
+        return value;
+      };
+      if (!userID) {
+        A.toast('用户 ID 不能为空', 'warning');
+        return;
+      }
+      let quota;
+      try {
+        quota = {
+          maxDevices: readLimit('wireguardQuotaMaxDevices', '最大设备数'),
+          maxReceiveBytes: readLimit('wireguardQuotaReceive', '接收流量上限'),
+          maxTransmitBytes: readLimit('wireguardQuotaTransmit', '发送流量上限'),
+          period: document.getElementById('wireguardQuotaPeriod').value
+        };
+      } catch (err) {
+        A.toast(err.message, 'warning');
+        return;
+      }
+      const button = document.getElementById('wireguardQuotaSaveBtn');
+      A.btnLoading(button, true);
+      try {
+        await A.api(wireguardQuotaPath(userID), { method: 'PUT', body: quota });
+        A.toast('用户配额已保存；如已超额，相关设备已停用', 'success');
+        await loadWireGuardQuota();
+        await loadWireGuard();
+      } catch (err) {
+        if (!handleAuthError(err)) A.toast('保存用户配额失败：' + err.message, 'error');
+      } finally {
+        A.btnLoading(button, false);
+      }
+    });
+  }
+
+  /* ============================================================
      配置
      ============================================================ */
   const configForm = document.getElementById('configForm');
