@@ -280,7 +280,7 @@ func banner(cfg config.ServerConfig, panelURL string) {
 	if cfg.WireGuardInterface == "" {
 		fmt.Println(" WireGuard 数据面 未启用（当前普通用户邀请码注册不可用）")
 	} else {
-		fmt.Printf(" WireGuard 配置 接口 %s  Endpoint %s  UDP %d\\n", cfg.WireGuardInterface, cfg.WireGuardEndpoint, cfg.WireGuardListenPort)
+		fmt.Printf(" WireGuard 配置 接口 %s  Endpoint %s  UDP %d\n", cfg.WireGuardInterface, cfg.WireGuardEndpoint, cfg.WireGuardListenPort)
 	}
 	if cfg.AllowPorts != "" {
 		fmt.Printf(" 允许端口    %s\n", cfg.AllowPorts)
