@@ -411,7 +411,16 @@ func (s *Server) startWireGuardStatsPoll() {
 					if peer.LastHandshake.IsZero() {
 						continue
 					}
-					if err := s.wireguardRegistry.RecordPeerStats(peer.PublicKey, peer.LastHandshake, peer.ReceiveBytes, peer.TransmitBytes); err != nil && !errors.Is(err, wireguard.ErrQuotaExceeded) {
+					err := s.wireguardRegistry.RecordPeerStats(peer.PublicKey, peer.LastHandshake, peer.ReceiveBytes, peer.TransmitBytes)
+					if errors.Is(err, wireguard.ErrQuotaExceeded) {
+						// 配额超限会原子禁用该用户的全部设备；立即同步 peer，
+						// 不等待下一轮轮询，避免继续转发超额流量。
+						if syncErr := s.syncWireGuard(s.wireguardRegistry.Snapshot()); syncErr != nil {
+							log.Errorf("配额超限后撤销 WireGuard peer 失败: %v", syncErr)
+						}
+						continue
+					}
+					if err != nil && !errors.Is(err, wireguard.ErrDeviceDisabled) {
 						log.Debugf("保存 WireGuard peer 统计失败: %v", err)
 					}
 				}
