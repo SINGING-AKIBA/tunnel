@@ -225,6 +225,18 @@
         <div id="wireguardBody"></div>
       </div>
 
+      <div class="card" style="margin-top:var(--space-4);padding:0;overflow:hidden">
+        <div class="card__head" style="padding:var(--space-4) var(--space-5)">
+          <div>
+            <div class="card__title">邀请码记录</div>
+            <div class="card__sub">查看已创建、已使用、已撤销和已过期的邀请码；明文邀请码只在创建时显示一次。</div>
+          </div>
+          <div class="topbar__spacer"></div>
+          <button class="btn btn--secondary btn--sm" type="button" id="cleanupWireGuardEnrollmentsBtn">清理过期邀请</button>
+        </div>
+        <div id="wireguardEnrollmentsBody"></div>
+      </div>
+
       <div class="card" style="margin-top:var(--space-4)">
         <details>
           <summary class="card__head" style="cursor:pointer">
