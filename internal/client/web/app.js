@@ -730,6 +730,7 @@
   async function openWireGuardQRScanner() {
     if (!qrScanner) return;
     const requestID = ++qrRequestID;
+    stopWireGuardQRScanner();
     qrScanner.classList.remove('hidden');
     qrScanner.style.display = 'flex';
     qrHint.textContent = '正在请求摄像头权限…';
