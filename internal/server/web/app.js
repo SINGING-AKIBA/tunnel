@@ -325,7 +325,10 @@
       renderWireGuard(list || []);
     } catch (err) {
       wireguardFirst = false;
-      if (handleAuthError(err)) return;
+      if (handleAuthError(err)) {
+          A.progressEnd();
+          return;
+        }
       wireguardBody.innerHTML = A.errorState({
         title: 'WireGuard 设备加载失败',
         desc: '无法读取设备注册表，请确认服务端 WireGuard 控制面已启用',
@@ -339,7 +342,10 @@
         const enrollments = await A.api('/api/wireguard/enrollments');
         renderWireGuardEnrollments(enrollments || []);
       } catch (err) {
-        if (handleAuthError(err)) return;
+        if (handleAuthError(err)) {
+          A.progressEnd();
+          return;
+        }
         wireguardEnrollmentsBody.innerHTML = A.inlineError('邀请码记录加载失败', err.message);
       }
     }
@@ -348,7 +354,10 @@
         const audit = await A.api('/api/wireguard/audit?limit=50');
         renderWireGuardAudit(audit || []);
       } catch (auditError) {
-        if (handleAuthError(auditError)) return;
+        if (handleAuthError(auditError)) {
+          A.progressEnd();
+          return;
+        }
         wireguardAuditBody.innerHTML = A.inlineError('审计记录加载失败', auditError.message);
       }
     }
