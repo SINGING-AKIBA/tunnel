@@ -120,6 +120,13 @@ func TestEnrollmentAPICleansExpiredInvitationsAndKeepsHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, usedCode, err := registry.CreateEnrollmentWithName("", "", "used laptop", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := registry.ConsumeEnrollmentWithDeviceToken(usedCode, "", "", testPublicKeyFor("used-laptop")); err != nil {
+		t.Fatal(err)
+	}
 	time.Sleep(5 * time.Millisecond)
 	handler := NewAPI(registry, func(*http.Request) bool { return true })
 	request := httptest.NewRequest(http.MethodPost, "/api/wireguard/enrollments/cleanup", nil)
@@ -138,8 +145,26 @@ func TestEnrollmentAPICleansExpiredInvitationsAndKeepsHistory(t *testing.T) {
 		t.Fatalf("cleaned count = %d, want 1", result.Cleaned)
 	}
 	items := registry.ListEnrollments()
-	if len(items) != 1 || items[0].ID != view.ID || items[0].RevokedAt == nil {
-		t.Fatalf("cleanup should retain an expired invitation as revoked history: %+v", items)
+	if len(items) != 2 {
+		t.Fatalf("cleanup should retain invitation history, got %d rows", len(items))
+	}
+	var expiredFound, usedFound bool
+	for _, item := range items {
+		if item.ID == view.ID && item.RevokedAt != nil {
+			expiredFound = true
+		}
+		if item.DeviceName == "used laptop" && item.UsedAt != nil && item.RevokedAt == nil {
+			usedFound = true
+		}
+	}
+	if !expiredFound || !usedFound {
+		t.Fatalf("cleanup must revoke only expired unused invitations: %+v", items)
+	}
+	request = httptest.NewRequest(http.MethodPost, "/api/wireguard/enrollments/cleanup", nil)
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"cleaned":0`) {
+		t.Fatalf("cleanup should be idempotent: status=%d body=%s", response.Code, response.Body.String())
 	}
 }
 
