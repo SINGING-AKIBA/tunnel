@@ -62,8 +62,7 @@ func TestLinuxWireGuardVPNEgressNATAndDNS(t *testing.T) {
 
 	child := exec.Command("ip", "netns", "exec", wanNamespace, os.Args[0], "-test.run=^TestWireGuardWANNamespaceService$")
 	child.Env = append(os.Environ(), "TUNNEL_WG_WAN_CHILD=1")
-	var childOutput bytes.Buffer
-	child.Stdout, child.Stderr = &childOutput, &childOutput
+	child.Stdout, child.Stderr = io.Discard, io.Discard
 	if err := child.Start(); err != nil {
 		t.Fatalf("start WAN namespace test service: %v", err)
 	}
@@ -72,7 +71,7 @@ func TestLinuxWireGuardVPNEgressNATAndDNS(t *testing.T) {
 		_ = child.Wait()
 	})
 	if err := waitForTCPService(wireGuardEgressAddress+":"+strconv.Itoa(wireGuardEgressHTTPPort), 5*time.Second); err != nil {
-		t.Fatalf("WAN namespace test service did not start: %v; output=%s", err, childOutput.String())
+		t.Fatalf("WAN namespace test service did not start: %v", err)
 	}
 
 	serverPrivate, err := wgtypes.GeneratePrivateKey()
@@ -106,7 +105,6 @@ func TestLinuxWireGuardVPNEgressNATAndDNS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create WireGuard server backend: %v", err)
 	}
-	defer serverBackend.Close()
 	if err := serverBackend.Sync(registry.Snapshot()); err != nil {
 		t.Fatalf("configure WireGuard server peer: %v", err)
 	}
@@ -118,6 +116,7 @@ func TestLinuxWireGuardVPNEgressNATAndDNS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("enable forwarding and NAT: %v", err)
 	}
+	defer serverBackend.Close()
 	defer networkSnapshot.Restore(context.Background())
 
 	clientBackend, err := wireguard.NewLinuxClientBackend(clientInterface)
