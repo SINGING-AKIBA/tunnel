@@ -289,15 +289,10 @@ func (r *Registry) CreateEnrollmentWithName(userID, deviceID, deviceName string,
 			return EnrollmentView{}, "", errors.New("failed to allocate a unique wireguard device id")
 		}
 	}
-	if _, exists := r.state.Devices[deviceID]; exists {
+	if r.deviceIDExistsLocked(deviceID) {
 		return EnrollmentView{}, "", ErrDuplicate
 	}
 	now := time.Now().UTC()
-	for _, existing := range r.state.Enrollments {
-		if existing.DeviceID == deviceID && existing.UsedAt == nil && existing.RevokedAt == nil && now.Before(existing.ExpiresAt) {
-			return EnrollmentView{}, "", ErrDuplicate
-		}
-	}
 	record := Enrollment{
 		ID: idForEnrollment(idRaw), UserID: userID, DeviceID: deviceID, DeviceName: deviceName,
 		TokenHash: hashEnrollmentToken(code), CreatedAt: now, ExpiresAt: now.Add(ttl),
@@ -343,9 +338,8 @@ func (r *Registry) deviceIDExistsLocked(deviceID string) bool {
 	if _, ok := r.state.Devices[deviceID]; ok {
 		return true
 	}
-	now := time.Now().UTC()
 	for _, enrollment := range r.state.Enrollments {
-		if enrollment.DeviceID == deviceID && enrollment.UsedAt == nil && enrollment.RevokedAt == nil && now.Before(enrollment.ExpiresAt) {
+		if enrollment.DeviceID == deviceID {
 			return true
 		}
 	}
