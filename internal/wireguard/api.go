@@ -329,5 +329,30 @@ func writeRegistryError(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrQuotaExceeded):
 		status = http.StatusTooManyRequests
 	}
-	http.Error(w, err.Error(), status)
+	http.Error(w, registryErrorMessage(err), status)
+}
+
+func registryErrorMessage(err error) string {
+	switch {
+	case errors.Is(err, ErrInvalidKey):
+		return "WireGuard 公钥格式无效：必须是 Base64 编码，解码后恰好为 32 字节"
+	case errors.Is(err, ErrInvalidDeviceName):
+		return "设备名称最多 64 个字符"
+	case errors.Is(err, ErrDuplicate):
+		return "设备 ID 或 WireGuard 公钥已存在"
+	case errors.Is(err, ErrAddressExhaust):
+		return "WireGuard 地址池已耗尽"
+	case errors.Is(err, ErrInvalidAllowed):
+		return "WireGuard Allowed IPs 配置无效"
+	case errors.Is(err, ErrQuotaExceeded):
+		return "用户设备数量或流量配额已超限"
+	case errors.Is(err, ErrInvalidQuota):
+		return "WireGuard 用户配额配置无效"
+	case errors.Is(err, ErrNotFound):
+		return "未找到 WireGuard 设备"
+	case errors.Is(err, ErrRevoked):
+		return "WireGuard 设备已撤销"
+	default:
+		return err.Error()
+	}
 }
