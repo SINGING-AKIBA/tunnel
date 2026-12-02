@@ -67,7 +67,6 @@ func TestEnrollmentAPIRevokesInvitationWhenTLSIdentityUnavailable(t *testing.T) 
 		t.Fatalf("failed TLS invitation must remain auditable and revoked, got %+v", got)
 	}
 }
-\n
 func TestUserQuotaAPIExposesUsageAndRejectsInvalidPeriod(t *testing.T) {
 	registry, err := NewRegistry("", "10.249.2.0/29", "")
 	if err != nil {
@@ -111,7 +110,6 @@ func TestUserQuotaAPIExposesUsageAndRejectsInvalidPeriod(t *testing.T) {
 		t.Fatalf("invalid quota period status = %d body=%s", invalidResponse.Code, invalidResponse.Body.String())
 	}
 }
-\n
 func TestAuditAPIListsNewestEventsWithBoundedLimit(t *testing.T) {
 	registry, err := NewRegistry("", "10.249.3.0/29", "")
 	if err != nil {
