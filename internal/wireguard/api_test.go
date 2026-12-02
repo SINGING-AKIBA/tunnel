@@ -143,6 +143,76 @@ func TestEnrollmentAPICleansExpiredInvitationsAndKeepsHistory(t *testing.T) {
 	}
 }
 
+func TestDeviceAPIApprovalWorkflow(t *testing.T) {
+	registry, err := NewRegistry("", "10.249.9.0/29", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, invitation, err := registry.CreateEnrollment("approval-user", "approval-device", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, credential, err := registry.ConsumeEnrollmentWithDeviceTokenAndApproval(
+		invitation, "", "", testPublicKeyFor("approval-device"), true,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if device.Enabled || device.ApprovalStatus != "pending" {
+		t.Fatalf("new device should await approval: %+v", device)
+	}
+	if _, err := registry.SetEnabled(device.ID, true); !errors.Is(err, ErrApprovalPending) {
+		t.Fatalf("enabling pending device error = %v, want ErrApprovalPending", err)
+	}
+	if _, err := registry.AuthenticateDeviceToken(credential, device.PublicKey); err != nil {
+		t.Fatalf("pending device credential should remain valid while waiting: %v", err)
+	}
+
+	handler := NewAPI(registry, func(*http.Request) bool { return true })
+	request := httptest.NewRequest(http.MethodPatch, "/api/wireguard/devices/"+device.ID,
+		bytes.NewBufferString(`{"approved":true}`))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("approve status = %d body=%s", response.Code, response.Body.String())
+	}
+	approved, err := registry.Get(device.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !approved.Enabled || approved.ApprovalStatus != "approved" {
+		t.Fatalf("device was not approved: %+v", approved)
+	}
+	if _, err := registry.AuthenticateDeviceToken(credential, device.PublicKey); err != nil {
+		t.Fatalf("approved device credential should authenticate: %v", err)
+	}
+
+	_, secondInvitation, err := registry.CreateEnrollment("approval-user", "approval-device-reject", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _, err := registry.ConsumeEnrollmentWithDeviceTokenAndApproval(
+		secondInvitation, "", "", testPublicKeyFor("approval-device-reject"), true,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request = httptest.NewRequest(http.MethodPatch, "/api/wireguard/devices/"+second.ID,
+		bytes.NewBufferString(`{"approved":false}`))
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("reject status = %d body=%s", response.Code, response.Body.String())
+	}
+	rejected, err := registry.Get(second.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rejected.ApprovalStatus != "rejected" || rejected.RevokedAt == nil || rejected.Enabled {
+		t.Fatalf("device was not rejected and revoked: %+v", rejected)
+	}
+}
+
 func TestEnrollmentAPIRejectsOverlongDeviceNameWithHelpfulError(t *testing.T) {
 	registry, err := NewRegistry("", "10.249.6.0/29", "")
 	if err != nil {
