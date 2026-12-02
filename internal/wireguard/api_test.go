@@ -12,6 +12,21 @@ import (
 	"time"
 )
 
+func TestDeviceAPIExplainsInvalidPublicKeyInChinese(t *testing.T) {
+	registry, err := NewRegistry("", "10.249.7.0/29", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := NewAPI(registry, func(*http.Request) bool { return true })
+	request := httptest.NewRequest(http.MethodPost, "/api/wireguard/devices",
+		bytes.NewBufferString(`{"UserID":"alice","DeviceID":"alice-pc","PublicKey":"not-a-wireguard-key"}`))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "公钥格式无效") {
+		t.Fatalf("invalid public key response = %d %q", response.Code, response.Body.String())
+	}
+}
+
 func TestEnrollmentAPIAutoGeneratesIdentitiesAndPersistsDeviceName(t *testing.T) {
 	statePath := filepath.Join(t.TempDir(), "wireguard-state.json")
 	registry, err := NewRegistry(statePath, "10.249.5.0/29", "")
