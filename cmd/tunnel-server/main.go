@@ -77,7 +77,9 @@ func main() {
 			fmt.Fprintf(os.Stderr, "读取配置失败: %v\n", err)
 			os.Exit(1)
 		}
-		updated, err := setupExistingWireGuardConfig(absPath, *wireguardHost, store.Get())
+		previous := store.Get()
+		statePathWasMissing := previous.WireGuardStatePath == ""
+		updated, err := setupExistingWireGuardConfig(absPath, *wireguardHost, previous)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "初始化 WireGuard 配置失败: %v\n", err)
 			os.Exit(1)
@@ -88,7 +90,10 @@ func main() {
 		}
 		fmt.Printf("已为现有服务端配置启用 WireGuard: %s\n", absPath)
 		fmt.Printf("  接口 %s  Endpoint %s  WAN %s  UDP %d\n", updated.WireGuardInterface, updated.WireGuardEndpoint, updated.WireGuardWANInterface, updated.WireGuardListenPort)
-		fmt.Println("  原有 Token、面板凭据、控制 TLS 路径和 WireGuard 状态路径均已保留。")
+		fmt.Println("  原有 Token、面板凭据、控制 TLS 路径和已配置的 WireGuard 状态路径均已保留。")
+		if statePathWasMissing {
+			fmt.Println("  注意：原配置没有 wireguardStatePath，之前的邀请/设备状态未持久化；重启后请重新生成邀请码。")
+		}
 		fmt.Println("  请启动服务并确认 TCP 控制端口与 WireGuard UDP 端口已在防火墙/云安全组放行。")
 		return
 	}
