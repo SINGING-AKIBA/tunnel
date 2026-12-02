@@ -376,6 +376,9 @@ func updateServerSettings(store *config.Store[config.ServerConfig], baseline, in
 		if incoming.Token != "" && incoming.Token != "********" && incoming.Token != baseline.Token {
 			cfg.Token = incoming.Token
 		}
+		if incoming.WireGuardRequireApproval != baseline.WireGuardRequireApproval {
+			cfg.WireGuardRequireApproval = incoming.WireGuardRequireApproval
+		}
 		if incoming.SubDomainHost != baseline.SubDomainHost {
 			cfg.SubDomainHost = incoming.SubDomainHost
 		}
