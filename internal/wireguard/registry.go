@@ -106,12 +106,12 @@ type EnrollmentView struct {
 }
 
 type AuditEvent struct {
-	Time     time.Time
-	Action   string
-	DeviceID string
-	UserID   string
-	Success  bool
-	Reason   string
+	Time     time.Time `json:"time"`
+	Action   string    `json:"action"`
+	DeviceID string    `json:"deviceId,omitempty"`
+	UserID   string    `json:"userId,omitempty"`
+	Success  bool      `json:"success"`
+	Reason   string    `json:"reason,omitempty"`
 }
 
 type Registry struct {
@@ -623,6 +623,23 @@ func (r *Registry) ListQuotas() map[string]UserQuota {
 	result := make(map[string]UserQuota, len(r.state.UserQuotas))
 	for userID, quota := range r.state.UserQuotas {
 		result[userID] = quota
+	}
+	return result
+}
+
+func (r *Registry) ListAudit(limit int) []AuditEvent {
+	if limit <= 0 || limit > 1000 {
+		limit = 100
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	start := len(r.state.Audit) - limit
+	if start < 0 {
+		start = 0
+	}
+	result := make([]AuditEvent, 0, len(r.state.Audit)-start)
+	for i := len(r.state.Audit) - 1; i >= start; i-- {
+		result = append(result, r.state.Audit[i])
 	}
 	return result
 }
