@@ -1,7 +1,7 @@
 # WireGuard 首次连接与普通用户认证契约
 
-状态：核心实现与自动化 CI 已完成；Linux WireGuard 集成验证通过；Windows/macOS/Linux 实机验收及 macOS 正式分发仍未完成
-验证记录：2026-12-01，PR #68；最新代码与 CI 结果以 PR Checks 为准
+状态：普通用户零手填接入、邀请生命周期、二维码扫描和可选管理员审批代码已补齐；本分支 Go 自动化测试尚未获得 GitHub runner 执行；Windows/macOS/Linux 实机验收及 macOS 正式分发仍未完成
+验证记录：历史 Linux WireGuard 集成验证于 2026-12-01 的 PR #68 通过；2026-12-02 PR #75 的 GitHub Actions jobs 在 runner 分配前失败（无 steps/logs），本分支新增 Go 测试尚未执行
 对应任务：Issue #64
 基线：`docs/architecture/wireguard-product.md`
 
@@ -115,8 +115,9 @@
 
 - 普通用户连接表单已移除全局接入令牌；服务端仍为旧反向隧道客户端保留全局令牌。
 - 设备级凭证签发/续期、TLS 证书指纹固定、WireGuard-only 权限隔离、认证限速及凭证保护已实现；对应单元测试通过。
-- 2026-12-01 CI 已通过 `go test ./...`、`go test -race ./...`、`go vet ./...`、`go build ./...`、Linux WireGuard 握手与 VPN backend 集成测试、六种平台/架构交叉构建、原生安装包和 Web/Nginx 校验。
-- Linux WireGuard VPN backend 已通过 CI privileged integration test；仍需在目标生产服务器和真实网络环境复测。
+- 2026-12-01 历史 CI（PR #68）曾通过 `go test ./...`、`go test -race ./...`、`go vet ./...`、`go build ./...`、Linux WireGuard 握手与 VPN backend 集成测试、六种平台/架构交叉构建、原生安装包和 Web/Nginx 校验；这些结果不覆盖 2026-12-02 本分支新增改动。
+- 2026-12-02 PR #75 当前新增了身份自动生成、二维码扫描、邀请管理、过期清理和设备审批测试；当前 GitHub Actions jobs 在 runner 分配前即结束，API 返回 `runner_id=0`、`steps=[]`，无法取得 Go 编译/测试结果。不能把该运行状态当作通过或代码失败。
+- Linux WireGuard VPN backend 已通过 PR #68 的历史 CI privileged integration test；本分支新增审批流程仍需在目标生产服务器和真实网络环境复测。
 - Windows/macOS Wintun/utun backend 与显式应用代理 socket 路由适配已完成交叉编译；仍需 Windows/macOS 实机验证 TUN、路由、权限、断线恢复和卸载。
 - Windows/macOS 全局模式的完整路由、DNS、IPv6 防泄漏和 Kill Switch 尚未达到发布验收标准。
 - 应用代理当前为显式 SOCKS5/HTTP 代理流量绑定 WireGuard 接口；不代表已经支持任意应用的透明按进程代理。
