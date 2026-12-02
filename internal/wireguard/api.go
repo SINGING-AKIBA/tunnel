@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -48,6 +49,10 @@ func (a *API) syncState(w http.ResponseWriter) bool {
 func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !a.authorize(r) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if r.URL.Path == "/api/wireguard/audit" {
+		a.audit(w, r)
 		return
 	}
 	const usersPrefix = "/api/wireguard/users/"
@@ -139,6 +144,27 @@ func (a *API) enrollments(w http.ResponseWriter, r *http.Request, id string) {
 		w.Header().Set("Allow", "GET, POST, DELETE")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+func (a *API) audit(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	limit := 100
+	if value := strings.TrimSpace(r.URL.Query().Get("limit")); value != "" {
+		parsed, err := strconv.Atoi(value)
+		if err != nil || parsed < 1 {
+			http.Error(w, "limit must be an integer between 1 and 1000", http.StatusBadRequest)
+			return
+		}
+		limit = parsed
+		if limit > 1000 {
+			limit = 1000
+		}
+	}
+	writeJSON(w, http.StatusOK, a.registry.ListAudit(limit))
 }
 
 func (a *API) userQuota(w http.ResponseWriter, r *http.Request, userID string) {
