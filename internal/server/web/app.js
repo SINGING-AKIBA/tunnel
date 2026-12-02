@@ -303,6 +303,7 @@
      ============================================================ */
   const wireguardBody = document.getElementById('wireguardBody');
   const wireguardForm = document.getElementById('wireguardDeviceForm');
+  const wireguardAuditBody = document.getElementById('wireguardAuditBody');
   let wireguardFirst = true;
 
   function wgField(device, upper, lower) {
@@ -320,6 +321,14 @@
       const list = await A.api('/api/wireguard/devices');
       wireguardFirst = false;
       renderWireGuard(list || []);
+      if (wireguardAuditBody) {
+        try {
+          const audit = await A.api('/api/wireguard/audit?limit=50');
+          renderWireGuardAudit(audit || []);
+        } catch (auditError) {
+          wireguardAuditBody.innerHTML = A.inlineError('审计记录加载失败', auditError.message);
+        }
+      }
     } catch (err) {
       wireguardFirst = false;
       if (handleAuthError(err)) return;
@@ -373,6 +382,38 @@
       '</tr>';
     }).join('');
     wireguardBody.innerHTML = '<div class="table-wrap"><table class="ui-table"><thead><tr><th>设备</th><th>公钥</th><th>隧道地址</th><th>状态</th><th>操作</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+  }
+
+  function renderWireGuardAudit(events) {
+    if (!wireguardAuditBody) return;
+    if (!events.length) {
+      wireguardAuditBody.innerHTML = A.emptyState({
+        icon: 'activity',
+        title: '暂无审计记录',
+        desc: '设备、邀请码或配额发生变更后会显示在这里。',
+      });
+      return;
+    }
+    const rows = events.map((item) => {
+      const value = (upper, lower) => item[upper] !== undefined ? item[upper] : item[lower];
+      const time = value('Time', 'time');
+      const action = String(value('Action', 'action') || '');
+      const user = String(value('UserID', 'userId') || '—');
+      const device = String(value('DeviceID', 'deviceId') || '—');
+      const success = Boolean(value('Success', 'success'));
+      const reason = String(value('Reason', 'reason') || '');
+      return '<tr>' +
+        '<td class="muted">' + A.escapeHtml(time ? new Date(time).toLocaleString() : '—') + '</td>' +
+        '<td><span class="strong">' + A.escapeHtml(action) + '</span></td>' +
+        '<td>' + A.escapeHtml(user) + '</td>' +
+        '<td class="mono">' + A.escapeHtml(device) + '</td>' +
+        '<td>' + (success ? '<span class="badge badge--success">成功</span>' : '<span class="badge badge--error">失败</span>') +
+          (reason ? '<div class="muted">' + A.escapeHtml(reason) + '</div>' : '') + '</td>' +
+      '</tr>';
+    }).join('');
+    wireguardAuditBody.innerHTML =
+      '<div class="table-wrap"><table class="ui-table"><thead><tr><th>时间</th><th>操作</th><th>用户</th><th>设备</th><th>结果</th></tr></thead><tbody>' +
+      rows + '</tbody></table></div>';
   }
 
   async function mutateWireGuardDevice(deviceID, method, body, successMessage) {
