@@ -111,6 +111,38 @@ func TestEnrollmentAPIAutoGeneratesIdentitiesAndPersistsDeviceName(t *testing.T)
 	}
 }
 
+func TestEnrollmentAPICleansExpiredInvitationsAndKeepsHistory(t *testing.T) {
+	registry, err := NewRegistry(filepath.Join(t.TempDir(), "wireguard-state.json"), "10.249.8.0/29", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, _, err := registry.CreateEnrollmentWithName("", "", "expired laptop", time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * time.Millisecond)
+	handler := NewAPI(registry, func(*http.Request) bool { return true })
+	request := httptest.NewRequest(http.MethodPost, "/api/wireguard/enrollments/cleanup", nil)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("cleanup status = %d body=%s", response.Code, response.Body.String())
+	}
+	var result struct {
+		Cleaned int `json:"cleaned"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Cleaned != 1 {
+		t.Fatalf("cleaned count = %d, want 1", result.Cleaned)
+	}
+	items := registry.ListEnrollments()
+	if len(items) != 1 || items[0].ID != view.ID || items[0].RevokedAt == nil {
+		t.Fatalf("cleanup should retain an expired invitation as revoked history: %+v", items)
+	}
+}
+
 func TestEnrollmentAPIRejectsOverlongDeviceNameWithHelpfulError(t *testing.T) {
 	registry, err := NewRegistry("", "10.249.6.0/29", "")
 	if err != nil {
