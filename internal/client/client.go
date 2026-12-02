@@ -852,11 +852,14 @@ func (c *Client) connectAndRun() error {
 
 	c.setStatus(StatusOnline, "")
 	log.Infof("已连接服务端，runID=%s", c.runID)
-	if c.Config().WireGuardApprovalPending {
+	pendingApproval := c.Config().WireGuardApprovalPending
+	if pendingApproval {
 		c.setWireGuardError(ErrWireGuardApprovalPending)
-		return ErrWireGuardApprovalPending
+		if c.Config().WireGuardOnly {
+			return ErrWireGuardApprovalPending
+		}
 	}
-	if c.Config().WireGuardAutoConnect {
+	if c.Config().WireGuardAutoConnect && !pendingApproval {
 		if err := c.ConnectWireGuard(context.Background()); err != nil {
 			log.Warnf("自动连接 WireGuard 失败: %v", err)
 		}
