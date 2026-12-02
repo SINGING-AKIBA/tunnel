@@ -38,6 +38,7 @@ const (
 )
 
 var ErrWireGuardServerNotReady = errors.New("wireguard server data plane is not ready")
+var ErrWireGuardApprovalPending = errors.New("设备等待管理员批准")
 
 // Client 客户端实例。
 type Client struct {
@@ -200,6 +201,12 @@ func (c *Client) WireGuardStatus() WireGuardStatus {
 		Endpoint:    cfg.WireGuardEndpoint,
 		LastError:   c.wireguardLastErr,
 	}
+	if cfg.WireGuardApprovalPending {
+		status.State = wireguard.ClientPendingApproval
+		if status.LastError == "" {
+			status.LastError = ErrWireGuardApprovalPending.Error()
+		}
+	}
 	if named, ok := backend.(interface{ InterfaceName() string }); ok {
 		if actual := strings.TrimSpace(named.InterfaceName()); actual != "" {
 			status.Interface = actual
@@ -240,6 +247,10 @@ func (c *Client) ConnectWireGuard(ctx context.Context) error {
 	defer c.wireguardOpMu.Unlock()
 
 	cfg := c.Config()
+	if cfg.WireGuardApprovalPending {
+		c.setWireGuardError(ErrWireGuardApprovalPending)
+		return ErrWireGuardApprovalPending
+	}
 	if !cfg.WireGuardEnabled {
 		err := errors.New("WireGuard 客户端未启用")
 		c.setWireGuardError(err)
@@ -777,6 +788,9 @@ func (c *Client) Run() {
 }
 
 func reconnectDelay(retry int, err error) time.Duration {
+	if errors.Is(err, ErrWireGuardApprovalPending) {
+		return 30 * time.Second
+	}
 	if errors.Is(err, ErrWireGuardServerNotReady) {
 		// Server configuration failures are not credential failures. Poll slowly
 		// while the administrator enables the data plane, without retry storms.
@@ -838,6 +852,10 @@ func (c *Client) connectAndRun() error {
 
 	c.setStatus(StatusOnline, "")
 	log.Infof("已连接服务端，runID=%s", c.runID)
+	if c.Config().WireGuardApprovalPending {
+		c.setWireGuardError(ErrWireGuardApprovalPending)
+		return ErrWireGuardApprovalPending
+	}
 	if c.Config().WireGuardAutoConnect {
 		if err := c.ConnectWireGuard(context.Background()); err != nil {
 			log.Warnf("自动连接 WireGuard 失败: %v", err)
@@ -910,6 +928,9 @@ func (c *Client) login(conn net.Conn) error {
 	}
 	if resp.Error != "" {
 		if strings.TrimSpace(cfg.WireGuardDeviceToken) != "" {
+			_ = c.store.Update(func(next *config.ClientConfig) {
+				next.WireGuardApprovalPending = false
+			})
 			if disconnectErr := c.DisconnectWireGuard(context.Background()); disconnectErr != nil {
 				log.Warnf("设备认证失败后清理本地 WireGuard 数据面失败: %v", disconnectErr)
 			}
@@ -946,6 +967,7 @@ func (c *Client) login(conn net.Conn) error {
 				next.WireGuardDeviceID = resp.WireGuardDeviceID
 			}
 			next.WireGuardOnly = resp.WireGuardOnly
+			next.WireGuardApprovalPending = resp.WireGuardApprovalPending
 		}); err != nil {
 			return fmt.Errorf("保存 WireGuard 自动配置失败: %w", err)
 		}
