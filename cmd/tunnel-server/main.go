@@ -6,6 +6,7 @@
 //	tunnel-server -c server.json              # 指定配置文件
 //	tunnel-server -port 7000 -dashboard 7500  # 命令行覆盖
 //	tunnel-server -gen-config -c server.json  # 生成默认配置（随机口令）后退出，已存在则不覆盖
+//	tunnel-server -setup-wireguard -c server.json -wireguard-host vpn.example.com # 为现有配置启用 WireGuard
 //
 // 注意：-gen-config 是布尔开关，配置文件路径要用 -c 指定。
 // 写成「-gen-config server.json」时 server.json 只会被当成多余的位置参数忽略掉，
@@ -34,7 +35,7 @@ func main() {
 	var (
 		configPath     = flag.String("c", "server.json", "配置文件路径")
 		genConfig      = flag.Bool("gen-config", false, "生成默认配置文件后退出")
-		wireguardHost  = flag.String("wireguard-host", "", "与 -gen-config 一起使用：初始化 WireGuard，填写客户端可访问的域名或 IP")
+		wireguardHost  = flag.String("wireguard-host", "", "与 -gen-config 或 -setup-wireguard 一起使用：填写客户端可访问的域名或 IP")
 		setupWireGuard = flag.Bool("setup-wireguard", false, "为现有服务端配置启用 WireGuard；需同时指定 -wireguard-host")
 		bindPort       = flag.Int("port", 0, "客户端接入端口（覆盖配置文件）")
 		dashPort       = flag.Int("dashboard", 0, "面板端口（覆盖配置文件）")
