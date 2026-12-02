@@ -307,3 +307,62 @@ func mustGetDevice(t *testing.T, registry *Registry, id string) Device {
 	}
 	return device
 }
+\n
+func TestQuotaPeriodResetReenablesOnlyQuotaDisabledDevices(t *testing.T) {
+	registry, err := NewRegistry("", "10.243.1.0/28", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.SetQuota("u", UserQuota{MaxReceiveBytes: 10, Period: QuotaPeriodDaily}); err != nil {
+		t.Fatal(err)
+	}
+	publicKey := testPublicKeyFor("period-reset")
+	if _, err := registry.CreateDevice("u", "quota-device", publicKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.RecordPeerStats(publicKey, time.Now(), 11, 0); !errors.Is(err, ErrQuotaExceeded) {
+		t.Fatalf("expected quota exceeded, got %v", err)
+	}
+	device, err := registry.Get("quota-device")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if device.Enabled || device.QuotaDisabledAt == nil {
+		t.Fatalf("quota exceeded device must carry quota disable marker: %+v", device)
+	}
+	if _, err := registry.SetEnabled("quota-device", true); !errors.Is(err, ErrQuotaExceeded) {
+		t.Fatalf("manual re-enable must respect active quota, got %v", err)
+	}
+
+	nextPeriod := quotaPeriodStart(time.Now(), QuotaPeriodDaily).Add(24 * time.Hour)
+	changed, err := registry.ResetExpiredQuotas(nextPeriod)
+	if err != nil || !changed {
+		t.Fatalf("reset expired quota = changed:%v err:%v", changed, err)
+	}
+	device, err = registry.Get("quota-device")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !device.Enabled || device.QuotaDisabledAt != nil {
+		t.Fatalf("quota-disabled device should be re-enabled after reset: %+v", device)
+	}
+	usage, ok := registry.GetUsage("u")
+	if !ok || usage.ReceiveBytes != 0 || !usage.PeriodStart.Equal(nextPeriod) {
+		t.Fatalf("quota usage was not reset: %+v found=%v", usage, ok)
+	}
+
+	if _, err := registry.SetEnabled("quota-device", false); err != nil {
+		t.Fatal(err)
+	}
+	changed, err = registry.ResetExpiredQuotas(nextPeriod.Add(24 * time.Hour))
+	if err != nil || !changed {
+		t.Fatalf("second quota reset = changed:%v err:%v", changed, err)
+	}
+	device, err = registry.Get("quota-device")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if device.Enabled {
+		t.Fatal("a manually disabled device must not be re-enabled by quota reset")
+	}
+}
