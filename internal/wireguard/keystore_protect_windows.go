@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	dpapiKeyPrefix         = "TUNNEL-DPAPI-V1\x00"
+	dpapiKeyPrefix          = "TUNNEL-DPAPI-V1\x00"
 	cryptProtectUIForbidden = 0x1
 )
 
@@ -22,11 +22,11 @@ type dataBlob struct {
 }
 
 var (
-	crypt32DLL               = syscall.NewLazyDLL("crypt32.dll")
-	cryptProtectDataProc     = crypt32DLL.NewProc("CryptProtectData")
-	cryptUnprotectDataProc   = crypt32DLL.NewProc("CryptUnprotectData")
-	kernel32DLL              = syscall.NewLazyDLL("kernel32.dll")
-	localFreeProc            = kernel32DLL.NewProc("LocalFree")
+	crypt32DLL             = syscall.NewLazyDLL("crypt32.dll")
+	cryptProtectDataProc   = crypt32DLL.NewProc("CryptProtectData")
+	cryptUnprotectDataProc = crypt32DLL.NewProc("CryptUnprotectData")
+	kernel32DLL            = syscall.NewLazyDLL("kernel32.dll")
+	localFreeProc          = kernel32DLL.NewProc("LocalFree")
 )
 
 func protectKeyMaterial(data []byte) ([]byte, error) {
