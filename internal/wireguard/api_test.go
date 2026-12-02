@@ -111,3 +111,34 @@ func TestUserQuotaAPIExposesUsageAndRejectsInvalidPeriod(t *testing.T) {
 		t.Fatalf("invalid quota period status = %d body=%s", invalidResponse.Code, invalidResponse.Body.String())
 	}
 }
+\n
+func TestAuditAPIListsNewestEventsWithBoundedLimit(t *testing.T) {
+	registry, err := NewRegistry("", "10.249.3.0/29", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registry.CreateDevice("alice", "laptop", testPublicKeyFor("audit")); err != nil {
+		t.Fatal(err)
+	}
+	handler := NewAPI(registry, func(*http.Request) bool { return true })
+	request := httptest.NewRequest(http.MethodGet, "/api/wireguard/audit?limit=10", nil)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("audit list status = %d body=%s", response.Code, response.Body.String())
+	}
+	var events []AuditEvent
+	if err := json.Unmarshal(response.Body.Bytes(), &events); err != nil {
+		t.Fatal(err)
+	}
+	if len(events) == 0 || events[0].Action != "create" || events[0].UserID != "alice" {
+		t.Fatalf("unexpected audit history: %+v", events)
+	}
+
+	invalid := httptest.NewRequest(http.MethodGet, "/api/wireguard/audit?limit=zero", nil)
+	invalidResponse := httptest.NewRecorder()
+	handler.ServeHTTP(invalidResponse, invalid)
+	if invalidResponse.Code != http.StatusBadRequest {
+		t.Fatalf("invalid audit limit status = %d", invalidResponse.Code)
+	}
+}
