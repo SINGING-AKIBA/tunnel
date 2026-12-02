@@ -303,6 +303,7 @@
      ============================================================ */
   const wireguardBody = document.getElementById('wireguardBody');
   const wireguardForm = document.getElementById('wireguardDeviceForm');
+  const wireguardAuditBody = document.getElementById('wireguardAuditBody');
   let wireguardFirst = true;
 
   function wgField(device, upper, lower) {
@@ -320,6 +321,14 @@
       const list = await A.api('/api/wireguard/devices');
       wireguardFirst = false;
       renderWireGuard(list || []);
+      if (wireguardAuditBody) {
+        try {
+          const audit = await A.api('/api/wireguard/audit?limit=50');
+          renderWireGuardAudit(audit || []);
+        } catch (auditError) {
+          wireguardAuditBody.innerHTML = A.inlineError('审计记录加载失败', auditError.message);
+        }
+      }
     } catch (err) {
       wireguardFirst = false;
       if (handleAuthError(err)) return;
@@ -373,6 +382,38 @@
       '</tr>';
     }).join('');
     wireguardBody.innerHTML = '<div class="table-wrap"><table class="ui-table"><thead><tr><th>设备</th><th>公钥</th><th>隧道地址</th><th>状态</th><th>操作</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+  }
+
+  function renderWireGuardAudit(events) {
+    if (!wireguardAuditBody) return;
+    if (!events.length) {
+      wireguardAuditBody.innerHTML = A.emptyState({
+        icon: 'activity',
+        title: '暂无审计记录',
+        desc: '设备、邀请码或配额发生变更后会显示在这里。',
+      });
+      return;
+    }
+    const rows = events.map((item) => {
+      const value = (upper, lower) => item[upper] !== undefined ? item[upper] : item[lower];
+      const time = value('Time', 'time');
+      const action = String(value('Action', 'action') || '');
+      const user = String(value('UserID', 'userId') || '—');
+      const device = String(value('DeviceID', 'deviceId') || '—');
+      const success = Boolean(value('Success', 'success'));
+      const reason = String(value('Reason', 'reason') || '');
+      return '<tr>' +
+        '<td class="muted">' + A.escapeHtml(time ? new Date(time).toLocaleString() : '—') + '</td>' +
+        '<td><span class="strong">' + A.escapeHtml(action) + '</span></td>' +
+        '<td>' + A.escapeHtml(user) + '</td>' +
+        '<td class="mono">' + A.escapeHtml(device) + '</td>' +
+        '<td>' + (success ? '<span class="badge badge--success">成功</span>' : '<span class="badge badge--error">失败</span>') +
+          (reason ? '<div class="muted">' + A.escapeHtml(reason) + '</div>' : '') + '</td>' +
+      '</tr>';
+    }).join('');
+    wireguardAuditBody.innerHTML =
+      '<div class="table-wrap"><table class="ui-table"><thead><tr><th>时间</th><th>操作</th><th>用户</th><th>设备</th><th>结果</th></tr></thead><tbody>' +
+      rows + '</tbody></table></div>';
   }
 
   async function mutateWireGuardDevice(deviceID, method, body, successMessage) {
@@ -466,6 +507,87 @@
     });
   }
 
+
+  /* ============================================================
+     WireGuard 用户配额
+     ============================================================ */
+  const wireguardQuotaForm = document.getElementById('wireguardQuotaForm');
+  const wireguardQuotaLoadBtn = document.getElementById('wireguardQuotaLoadBtn');
+  const wireguardQuotaUsage = document.getElementById('wireguardQuotaUsage');
+
+  function wireguardQuotaPath(userID) {
+    return '/api/wireguard/users/' + encodeURIComponent(userID);
+  }
+
+  async function loadWireGuardQuota() {
+    const userID = document.getElementById('wireguardQuotaUserID').value.trim();
+    if (!userID) {
+      A.toast('请先填写用户 ID', 'warning');
+      return;
+    }
+    try {
+      const result = await A.api(wireguardQuotaPath(userID));
+      const quota = result.quota || {};
+      const usage = result.usage || {};
+      document.getElementById('wireguardQuotaMaxDevices').value = String(quota.maxDevices || 0);
+      document.getElementById('wireguardQuotaReceive').value = String(quota.maxReceiveBytes || 0);
+      document.getElementById('wireguardQuotaTransmit').value = String(quota.maxTransmitBytes || 0);
+      document.getElementById('wireguardQuotaPeriod').value = quota.period || 'lifetime';
+      const periodStart = usage.periodStart ? new Date(usage.periodStart).toLocaleString() : '累计周期';
+      if (wireguardQuotaUsage) {
+        wireguardQuotaUsage.textContent =
+          '周期起点：' + periodStart +
+          '；接收：' + String(usage.receiveBytes || 0) + ' 字节' +
+          '；发送：' + String(usage.transmitBytes || 0) + ' 字节';
+      }
+    } catch (err) {
+      if (!handleAuthError(err)) A.toast('读取用户配额失败：' + err.message, 'error');
+    }
+  }
+
+  if (wireguardQuotaLoadBtn) {
+    wireguardQuotaLoadBtn.addEventListener('click', loadWireGuardQuota);
+  }
+
+  if (wireguardQuotaForm) {
+    wireguardQuotaForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const userID = document.getElementById('wireguardQuotaUserID').value.trim();
+      const readLimit = (id, label) => {
+        const value = Number(document.getElementById(id).value || 0);
+        if (!Number.isSafeInteger(value) || value < 0) throw new Error(label + '必须是非负安全整数');
+        return value;
+      };
+      if (!userID) {
+        A.toast('用户 ID 不能为空', 'warning');
+        return;
+      }
+      let quota;
+      try {
+        quota = {
+          maxDevices: readLimit('wireguardQuotaMaxDevices', '最大设备数'),
+          maxReceiveBytes: readLimit('wireguardQuotaReceive', '接收流量上限'),
+          maxTransmitBytes: readLimit('wireguardQuotaTransmit', '发送流量上限'),
+          period: document.getElementById('wireguardQuotaPeriod').value
+        };
+      } catch (err) {
+        A.toast(err.message, 'warning');
+        return;
+      }
+      const button = document.getElementById('wireguardQuotaSaveBtn');
+      A.btnLoading(button, true);
+      try {
+        await A.api(wireguardQuotaPath(userID), { method: 'PUT', body: quota });
+        A.toast('用户配额已保存；如已超额，相关设备已停用', 'success');
+        await loadWireGuardQuota();
+        await loadWireGuard();
+      } catch (err) {
+        if (!handleAuthError(err)) A.toast('保存用户配额失败：' + err.message, 'error');
+      } finally {
+        A.btnLoading(button, false);
+      }
+    });
+  }
 
   /* ============================================================
      配置

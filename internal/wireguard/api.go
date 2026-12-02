@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -48,6 +49,10 @@ func (a *API) syncState(w http.ResponseWriter) bool {
 func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !a.authorize(r) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if r.URL.Path == "/api/wireguard/audit" {
+		a.audit(w, r)
 		return
 	}
 	const usersPrefix = "/api/wireguard/users/"
@@ -141,6 +146,27 @@ func (a *API) enrollments(w http.ResponseWriter, r *http.Request, id string) {
 	}
 }
 
+func (a *API) audit(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	limit := 100
+	if value := strings.TrimSpace(r.URL.Query().Get("limit")); value != "" {
+		parsed, err := strconv.Atoi(value)
+		if err != nil || parsed < 1 {
+			http.Error(w, "limit must be an integer between 1 and 1000", http.StatusBadRequest)
+			return
+		}
+		limit = parsed
+		if limit > 1000 {
+			limit = 1000
+		}
+	}
+	writeJSON(w, http.StatusOK, a.registry.ListAudit(limit))
+}
+
 func (a *API) userQuota(w http.ResponseWriter, r *http.Request, userID string) {
 	if userID == "" || strings.Contains(userID, "/") {
 		http.NotFound(w, r)
@@ -150,9 +176,10 @@ func (a *API) userQuota(w http.ResponseWriter, r *http.Request, userID string) {
 	case http.MethodGet:
 		quota, ok := a.registry.GetQuota(userID)
 		if !ok {
-			quota = UserQuota{}
+			quota = UserQuota{Period: QuotaPeriodLifetime}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"userId": userID, "quota": quota})
+		usage, _ := a.registry.GetUsage(userID)
+		writeJSON(w, http.StatusOK, map[string]any{"userId": userID, "quota": quota, "usage": usage})
 	case http.MethodPut:
 		var request UserQuota
 		if !decodeJSON(w, r, &request) {
@@ -162,7 +189,11 @@ func (a *API) userQuota(w http.ResponseWriter, r *http.Request, userID string) {
 			writeRegistryError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"userId": userID, "quota": request})
+		if !a.syncState(w) {
+			return
+		}
+		quota, _ := a.registry.GetQuota(userID)
+		writeJSON(w, http.StatusOK, map[string]any{"userId": userID, "quota": quota})
 	default:
 		w.Header().Set("Allow", "GET, PUT")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -277,7 +308,7 @@ func writeRegistryError(w http.ResponseWriter, err error) {
 		status = http.StatusNotFound
 	case errors.Is(err, ErrDuplicate), errors.Is(err, ErrAddressExhaust):
 		status = http.StatusConflict
-	case errors.Is(err, ErrInvalidKey), errors.Is(err, ErrInvalidAllowed):
+	case errors.Is(err, ErrInvalidKey), errors.Is(err, ErrInvalidAllowed), errors.Is(err, ErrInvalidQuota):
 		status = http.StatusBadRequest
 	case errors.Is(err, ErrRevoked):
 		status = http.StatusGone

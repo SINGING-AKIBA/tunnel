@@ -402,6 +402,13 @@ func (s *Server) startWireGuardStatsPoll() {
 			case <-s.closeCh:
 				return
 			case <-ticker.C:
+				if changed, resetErr := s.wireguardRegistry.ResetExpiredQuotas(time.Now()); resetErr != nil {
+					log.Errorf("重置 WireGuard 周期配额失败: %v", resetErr)
+				} else if changed {
+					if syncErr := s.syncWireGuard(s.wireguardRegistry.Snapshot()); syncErr != nil {
+						log.Errorf("周期配额重置后恢复 WireGuard peer 失败: %v", syncErr)
+					}
+				}
 				stats, err := backend.PeerStats()
 				if err != nil {
 					log.Debugf("读取 WireGuard peer 统计失败: %v", err)
@@ -411,7 +418,16 @@ func (s *Server) startWireGuardStatsPoll() {
 					if peer.LastHandshake.IsZero() {
 						continue
 					}
-					if err := s.wireguardRegistry.RecordPeerStats(peer.PublicKey, peer.LastHandshake, peer.ReceiveBytes, peer.TransmitBytes); err != nil && !errors.Is(err, wireguard.ErrQuotaExceeded) {
+					err := s.wireguardRegistry.RecordPeerStats(peer.PublicKey, peer.LastHandshake, peer.ReceiveBytes, peer.TransmitBytes)
+					if errors.Is(err, wireguard.ErrQuotaExceeded) {
+						// 配额超限会原子禁用该用户的全部设备；立即同步 peer，
+						// 不等待下一轮轮询，避免继续转发超额流量。
+						if syncErr := s.syncWireGuard(s.wireguardRegistry.Snapshot()); syncErr != nil {
+							log.Errorf("配额超限后撤销 WireGuard peer 失败: %v", syncErr)
+						}
+						continue
+					}
+					if err != nil && !errors.Is(err, wireguard.ErrDeviceDisabled) {
 						log.Debugf("保存 WireGuard peer 统计失败: %v", err)
 					}
 				}
