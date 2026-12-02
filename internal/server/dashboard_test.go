@@ -152,7 +152,6 @@ func TestConfigRejectsInvalidAllowPorts(t *testing.T) {
 	}
 }
 
-
 func TestWireGuardManagementRoutesMounted(t *testing.T) {
 	cfg := config.DefaultServerConfig()
 	cfg.DashboardUser = "admin"
