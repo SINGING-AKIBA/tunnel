@@ -173,6 +173,7 @@ func TestLinuxWireGuardVPNBackend(t *testing.T) {
 			t.Fatalf("server did not report simultaneous peer %s: %+v", publicKey, stats)
 		}
 	}
+}
 
 // TestLinuxWireGuardVPNClientNamespace is executed in a child process inside
 // an isolated network namespace by TestLinuxWireGuardVPNBackend.
