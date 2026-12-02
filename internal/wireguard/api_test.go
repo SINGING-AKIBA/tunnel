@@ -2,6 +2,7 @@ package wireguard
 
 import (
 	"bytes"
+	"errors"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -138,5 +139,29 @@ func TestAuditAPIListsNewestEventsWithBoundedLimit(t *testing.T) {
 	handler.ServeHTTP(invalidResponse, invalid)
 	if invalidResponse.Code != http.StatusBadRequest {
 		t.Fatalf("invalid audit limit status = %d", invalidResponse.Code)
+	}
+}
+
+func TestEnrollmentAPIDoesNotCreateInvitationWhenDataPlaneNotReady(t *testing.T) {
+	registry, err := NewRegistry("", "10.249.4.0/29", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := NewAPIWithReadiness(
+		registry,
+		func(*http.Request) bool { return true },
+		nil,
+		func() string { return strings.Repeat("ab", 32) },
+		func() error { return errors.New("WireGuard 服务端数据面未启用") },
+	)
+	request := httptest.NewRequest(http.MethodPost, "/api/wireguard/enrollments",
+		bytes.NewBufferString(`{"userId":"alice","deviceId":"alice-laptop","ttlSeconds":600}`))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("not-ready enrollment status = %d body=%s", response.Code, response.Body.String())
+	}
+	if got := registry.ListEnrollments(); len(got) != 0 {
+		t.Fatalf("server must not issue invitations before data plane is ready: %+v", got)
 	}
 }
