@@ -307,7 +307,6 @@ func mustGetDevice(t *testing.T, registry *Registry, id string) Device {
 	}
 	return device
 }
-\n
 func TestQuotaPeriodResetReenablesOnlyQuotaDisabledDevices(t *testing.T) {
 	registry, err := NewRegistry("", "10.243.1.0/28", "")
 	if err != nil {
