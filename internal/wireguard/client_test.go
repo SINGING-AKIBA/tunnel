@@ -90,7 +90,6 @@ func TestFileKeyStoreUsesRestrictedAtomicFile(t *testing.T) {
 	}
 }
 
-
 func TestFileKeyStoreMigratesLegacyPlaintextOnWindows(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows DPAPI migration test")
