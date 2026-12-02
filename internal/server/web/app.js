@@ -375,22 +375,33 @@
       const address6 = String(wgField(device, 'Address6', 'address6') || '—');
       const enabled = Boolean(wgField(device, 'Enabled', 'enabled'));
       const revoked = Boolean(wgField(device, 'RevokedAt', 'revokedAt'));
-      const status = revoked
-        ? '<span class="badge badge--error"><span class="badge__dot"></span>已撤销</span>'
-        : enabled
-          ? '<span class="badge badge--success"><span class="badge__dot"></span>启用</span>'
-          : '<span class="badge badge--warning"><span class="badge__dot"></span>已停用</span>';
+      const approval = String(wgField(device, 'ApprovalStatus', 'approvalStatus') || 'approved');
+      const pending = approval === 'pending';
+      const rejected = approval === 'rejected';
+      const status = pending
+        ? '<span class="badge badge--warning"><span class="badge__dot"></span>待批准</span>'
+        : rejected
+          ? '<span class="badge badge--error"><span class="badge__dot"></span>已拒绝</span>'
+          : revoked
+            ? '<span class="badge badge--error"><span class="badge__dot"></span>已撤销</span>'
+            : enabled
+              ? '<span class="badge badge--success"><span class="badge__dot"></span>启用</span>'
+              : '<span class="badge badge--warning"><span class="badge__dot"></span>已停用</span>';
       const actionDisabled = revoked ? ' disabled' : '';
+      const actions = pending
+        ? '<button class="btn btn--primary btn--sm" data-wg-action="approve" data-wg-id="' + A.escapeHtml(id) + '">批准</button> ' +
+          '<button class="btn btn--ghost-danger btn--sm" data-wg-action="reject" data-wg-id="' + A.escapeHtml(id) + '">拒绝</button>'
+        : revoked
+          ? '<span class="muted">—</span>'
+          : '<button class="btn btn--secondary btn--sm" data-wg-action="toggle" data-wg-id="' + A.escapeHtml(id) + '"' + actionDisabled + '>' + (enabled ? '停用' : '启用') + '</button> ' +
+            '<button class="btn btn--secondary btn--sm" data-wg-action="rotate" data-wg-id="' + A.escapeHtml(id) + '"' + actionDisabled + '>轮换公钥</button> ' +
+            '<button class="btn btn--ghost-danger btn--sm" data-wg-action="revoke" data-wg-id="' + A.escapeHtml(id) + '">撤销</button>';
       return '<tr>' +
         '<td><div class="strong">' + A.escapeHtml(name) + '</div><div class="muted mono">' + A.escapeHtml(id) + '</div><div class="muted">' + A.escapeHtml(user) + '</div></td>' +
         '<td><div class="mono" style="font-size:11px;max-width:260px;overflow:hidden;text-overflow:ellipsis">' + A.escapeHtml(publicKey) + '</div></td>' +
         '<td><div class="mono">' + A.escapeHtml(address4) + '</div><div class="mono muted">' + A.escapeHtml(address6) + '</div></td>' +
         '<td>' + status + '</td>' +
-        '<td style="white-space:nowrap">' +
-          '<button class="btn btn--secondary btn--sm" data-wg-action="toggle" data-wg-id="' + A.escapeHtml(id) + '"' + actionDisabled + '>' + (enabled ? '停用' : '启用') + '</button> ' +
-          '<button class="btn btn--secondary btn--sm" data-wg-action="rotate" data-wg-id="' + A.escapeHtml(id) + '"' + actionDisabled + '>轮换公钥</button> ' +
-          '<button class="btn btn--ghost-danger btn--sm" data-wg-action="revoke" data-wg-id="' + A.escapeHtml(id) + '"' + (revoked ? ' disabled' : '') + '>撤销</button>' +
-        '</td>' +
+        '<td style="white-space:nowrap">' + actions + '</td>' +
       '</tr>';
     }).join('');
     wireguardBody.innerHTML = '<div class="table-wrap"><table class="ui-table"><thead><tr><th>设备</th><th>公钥</th><th>隧道地址</th><th>状态</th><th>操作</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
@@ -491,7 +502,11 @@
       if (!button || button.disabled) return;
       const deviceID = button.dataset.wgId;
       const action = button.dataset.wgAction;
-      if (action === 'toggle') {
+      if (action === 'approve') {
+        mutateWireGuardDevice(deviceID, 'PATCH', { approved: true }, '设备已批准，客户端将在下次重连时自动接入');
+      } else if (action === 'reject' && window.confirm('拒绝后该设备凭证将失效，确认继续吗？')) {
+        mutateWireGuardDevice(deviceID, 'PATCH', { approved: false }, '设备注册已拒绝');
+      } else if (action === 'toggle') {
         const enable = button.textContent.trim() === '启用';
         mutateWireGuardDevice(deviceID, 'PATCH', { enabled: enable }, enable ? '设备已启用' : '设备已停用');
       } else if (action === 'rotate') {
