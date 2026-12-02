@@ -116,8 +116,8 @@ func TestLinuxWireGuardVPNEgressNATAndDNS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("enable forwarding and NAT: %v", err)
 	}
-	defer serverBackend.Close()
 	defer networkSnapshot.Restore(context.Background())
+	defer serverBackend.Close()
 
 	clientBackend, err := wireguard.NewLinuxClientBackend(clientInterface)
 	if err != nil {
