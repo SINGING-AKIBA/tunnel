@@ -25,7 +25,8 @@ var (
 	ErrInvalidAllowed     = errors.New("invalid allowed ips")
 	ErrRevoked            = errors.New("wireguard device is revoked")
 	ErrDeviceDisabled     = errors.New("wireguard device is disabled")
-	ErrInvalidDeviceToken = errors.New("invalid wireguard device credential")
+	ErrInvalidDeviceToken     = errors.New("invalid wireguard device credential")
+	ErrInvalidEnrollmentToken = errors.New("invalid wireguard enrollment token")
 	ErrQuotaExceeded      = errors.New("wireguard user quota exceeded")
 	ErrInvalidQuota       = errors.New("invalid wireguard quota")
 )
@@ -341,7 +342,7 @@ func (r *Registry) consumeEnrollment(code, userID, deviceID, publicKey, credenti
 		if reason != "" {
 			r.auditLocked("enrollment-consume", item.DeviceID, item.UserID, false, reason)
 			_ = r.saveLocked()
-			return Device{}, false, errors.New("enrollment token expired, revoked, mismatched or already used")
+			return Device{}, false, fmt.Errorf("%w: %s", ErrInvalidEnrollmentToken, reason)
 		}
 
 		device, err := r.createDeviceLockedUnpersisted(item.UserID, item.DeviceID, publicKey)
@@ -364,7 +365,7 @@ func (r *Registry) consumeEnrollment(code, userID, deviceID, publicKey, credenti
 	}
 	r.auditLocked("enrollment-consume", "", "", false, "invalid enrollment token")
 	_ = r.saveLocked()
-	return Device{}, false, errors.New("invalid enrollment token")
+	return Device{}, false, ErrInvalidEnrollmentToken
 }
 
 // AuthenticateDeviceToken authenticates a previously enrolled device using

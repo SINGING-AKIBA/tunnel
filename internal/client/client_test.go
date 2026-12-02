@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"path/filepath"
@@ -309,5 +310,45 @@ func TestNotifyReloadClosesActiveControlConnection(t *testing.T) {
 	_ = peer.SetReadDeadline(time.Now().Add(time.Second))
 	if _, err := peer.Read(make([]byte, 1)); err == nil {
 		t.Fatal("active control connection should be closed to unblock readLoop")
+	}
+}
+
+func TestLoginReturnsTypedWireGuardServerNotReadyError(t *testing.T) {
+	cli := newClientForLifecycleTest(t)
+	keyPath := filepath.Join(t.TempDir(), "client.key")
+	if err := cli.store.Set(config.ClientConfig{
+		ServerAddr: "server.example", ServerPort: 7000,
+		WireGuardPrivateKeyPath: keyPath,
+		WireGuardEnrollmentToken: "invite-code",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	clientConn, peer := net.Pipe()
+	defer clientConn.Close()
+	defer peer.Close()
+	serverDone := make(chan error, 1)
+	go func() {
+		if _, err := msg.ReadMsg(peer); err != nil {
+			serverDone <- err
+			return
+		}
+		serverDone <- msg.WriteMsg(peer, &msg.Message{
+			Type: msg.TypeLoginResp,
+			Error: "WireGuard 服务端数据面未启用",
+			ErrorCode: msg.ErrorCodeWireGuardServerNotReady,
+		})
+	}()
+	err := cli.login(clientConn)
+	if !errors.Is(err, ErrWireGuardServerNotReady) {
+		t.Fatalf("login error = %v, want ErrWireGuardServerNotReady", err)
+	}
+	if err := <-serverDone; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReconnectDelaySlowsDownForWireGuardServerReadinessErrors(t *testing.T) {
+	if got := reconnectDelay(1, ErrWireGuardServerNotReady); got != 30*time.Second {
+		t.Fatalf("server-not-ready retry delay = %s, want 30s", got)
 	}
 }

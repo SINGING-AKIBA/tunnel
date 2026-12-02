@@ -151,6 +151,25 @@ systemd 服务都使用专用 `tunnel` 账户，服务单元通过
 默认放行需求为 TCP 7000 和 UDP 51820，请在主机防火墙及云安全组放行这两个端口。
 管理面板仅监听本机。已有配置文件时，初始化会拒绝覆盖，可指定新的配置路径单独试用。
 
+### 为已有服务端配置启用 WireGuard
+
+如果服务器已经在运行旧版 Tunnel，且已有 `server.json`，**不要再次执行 `-gen-config`**：
+它会拒绝覆盖；另建默认配置再替换也可能改变全局令牌、面板密码或 TLS 身份。
+
+先停止服务，并在 systemd 的 `WorkingDirectory`（通常是 `/opt/tunnel`）下执行：
+
+```bash
+sudo systemctl stop tunnel-server
+cd /opt/tunnel
+sudo -u tunnel ./tunnel-server -setup-wireguard -c /opt/tunnel/server.json -wireguard-host vpn.example.com
+sudo systemctl start tunnel-server
+journalctl -u tunnel-server -n 50 --no-pager
+```
+
+该命令只补齐/启用 WireGuard 数据面配置，保留现有全局 Token、面板凭据、控制 TLS 证书路径、已配置的设备状态文件路径和已存在的服务端私钥；私钥文件不存在时才生成新密钥，已存在时只校验、不覆盖。若此前没有配置 WireGuard 私钥，会在配置文件旁生成 `server.json.wireguard.key`，权限为 `0600`。
+
+如果原配置没有 `wireguardStatePath`，旧版本运行期间创建的邀请码/设备状态没有持久化，重启后需要重新生成邀请码。若原配置已有状态路径，命令会保留它。重启后确认日志没有 WireGuard 初始化错误，并确认云安全组及主机防火墙放行控制 TCP 端口和 `wireguardListenPort` 对应的 UDP 端口。已有邀请码绑定原控制 TLS 证书指纹；保留原 TLS 路径和状态文件时无需重新签发。
+
 ### 客户端自动注册 WireGuard
 
 服务端启动 WireGuard 数据面并配置 `wireguardEndpoint` 后，打开服务端面板的

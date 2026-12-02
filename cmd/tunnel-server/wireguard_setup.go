@@ -18,6 +18,130 @@ import (
 	"tunnel/internal/config"
 )
 
+// setupExistingWireGuardConfig upgrades an existing server configuration without
+// rotating its global token, dashboard credentials, TLS identity, or registry state.
+func setupExistingWireGuardConfig(path, host string, cfg config.ServerConfig) (config.ServerConfig, error) {
+	if runtime.GOOS != "linux" {
+		return config.ServerConfig{}, errors.New("WireGuard 服务端初始化需要 Linux")
+	}
+	host = strings.TrimSpace(host)
+	if net.ParseIP(host) == nil && !validWireGuardHostname(host) {
+		return config.ServerConfig{}, errors.New("请填写客户端可访问的域名或 IP，不含协议和端口")
+	}
+	if _, err := exec.LookPath("nft"); err != nil {
+		return config.ServerConfig{}, errors.New("请先安装 nftables，WireGuard 出口 NAT 需要 nft")
+	}
+
+	wanInterface := strings.TrimSpace(cfg.WireGuardWANInterface)
+	if wanInterface == "" {
+		routes, err := exec.Command("ip", "-j", "-4", "route", "get", "1.1.1.1").Output()
+		if err != nil {
+			return config.ServerConfig{}, fmt.Errorf("识别 IPv4 出口网卡失败，请确认已安装 iproute2 且有默认路由: %w", err)
+		}
+		var result []struct {
+			Device string `json:"dev"`
+		}
+		if err := json.Unmarshal(routes, &result); err != nil {
+			return config.ServerConfig{}, fmt.Errorf("解析 IPv4 路由失败: %w", err)
+		}
+		if len(result) != 1 || result[0].Device == "" || result[0].Device == "lo" {
+			return config.ServerConfig{}, errors.New("未找到可用的 IPv4 出口网卡")
+		}
+		wanInterface = result[0].Device
+	}
+
+	updated, err := buildExistingWireGuardConfig(path, host, wanInterface, cfg)
+	if err != nil {
+		return config.ServerConfig{}, err
+	}
+	if err := ensureSetupKey(updated.WireGuardPrivateKeyPath); err != nil {
+		return config.ServerConfig{}, fmt.Errorf("准备 WireGuard 服务端私钥失败: %w", err)
+	}
+	return updated, nil
+}
+
+// buildExistingWireGuardConfig applies only WireGuard settings and deliberately
+// preserves existing credentials, TLS paths, pools, and state-file locations.
+func buildExistingWireGuardConfig(path, host, wanInterface string, cfg config.ServerConfig) (config.ServerConfig, error) {
+	host = strings.TrimSpace(host)
+	wanInterface = strings.TrimSpace(wanInterface)
+	if net.ParseIP(host) == nil && !validWireGuardHostname(host) {
+		return config.ServerConfig{}, errors.New("请填写客户端可访问的域名或 IP，不含协议和端口")
+	}
+	if wanInterface == "" || wanInterface == "lo" {
+		return config.ServerConfig{}, errors.New("WireGuard WAN 出口网卡无效")
+	}
+	if cfg.WireGuardListenPort == 0 {
+		cfg.WireGuardListenPort = 51820
+	}
+	if cfg.WireGuardListenPort < 1 || cfg.WireGuardListenPort > 65535 {
+		return config.ServerConfig{}, fmt.Errorf("WireGuard UDP 端口必须在 1-65535 之间，当前为 %d", cfg.WireGuardListenPort)
+	}
+	if strings.TrimSpace(cfg.WireGuardInterface) == "" {
+		cfg.WireGuardInterface = "wg-tunnel-srv"
+	}
+	if strings.TrimSpace(cfg.WireGuardPrivateKeyPath) == "" {
+		cfg.WireGuardPrivateKeyPath = path + ".wireguard.key"
+	}
+	if strings.TrimSpace(cfg.WireGuardStatePath) == "" {
+		cfg.WireGuardStatePath = path + ".wireguard-state.json"
+	}
+	if strings.TrimSpace(cfg.WireGuardIPv4Pool) == "" {
+		cfg.WireGuardIPv4Pool = "10.240.1.0/24"
+	}
+	if strings.TrimSpace(cfg.WireGuardIPv4Address) == "" {
+		cfg.WireGuardIPv4Address = "10.240.0.1/16"
+	}
+	cfg.WireGuardEndpoint = net.JoinHostPort(host, strconv.Itoa(cfg.WireGuardListenPort))
+	cfg.WireGuardWANInterface = wanInterface
+	cfg.WireGuardEnableForwarding = true
+	cfg.WireGuardEnableNAT = true
+	return cfg, nil
+}
+
+// ensureSetupKey creates a server private key only when the configured path is
+// absent. Existing keys are validated and never overwritten.
+func ensureSetupKey(path string) error {
+	if strings.TrimSpace(path) == "" {
+		return errors.New("WireGuard 服务端私钥路径不能为空")
+	}
+	if _, err := os.Lstat(path); err == nil {
+		return checkSetupKey(path)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	key, err := wgtypes.GeneratePrivateKey()
+	if err != nil {
+		return err
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return checkSetupKey(path)
+	}
+	if err != nil {
+		return err
+	}
+	if err := file.Chmod(0o600); err != nil {
+		_ = file.Close()
+		_ = os.Remove(path)
+		return err
+	}
+	if _, err := fmt.Fprintln(file, key.String()); err != nil {
+		_ = file.Close()
+		_ = os.Remove(path)
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		_ = os.Remove(path)
+		return err
+	}
+	return file.Close()
+}
+
 func initializeWireGuardConfig(path, host string, cfg config.ServerConfig) error {
 	if runtime.GOOS != "linux" {
 		return errors.New("WireGuard 服务端初始化需要 Linux")

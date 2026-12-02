@@ -14,6 +14,7 @@ type API struct {
 	authorize   func(*http.Request) bool
 	sync        func(State) error
 	fingerprint func() string
+	ready       func() error
 }
 
 func NewAPI(registry *Registry, authorize func(*http.Request) bool) http.Handler {
@@ -29,10 +30,16 @@ func NewAPIWithSync(registry *Registry, authorize func(*http.Request) bool, sync
 // NewAPIWithSyncAndFingerprint binds each new invitation to the control-plane
 // TLS certificate so the client can authenticate the server before sending it.
 func NewAPIWithSyncAndFingerprint(registry *Registry, authorize func(*http.Request) bool, syncFn func(State) error, fingerprint func() string) http.Handler {
+	return NewAPIWithReadiness(registry, authorize, syncFn, fingerprint, nil)
+}
+
+// NewAPIWithReadiness prevents enrollment invitations from being issued while
+// the server-side WireGuard data plane is not ready.
+func NewAPIWithReadiness(registry *Registry, authorize func(*http.Request) bool, syncFn func(State) error, fingerprint func() string, ready func() error) http.Handler {
 	if authorize == nil {
 		authorize = func(*http.Request) bool { return false }
 	}
-	return &API{registry: registry, authorize: authorize, sync: syncFn, fingerprint: fingerprint}
+	return &API{registry: registry, authorize: authorize, sync: syncFn, fingerprint: fingerprint, ready: ready}
 }
 
 func (a *API) syncState(w http.ResponseWriter) bool {
@@ -97,6 +104,12 @@ func (a *API) enrollments(w http.ResponseWriter, r *http.Request, id string) {
 		if id != "" {
 			http.NotFound(w, r)
 			return
+		}
+		if a.ready != nil {
+			if err := a.ready(); err != nil {
+				http.Error(w, err.Error(), http.StatusServiceUnavailable)
+				return
+			}
 		}
 		var request struct {
 			UserID     string `json:"userId"`
