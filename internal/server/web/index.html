@@ -365,6 +365,10 @@
               <div class="field__hint">客户端需配置相同 token 才能接入；保持 ******** 表示不修改</div>
             </div>
             <div class="field">
+              <label class="field__label"><input type="checkbox" id="cfgWireGuardRequireApproval"> 新 WireGuard 设备需要管理员批准</label>
+              <div class="field__hint">开启后，用户注册成功但不会立即获得 VPN 通行权限；管理员在设备列表中批准后才会连接。关闭则使用邀请码自动批准。</div>
+            </div>
+            <div class="field">
               <label class="field__label" for="cfgSubDomainHost">子域名根域</label>
               <input class="input input--mono" id="cfgSubDomainHost" placeholder="example.com">
               <div class="field__hint">启用 HTTP 域名路由时填写，如 example.com</div>
