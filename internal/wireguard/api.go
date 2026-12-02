@@ -271,6 +271,7 @@ func (a *API) device(w http.ResponseWriter, r *http.Request, deviceID string) {
 		writeJSON(w, http.StatusOK, device)
 	case http.MethodPatch:
 		var request struct {
+			Approved  *bool  `json:"approved"`
 			Enabled   *bool  `json:"enabled"`
 			PublicKey string `json:"publicKey"`
 		}
@@ -281,12 +282,14 @@ func (a *API) device(w http.ResponseWriter, r *http.Request, deviceID string) {
 			device Device
 			err    error
 		)
-		if request.PublicKey != "" {
+		if request.Approved != nil {
+			device, err = a.registry.SetApproval(deviceID, *request.Approved)
+		} else if request.PublicKey != "" {
 			device, err = a.registry.RotateKey(deviceID, request.PublicKey)
 		} else if request.Enabled != nil {
 			device, err = a.registry.SetEnabled(deviceID, *request.Enabled)
 		} else {
-			http.Error(w, "enabled or publicKey is required", http.StatusBadRequest)
+			http.Error(w, "approved, enabled or publicKey is required", http.StatusBadRequest)
 			return
 		}
 		if err != nil {
@@ -334,7 +337,7 @@ func writeRegistryError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, ErrDuplicate), errors.Is(err, ErrAddressExhaust):
+	case errors.Is(err, ErrDuplicate), errors.Is(err, ErrApprovalPending), errors.Is(err, ErrAddressExhaust):
 		status = http.StatusConflict
 	case errors.Is(err, ErrInvalidKey), errors.Is(err, ErrInvalidDeviceName), errors.Is(err, ErrInvalidAllowed), errors.Is(err, ErrInvalidQuota):
 		status = http.StatusBadRequest
