@@ -402,6 +402,13 @@ func (s *Server) startWireGuardStatsPoll() {
 			case <-s.closeCh:
 				return
 			case <-ticker.C:
+				if changed, resetErr := s.wireguardRegistry.ResetExpiredQuotas(time.Now()); resetErr != nil {
+					log.Errorf("重置 WireGuard 周期配额失败: %v", resetErr)
+				} else if changed {
+					if syncErr := s.syncWireGuard(s.wireguardRegistry.Snapshot()); syncErr != nil {
+						log.Errorf("周期配额重置后恢复 WireGuard peer 失败: %v", syncErr)
+					}
+				}
 				stats, err := backend.PeerStats()
 				if err != nil {
 					log.Debugf("读取 WireGuard peer 统计失败: %v", err)
