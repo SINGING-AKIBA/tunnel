@@ -30,9 +30,18 @@ func (s *FileKeyStore) Load() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	value := strings.TrimSpace(string(data))
+	plain, legacy, err := unprotectKeyMaterial(data)
+	if err != nil {
+		return "", fmt.Errorf("decrypt stored private key: %w", err)
+	}
+	value := strings.TrimSpace(string(plain))
 	if value == "" {
 		return "", errors.New("stored private key is empty")
+	}
+	if legacy {
+		if err := s.Save(value); err != nil {
+			return "", fmt.Errorf("migrate legacy plaintext private key to protected storage: %w", err)
+		}
 	}
 	return value, nil
 }
@@ -41,6 +50,10 @@ func (s *FileKeyStore) Save(value string) error {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return errors.New("private key is empty")
+	}
+	protected, err := protectKeyMaterial([]byte(value))
+	if err != nil {
+		return fmt.Errorf("protect private key: %w", err)
 	}
 	dir := filepath.Dir(s.path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -56,7 +69,7 @@ func (s *FileKeyStore) Save(value string) error {
 		_ = f.Close()
 		return err
 	}
-	if _, err := f.WriteString(value + "\n"); err != nil {
+	if _, err := f.Write(protected); err != nil {
 		_ = f.Close()
 		return err
 	}

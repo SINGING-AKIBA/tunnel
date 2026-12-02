@@ -1,10 +1,12 @@
 package wireguard
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -72,10 +74,43 @@ func TestFileKeyStoreUsesRestrictedAtomicFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if runtime.GOOS == "windows" {
+		stored, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(stored, []byte("private-key")) {
+			t.Fatal("Windows private key must be DPAPI-protected at rest")
+		}
+	} else if info.Mode().Perm() != 0o600 {
 		t.Fatalf("mode %o", info.Mode().Perm())
 	}
 	if err := store.Delete(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestFileKeyStoreMigratesLegacyPlaintextOnWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows DPAPI migration test")
+	}
+	path := filepath.Join(t.TempDir(), "legacy.key")
+	if err := os.WriteFile(path, []byte("legacy-private-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewFileKeyStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := store.Load()
+	if err != nil || value != "legacy-private-key" {
+		t.Fatalf("load legacy key %q: %v", value, err)
+	}
+	stored, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(stored, []byte("legacy-private-key")) {
+		t.Fatal("legacy plaintext key was not migrated to DPAPI storage")
 	}
 }

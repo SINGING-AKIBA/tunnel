@@ -18,10 +18,13 @@ import (
 )
 
 const (
-	wireGuardServerInterface = "wg-tunnel-srv"
-	wireGuardClientInterface = "wg-tunnel-cli"
-	wireGuardServerAddress   = "10.250.0.254"
-	wireGuardClientAddress   = "10.250.0.1"
+	wireGuardServerInterface  = "wg-tunnel-srv"
+	wireGuardClientInterface  = "wg-tunnel-cli"
+	wireGuardClient2Interface = "wg-tun-cli2"
+	wireGuardServerAddress    = "10.250.0.254"
+	wireGuardServerAddress2   = "10.251.0.254"
+	wireGuardClientAddress    = "10.250.0.1"
+	wireGuardClientAddress2   = "10.250.0.2"
 )
 
 func TestLinuxWireGuardVPNBackend(t *testing.T) {
@@ -75,6 +78,10 @@ func TestLinuxWireGuardVPNBackend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	clientPrivate2, err := wgtypes.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
 	statePath := filepath.Join(t.TempDir(), "wireguard-state.json")
 	registry, err := wireguard.NewRegistry(statePath, "10.250.0.0/24", "")
 	if err != nil {
@@ -87,6 +94,13 @@ func TestLinuxWireGuardVPNBackend(t *testing.T) {
 	if device.Address4 != wireGuardClientAddress {
 		t.Fatalf("unexpected allocated client address %q", device.Address4)
 	}
+	device2, err := registry.CreateDevice("integration-user", "integration-client-2", clientPrivate2.PublicKey().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if device2.Address4 != wireGuardClientAddress2 {
+		t.Fatalf("unexpected second client address %q", device2.Address4)
+	}
 
 	privatePath := filepath.Join(t.TempDir(), "server.key")
 	if err := os.WriteFile(privatePath, []byte(serverPrivate.String()+"\n"), 0o600); err != nil {
@@ -97,12 +111,12 @@ func TestLinuxWireGuardVPNBackend(t *testing.T) {
 		InterfaceName:  wireGuardServerInterface,
 		PrivateKeyPath: privatePath,
 		ListenPort:     listenPort,
-		Addresses:      []string{wireGuardServerAddress + "/24"},
+		Addresses:      []string{wireGuardServerAddress + "/24", wireGuardServerAddress2 + "/24"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer serverBackend.Close()
+	defer func() { _ = serverBackend.Close() }()
 	if err := serverBackend.Sync(registry.Snapshot()); err != nil {
 		t.Fatal(err)
 	}
@@ -122,6 +136,8 @@ func TestLinuxWireGuardVPNBackend(t *testing.T) {
 		"TUNNEL_WG_SERVER_PUBLIC_KEY="+serverPrivate.PublicKey().String(),
 		"TUNNEL_WG_SERVER_ENDPOINT="+endpoint,
 		"TUNNEL_WG_CLIENT_ADDRESS="+device.Address4,
+		"TUNNEL_WG_CLIENT2_PRIVATE_KEY="+clientPrivate2.String(),
+		"TUNNEL_WG_CLIENT2_ADDRESS="+device2.Address4,
 	)
 	output, err := child.CombinedOutput()
 	if err != nil {
@@ -137,17 +153,65 @@ func TestLinuxWireGuardVPNBackend(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read server peer statistics: %v", err)
 	}
+	expectedPeers := map[string]bool{
+		clientPrivate.PublicKey().String():  false,
+		clientPrivate2.PublicKey().String(): false,
+	}
 	for _, peer := range stats {
-		if peer.PublicKey != clientPrivate.PublicKey().String() {
+		if _, expected := expectedPeers[peer.PublicKey]; !expected {
 			continue
 		}
 		if peer.LastHandshake.IsZero() || peer.ReceiveBytes == 0 || peer.TransmitBytes == 0 {
-			t.Fatalf("WireGuard data plane did not transfer packets in both directions: %+v", peer)
+			t.Fatalf("WireGuard peer did not transfer packets in both directions: %+v", peer)
 		}
-		t.Logf("WireGuard handshake=%s received=%d sent=%d", peer.LastHandshake.UTC().Format(time.RFC3339), peer.ReceiveBytes, peer.TransmitBytes)
-		return
+		expectedPeers[peer.PublicKey] = true
+		t.Logf("WireGuard peer=%s handshake=%s received=%d sent=%d",
+			peer.PublicKey, peer.LastHandshake.UTC().Format(time.RFC3339), peer.ReceiveBytes, peer.TransmitBytes)
 	}
-	t.Fatalf("server did not report the registered client peer: %+v", stats)
+	for publicKey, seen := range expectedPeers {
+		if !seen {
+			t.Fatalf("server did not report simultaneous peer %s: %+v", publicKey, stats)
+		}
+	}
+
+	// Simulate a service restart: restore the durable registry and rebuild the
+	// kernel interface from the same state, then verify both peers are present.
+	if err := serverBackend.Close(); err != nil {
+		t.Fatalf("close WireGuard backend before restart: %v", err)
+	}
+	restoredRegistry, err := wireguard.NewRegistry(statePath, "10.250.0.0/24", "")
+	if err != nil {
+		t.Fatalf("restore WireGuard registry after restart: %v", err)
+	}
+	serverBackend, err = wireguard.NewBackend(wireguard.BackendConfig{
+		InterfaceName:  wireGuardServerInterface,
+		PrivateKeyPath: privatePath,
+		ListenPort:     listenPort,
+		Addresses:      []string{wireGuardServerAddress + "/24", wireGuardServerAddress2 + "/24"},
+	})
+	if err != nil {
+		t.Fatalf("recreate WireGuard backend after restart: %v", err)
+	}
+	if err := serverBackend.Sync(restoredRegistry.Snapshot()); err != nil {
+		t.Fatalf("restore peers after restart: %v", err)
+	}
+	peers := requireWireGuardCommand(t, "wg", "show", wireGuardServerInterface, "peers")
+	if !strings.Contains(peers, clientPrivate.PublicKey().String()) ||
+		!strings.Contains(peers, clientPrivate2.PublicKey().String()) {
+		t.Fatalf("server restart did not restore both peers: %q", peers)
+	}
+
+	if err := restoredRegistry.Revoke("integration-client-2"); err != nil {
+		t.Fatalf("revoke second WireGuard peer: %v", err)
+	}
+	if err := serverBackend.Sync(restoredRegistry.Snapshot()); err != nil {
+		t.Fatalf("sync revoked WireGuard peer: %v", err)
+	}
+	peers = requireWireGuardCommand(t, "wg", "show", wireGuardServerInterface, "peers")
+	if strings.Contains(peers, clientPrivate2.PublicKey().String()) ||
+		!strings.Contains(peers, clientPrivate.PublicKey().String()) {
+		t.Fatalf("peer revocation did not preserve isolation: %q", peers)
+	}
 }
 
 // TestLinuxWireGuardVPNClientNamespace is executed in a child process inside
@@ -157,21 +221,24 @@ func TestLinuxWireGuardVPNClientNamespace(t *testing.T) {
 		t.Skip("executed only inside the isolated WireGuard client namespace")
 	}
 	privateKey := os.Getenv("TUNNEL_WG_CLIENT_PRIVATE_KEY")
+	privateKey2 := os.Getenv("TUNNEL_WG_CLIENT2_PRIVATE_KEY")
 	serverKey := os.Getenv("TUNNEL_WG_SERVER_PUBLIC_KEY")
 	endpoint := os.Getenv("TUNNEL_WG_SERVER_ENDPOINT")
 	address := os.Getenv("TUNNEL_WG_CLIENT_ADDRESS")
-	if privateKey == "" || serverKey == "" || endpoint == "" || address != wireGuardClientAddress {
+	address2 := os.Getenv("TUNNEL_WG_CLIENT2_ADDRESS")
+	if privateKey == "" || privateKey2 == "" || serverKey == "" || endpoint == "" ||
+		address != wireGuardClientAddress || address2 != wireGuardClientAddress2 {
 		t.Fatal("isolated WireGuard client test received incomplete configuration")
 	}
 
-	backend, err := wireguard.NewLinuxClientBackend(wireGuardClientInterface)
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	backend1, err := wireguard.NewLinuxClientBackend(wireGuardClientInterface)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer backend.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	if err := backend.Connect(ctx, wireguard.ClientConfig{
+	defer backend1.Close()
+	if err := backend1.Connect(ctx, wireguard.ClientConfig{
 		InterfaceName: wireGuardClientInterface,
 		PrivateKey:    privateKey,
 		ServerKey:     serverKey,
@@ -182,19 +249,41 @@ func TestLinuxWireGuardVPNClientNamespace(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-
-	route, err := runWireGuardCommand("ip", "route", "get", wireGuardServerAddress)
-	if err != nil || !strings.Contains(route, "dev "+wireGuardClientInterface) {
-		t.Fatalf("Linux client backend did not install the AllowedIPs route: err=%v route=%q", err, route)
+	route1, err := runWireGuardCommand("ip", "route", "get", wireGuardServerAddress)
+	if err != nil || !strings.Contains(route1, "dev "+wireGuardClientInterface) {
+		t.Fatalf("first peer route is incorrect: err=%v route=%q", err, route1)
 	}
-	ping, err := exec.CommandContext(ctx, "ping", "-I", wireGuardClientInterface, "-c", "1", "-W", "5", wireGuardServerAddress).CombinedOutput()
+	ping1, err := exec.CommandContext(ctx, "ping", "-I", wireGuardClientInterface, "-c", "1", "-W", "5", wireGuardServerAddress).CombinedOutput()
 	if err != nil {
-		t.Fatalf("ping WireGuard server through isolated tunnel: %v\n%s\nclient wg:\n%s\nclient routes:\n%s",
-			err, ping,
-			commandOutput("wg", "show", wireGuardClientInterface),
-			commandOutput("ip", "-4", "route", "show", "table", "all"))
+		t.Fatalf("first peer VPN ping failed: %v\n%s", err, ping1)
 	}
-	t.Logf("VPN data path ping succeeded: %s", strings.TrimSpace(string(ping)))
+
+	backend2, err := wireguard.NewLinuxClientBackend(wireGuardClient2Interface)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend2.Close()
+	if err := backend2.Connect(ctx, wireguard.ClientConfig{
+		InterfaceName: wireGuardClient2Interface,
+		PrivateKey:    privateKey2,
+		ServerKey:     serverKey,
+		Endpoint:      endpoint,
+		AllowedIPs:    []string{wireGuardServerAddress2 + "/32"},
+		Address4:      address2 + "/32",
+		Keepalive:     time.Second,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	route2, err := runWireGuardCommand("ip", "route", "get", wireGuardServerAddress2)
+	if err != nil || !strings.Contains(route2, "dev "+wireGuardClient2Interface) {
+		t.Fatalf("second peer route is incorrect: err=%v route=%q", err, route2)
+	}
+	ping2, err := exec.CommandContext(ctx, "ping", "-I", wireGuardClient2Interface, "-c", "1", "-W", "5", wireGuardServerAddress2).CombinedOutput()
+	if err != nil {
+		t.Fatalf("second peer VPN ping failed: %v\n%s", err, ping2)
+	}
+	t.Logf("two simultaneous WireGuard peers passed: first=%s second=%s",
+		strings.TrimSpace(string(ping1)), strings.TrimSpace(string(ping2)))
 }
 
 func commandOutput(name string, args ...string) string {
