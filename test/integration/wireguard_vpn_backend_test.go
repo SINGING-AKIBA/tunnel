@@ -116,7 +116,7 @@ func TestLinuxWireGuardVPNBackend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer serverBackend.Close()
+	defer func() { _ = serverBackend.Close() }()
 	if err := serverBackend.Sync(registry.Snapshot()); err != nil {
 		t.Fatal(err)
 	}
@@ -172,6 +172,45 @@ func TestLinuxWireGuardVPNBackend(t *testing.T) {
 		if !seen {
 			t.Fatalf("server did not report simultaneous peer %s: %+v", publicKey, stats)
 		}
+	}
+
+	// Simulate a service restart: restore the durable registry and rebuild the
+	// kernel interface from the same state, then verify both peers are present.
+	if err := serverBackend.Close(); err != nil {
+		t.Fatalf("close WireGuard backend before restart: %v", err)
+	}
+	restoredRegistry, err := wireguard.NewRegistry(statePath, "10.250.0.0/24", "")
+	if err != nil {
+		t.Fatalf("restore WireGuard registry after restart: %v", err)
+	}
+	serverBackend, err = wireguard.NewBackend(wireguard.BackendConfig{
+		InterfaceName:  wireGuardServerInterface,
+		PrivateKeyPath: privatePath,
+		ListenPort:     listenPort,
+		Addresses:      []string{wireGuardServerAddress + "/24", wireGuardServerAddress2 + "/24"},
+	})
+	if err != nil {
+		t.Fatalf("recreate WireGuard backend after restart: %v", err)
+	}
+	if err := serverBackend.Sync(restoredRegistry.Snapshot()); err != nil {
+		t.Fatalf("restore peers after restart: %v", err)
+	}
+	peers := requireWireGuardCommand(t, "wg", "show", wireGuardServerInterface, "peers")
+	if !strings.Contains(peers, clientPrivate.PublicKey().String()) ||
+		!strings.Contains(peers, clientPrivate2.PublicKey().String()) {
+		t.Fatalf("server restart did not restore both peers: %q", peers)
+	}
+
+	if err := restoredRegistry.Revoke("integration-client-2"); err != nil {
+		t.Fatalf("revoke second WireGuard peer: %v", err)
+	}
+	if err := serverBackend.Sync(restoredRegistry.Snapshot()); err != nil {
+		t.Fatalf("sync revoked WireGuard peer: %v", err)
+	}
+	peers = requireWireGuardCommand(t, "wg", "show", wireGuardServerInterface, "peers")
+	if strings.Contains(peers, clientPrivate2.PublicKey().String()) ||
+		!strings.Contains(peers, clientPrivate.PublicKey().String()) {
+		t.Fatalf("peer revocation did not preserve isolation: %q", peers)
 	}
 }
 
