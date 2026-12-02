@@ -77,13 +77,328 @@ jobs:
         timeout-minutes: 5
         run: |
           sudo apt-get update
-          sudo apt-get install -y wireguard-tools iproute2 iputils-ping
+          sudo apt-get install -y wireguard-tools iproute2 iputils-ping nftables
           sudo env PATH="$PATH" TUNNEL_REQUIRE_WIREGUARD=1 go test ./test/integration -run '^TestWireGuardHandshakeThroughUDPTunnel$' -count=1 -v
 
       - name: Verify Linux WireGuard VPN backend
         timeout-minutes: 5
         run: |
-          sudo env PATH="$PATH" TUNNEL_REQUIRE_WIREGUARD=1 go test ./test/integration -run '^TestLinuxWireGuardVPNBackend$' -count=1 -v
+          sudo env PATH="$PATH" TUNNEL_REQUIRE_WIREGUARD=1 go test ./test/integration -run '^TestLinuxWireGuardVPNBackend
+      - name: Check data races
+        run: go test -race ./...
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Verify all packages build
+        run: go build ./...
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Check server dashboard JavaScript syntax
+        run: node --check internal/server/web/app.js
+
+      - name: Build and verify standalone web panel
+        run: |
+          go run ./tools/webexport -out /tmp/tunnel-console.html
+          node tools/webexport/verify.js /tmp/tunnel-console.html
+          if ! cmp -s webexport/tunnel-console.html /tmp/tunnel-console.html; then
+            echo "webexport/tunnel-console.html is stale; regenerate it with go run ./tools/webexport"
+            diff -u webexport/tunnel-console.html /tmp/tunnel-console.html
+            exit 1
+          fi
+          node tools/webexport/verify.js webexport/tunnel-console.html
+
+      - name: Check deployment upstream consistency
+        run: |
+          grep -Fq '"vhostBindAddr": "127.0.0.1"' deploy/README.md
+          grep -Fq '"vhostHttpPort": 8090' deploy/README.md
+          grep -Fq 'proxy_pass http://127.0.0.1:8090;' tunnel.3cgroup.cn.conf
+          grep -Fq '"vhostHttpsPort": 8443' deploy/README.md
+          grep -Fq 'proxy_pass 127.0.0.1:8443;' deploy/nginx-tunnel-stream.conf
+          grep -Fq 'listen 8444 ssl;' deploy/nginx-tunnel-dashboard.conf
+          grep -Fq 'proxy_set_header Host $http_host;' deploy/nginx-tunnel-dashboard.conf
+          grep -Fq 'proxy_set_header X-Forwarded-Proto $scheme;' deploy/nginx-tunnel-dashboard.conf
+          grep -Fq 'access_log off;' deploy/nginx-tunnel-dashboard.conf
+          grep -Fq 'AmbientCapabilities=CAP_NET_ADMIN' deploy/tunnel-server.service
+          grep -Fq 'CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE' deploy/tunnel-server.service
+          grep -Fq 'sudo ufw allow 51820/udp' deploy/README.md
+
+      - name: Validate Nginx dashboard, HTTP and HTTPS stream configuration
+        run: |
+          sudo apt-get install -y nginx-full
+          sudo mkdir -p /etc/letsencrypt/live/panel.example.com
+          sudo openssl req -x509 -nodes -newkey rsa:2048 -days 1 \
+            -subj "/CN=panel.example.com" \
+            -keyout /etc/letsencrypt/live/panel.example.com/privkey.pem \
+            -out /etc/letsencrypt/live/panel.example.com/fullchain.pem
+          cat > /tmp/tunnel-nginx.conf <<EOF
+          include /etc/nginx/modules-enabled/*.conf;
+          events {}
+          http {
+            include /etc/nginx/mime.types;
+            include $GITHUB_WORKSPACE/tunnel.3cgroup.cn.conf;
+            include $GITHUB_WORKSPACE/deploy/nginx-tunnel-dashboard.conf;
+          }
+          include $GITHUB_WORKSPACE/deploy/nginx-tunnel-stream.conf;
+          EOF
+          sudo nginx -t -c /tmp/tunnel-nginx.conf
+
+  cross-build:
+    name: Build ${{ matrix.goos }} / ${{ matrix.goarch }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        goos: [linux, windows, darwin]
+        goarch: [amd64, arm64]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Cross compile all packages
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: 0
+        run: go build ./...
+
+  native-tests:
+    name: Native tests / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Run native client and WireGuard unit tests
+        run: go test ./internal/wireguard ./internal/client
+
+      - name: Build all packages natively
+        run: go build ./...
+
+  package-native:
+    name: Package native clients
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Install packaging tools
+        run: sudo apt-get update && sudo apt-get install -y zip unzip
+
+      - name: Build native client packages
+        run: VERSION=ci bash tools/package-native-clients.sh
+
+      - name: Verify package checksums
+        run: |
+          test -s dist/SHA256SUMS
+          (cd dist && sha256sum --check SHA256SUMS)
+          test -s dist/tunnel-linux-amd64.tar.gz
+          test -s dist/tunnel-windows-amd64.zip
+          test -s dist/tunnel-darwin-arm64.tar.gz
+          tar -tzf dist/tunnel-linux-amd64.tar.gz | grep -Fq '/install-client-linux.sh'
+          tar -tzf dist/tunnel-linux-amd64.tar.gz | grep -Fq '/tunnel-client.service'
+          unzip -Z1 dist/tunnel-windows-amd64.zip | grep -Fq '/wintun.dll'
+          unzip -Z1 dist/tunnel-windows-amd64.zip | grep -Fq '/run-client-as-admin.cmd'
+          grep -Fq 'run-client-as-admin.ps1' deploy/run-client-as-admin.cmd
+          tar -tzf dist/tunnel-darwin-arm64.tar.gz | grep -Fq '/run-client-macos.command'
+          tar -tzf dist/tunnel-darwin-arm64.tar.gz | grep -Fq '/stop-client-macos.command'
+          bash -n tools/package-native-clients.sh
+          bash -n deploy/install-client-linux.sh
+          bash -n deploy/run-client-macos.command
+          bash -n deploy/stop-client-macos.command
+ -count=1 -v
+
+      - name: Verify Linux WireGuard NAT and DNS egress
+        timeout-minutes: 5
+        run: |
+          sudo env PATH="$PATH" TUNNEL_REQUIRE_WIREGUARD=1 go test ./test/integration -run '^TestLinuxWireGuardVPNEgressNATAndDNS
+      - name: Check data races
+        run: go test -race ./...
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Verify all packages build
+        run: go build ./...
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Check server dashboard JavaScript syntax
+        run: node --check internal/server/web/app.js
+
+      - name: Build and verify standalone web panel
+        run: |
+          go run ./tools/webexport -out /tmp/tunnel-console.html
+          node tools/webexport/verify.js /tmp/tunnel-console.html
+          if ! cmp -s webexport/tunnel-console.html /tmp/tunnel-console.html; then
+            echo "webexport/tunnel-console.html is stale; regenerate it with go run ./tools/webexport"
+            diff -u webexport/tunnel-console.html /tmp/tunnel-console.html
+            exit 1
+          fi
+          node tools/webexport/verify.js webexport/tunnel-console.html
+
+      - name: Check deployment upstream consistency
+        run: |
+          grep -Fq '"vhostBindAddr": "127.0.0.1"' deploy/README.md
+          grep -Fq '"vhostHttpPort": 8090' deploy/README.md
+          grep -Fq 'proxy_pass http://127.0.0.1:8090;' tunnel.3cgroup.cn.conf
+          grep -Fq '"vhostHttpsPort": 8443' deploy/README.md
+          grep -Fq 'proxy_pass 127.0.0.1:8443;' deploy/nginx-tunnel-stream.conf
+          grep -Fq 'listen 8444 ssl;' deploy/nginx-tunnel-dashboard.conf
+          grep -Fq 'proxy_set_header Host $http_host;' deploy/nginx-tunnel-dashboard.conf
+          grep -Fq 'proxy_set_header X-Forwarded-Proto $scheme;' deploy/nginx-tunnel-dashboard.conf
+          grep -Fq 'access_log off;' deploy/nginx-tunnel-dashboard.conf
+          grep -Fq 'AmbientCapabilities=CAP_NET_ADMIN' deploy/tunnel-server.service
+          grep -Fq 'CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE' deploy/tunnel-server.service
+          grep -Fq 'sudo ufw allow 51820/udp' deploy/README.md
+
+      - name: Validate Nginx dashboard, HTTP and HTTPS stream configuration
+        run: |
+          sudo apt-get install -y nginx-full
+          sudo mkdir -p /etc/letsencrypt/live/panel.example.com
+          sudo openssl req -x509 -nodes -newkey rsa:2048 -days 1 \
+            -subj "/CN=panel.example.com" \
+            -keyout /etc/letsencrypt/live/panel.example.com/privkey.pem \
+            -out /etc/letsencrypt/live/panel.example.com/fullchain.pem
+          cat > /tmp/tunnel-nginx.conf <<EOF
+          include /etc/nginx/modules-enabled/*.conf;
+          events {}
+          http {
+            include /etc/nginx/mime.types;
+            include $GITHUB_WORKSPACE/tunnel.3cgroup.cn.conf;
+            include $GITHUB_WORKSPACE/deploy/nginx-tunnel-dashboard.conf;
+          }
+          include $GITHUB_WORKSPACE/deploy/nginx-tunnel-stream.conf;
+          EOF
+          sudo nginx -t -c /tmp/tunnel-nginx.conf
+
+  cross-build:
+    name: Build ${{ matrix.goos }} / ${{ matrix.goarch }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        goos: [linux, windows, darwin]
+        goarch: [amd64, arm64]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Cross compile all packages
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: 0
+        run: go build ./...
+
+  native-tests:
+    name: Native tests / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Run native client and WireGuard unit tests
+        run: go test ./internal/wireguard ./internal/client
+
+      - name: Build all packages natively
+        run: go build ./...
+
+  package-native:
+    name: Package native clients
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Install packaging tools
+        run: sudo apt-get update && sudo apt-get install -y zip unzip
+
+      - name: Build native client packages
+        run: VERSION=ci bash tools/package-native-clients.sh
+
+      - name: Verify package checksums
+        run: |
+          test -s dist/SHA256SUMS
+          (cd dist && sha256sum --check SHA256SUMS)
+          test -s dist/tunnel-linux-amd64.tar.gz
+          test -s dist/tunnel-windows-amd64.zip
+          test -s dist/tunnel-darwin-arm64.tar.gz
+          tar -tzf dist/tunnel-linux-amd64.tar.gz | grep -Fq '/install-client-linux.sh'
+          tar -tzf dist/tunnel-linux-amd64.tar.gz | grep -Fq '/tunnel-client.service'
+          unzip -Z1 dist/tunnel-windows-amd64.zip | grep -Fq '/wintun.dll'
+          unzip -Z1 dist/tunnel-windows-amd64.zip | grep -Fq '/run-client-as-admin.cmd'
+          grep -Fq 'run-client-as-admin.ps1' deploy/run-client-as-admin.cmd
+          tar -tzf dist/tunnel-darwin-arm64.tar.gz | grep -Fq '/run-client-macos.command'
+          tar -tzf dist/tunnel-darwin-arm64.tar.gz | grep -Fq '/stop-client-macos.command'
+          bash -n tools/package-native-clients.sh
+          bash -n deploy/install-client-linux.sh
+          bash -n deploy/run-client-macos.command
+          bash -n deploy/stop-client-macos.command
+ -count=1 -v
 
       - name: Check data races
         run: go test -race ./...
