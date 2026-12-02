@@ -114,6 +114,7 @@ func (a *API) enrollments(w http.ResponseWriter, r *http.Request, id string) {
 		var request struct {
 			UserID     string `json:"userId"`
 			DeviceID   string `json:"deviceId"`
+			DeviceName string `json:"deviceName"`
 			TTLSeconds int    `json:"ttlSeconds"`
 		}
 		if !decodeJSON(w, r, &request) {
@@ -123,7 +124,7 @@ func (a *API) enrollments(w http.ResponseWriter, r *http.Request, id string) {
 		if request.TTLSeconds > 0 {
 			ttl = time.Duration(request.TTLSeconds) * time.Second
 		}
-		view, code, err := a.registry.CreateEnrollment(request.UserID, request.DeviceID, ttl)
+		view, code, err := a.registry.CreateEnrollmentWithName(request.UserID, request.DeviceID, request.DeviceName, ttl)
 		if err != nil {
 			writeRegistryError(w, err)
 			return
@@ -321,7 +322,7 @@ func writeRegistryError(w http.ResponseWriter, err error) {
 		status = http.StatusNotFound
 	case errors.Is(err, ErrDuplicate), errors.Is(err, ErrAddressExhaust):
 		status = http.StatusConflict
-	case errors.Is(err, ErrInvalidKey), errors.Is(err, ErrInvalidAllowed), errors.Is(err, ErrInvalidQuota):
+	case errors.Is(err, ErrInvalidKey), errors.Is(err, ErrInvalidDeviceName), errors.Is(err, ErrInvalidAllowed), errors.Is(err, ErrInvalidQuota):
 		status = http.StatusBadRequest
 	case errors.Is(err, ErrRevoked):
 		status = http.StatusGone
