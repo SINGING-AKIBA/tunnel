@@ -167,6 +167,9 @@ func TestDeviceAPIApprovalWorkflow(t *testing.T) {
 	if _, err := registry.AuthenticateDeviceToken(credential, device.PublicKey); err != nil {
 		t.Fatalf("pending device credential should remain valid while waiting: %v", err)
 	}
+	if _, err := registry.AuthenticateDeviceToken(credential, testPublicKeyFor("wrong-approval-device")); !errors.Is(err, ErrInvalidDeviceToken) {
+		t.Fatalf("pending device must still verify its public key, got %v", err)
+	}
 
 	handler := NewAPI(registry, func(*http.Request) bool { return true })
 	request := httptest.NewRequest(http.MethodPatch, "/api/wireguard/devices/"+device.ID,
