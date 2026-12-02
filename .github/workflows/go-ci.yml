@@ -175,6 +175,31 @@ jobs:
           CGO_ENABLED: 0
         run: go build ./...
 
+  native-tests:
+    name: Native tests / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Run native client and WireGuard unit tests
+        run: go test ./internal/wireguard ./internal/client
+
+      - name: Build all packages natively
+        run: go build ./...
+
   package-native:
     name: Package native clients
     runs-on: ubuntu-latest

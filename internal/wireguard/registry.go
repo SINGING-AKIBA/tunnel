@@ -27,36 +27,55 @@ var (
 	ErrDeviceDisabled     = errors.New("wireguard device is disabled")
 	ErrInvalidDeviceToken = errors.New("invalid wireguard device credential")
 	ErrQuotaExceeded      = errors.New("wireguard user quota exceeded")
+	ErrInvalidQuota       = errors.New("invalid wireguard quota")
 )
 
 type Device struct {
-	ID            string
-	UserID        string
-	PublicKey     string
-	Address4      string
-	Address6      string
-	AllowedIPs    []string
-	Enabled       bool
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
-	RevokedAt     *time.Time
-	LastHandshake time.Time
-	ReceiveBytes  uint64
-	TransmitBytes uint64
+	ID              string
+	UserID          string
+	PublicKey       string
+	Address4        string
+	Address6        string
+	AllowedIPs      []string
+	Enabled         bool
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	RevokedAt       *time.Time
+	QuotaDisabledAt *time.Time `json:"quotaDisabledAt,omitempty"`
+	LastHandshake   time.Time
+	ReceiveBytes    uint64
+	TransmitBytes   uint64
 	// DeviceTokenHash is persisted for device-level reauthentication; cloneDevice
 	// removes it from every management/API snapshot.
 	DeviceTokenHash string `json:"deviceTokenHash,omitempty"`
 }
 
+type QuotaPeriod string
+
+const (
+	QuotaPeriodLifetime QuotaPeriod = "lifetime"
+	QuotaPeriodDaily    QuotaPeriod = "daily"
+	QuotaPeriodWeekly   QuotaPeriod = "weekly"
+	QuotaPeriodMonthly  QuotaPeriod = "monthly"
+)
+
 type UserQuota struct {
-	MaxDevices       int    `json:"maxDevices,omitempty"`
-	MaxReceiveBytes  uint64 `json:"maxReceiveBytes,omitempty"`
-	MaxTransmitBytes uint64 `json:"maxTransmitBytes,omitempty"`
+	MaxDevices       int         `json:"maxDevices,omitempty"`
+	MaxReceiveBytes  uint64      `json:"maxReceiveBytes,omitempty"`
+	MaxTransmitBytes uint64      `json:"maxTransmitBytes,omitempty"`
+	Period           QuotaPeriod `json:"period,omitempty"`
+}
+
+type UserUsage struct {
+	PeriodStart   time.Time `json:"periodStart,omitempty"`
+	ReceiveBytes  uint64    `json:"receiveBytes"`
+	TransmitBytes uint64    `json:"transmitBytes"`
 }
 
 type State struct {
 	Devices     map[string]Device
 	UserQuotas  map[string]UserQuota
+	UserUsage   map[string]UserUsage
 	Enrollments []Enrollment
 	Audit       []AuditEvent
 	UpdatedAt   time.Time
@@ -87,12 +106,12 @@ type EnrollmentView struct {
 }
 
 type AuditEvent struct {
-	Time     time.Time
-	Action   string
-	DeviceID string
-	UserID   string
-	Success  bool
-	Reason   string
+	Time     time.Time `json:"time"`
+	Action   string    `json:"action"`
+	DeviceID string    `json:"deviceId,omitempty"`
+	UserID   string    `json:"userId,omitempty"`
+	Success  bool      `json:"success"`
+	Reason   string    `json:"reason,omitempty"`
 }
 
 type Registry struct {
@@ -106,7 +125,7 @@ type Registry struct {
 func NewRegistry(path, network4, network6 string) (*Registry, error) {
 	r := &Registry{
 		path:  path,
-		state: State{Devices: map[string]Device{}, UserQuotas: map[string]UserQuota{}},
+		state: State{Devices: map[string]Device{}, UserQuotas: map[string]UserQuota{}, UserUsage: map[string]UserUsage{}},
 	}
 	var err error
 	if network4 != "" {
@@ -409,8 +428,34 @@ func (r *Registry) SetEnabled(deviceID string, enabled bool) (Device, error) {
 	if device.RevokedAt != nil {
 		return Device{}, ErrRevoked
 	}
-	device.Enabled = enabled
-	device.UpdatedAt = time.Now().UTC()
+
+	previous := device
+	previousUsage, usageExisted := r.state.UserUsage[device.UserID]
+	previousAuditLen, previousUpdatedAt := len(r.state.Audit), r.state.UpdatedAt
+	now := time.Now().UTC()
+	if enabled {
+		if quota, exists := r.state.UserQuotas[device.UserID]; exists {
+			period, err := normalizeQuotaPeriod(quota.Period)
+			if err != nil {
+				return Device{}, err
+			}
+			usage := r.state.UserUsage[device.UserID]
+			periodStart := quotaPeriodStart(now, period)
+			if !usage.PeriodStart.Equal(periodStart) {
+				usage = UserUsage{PeriodStart: periodStart}
+				r.state.UserUsage[device.UserID] = usage
+			}
+			if userQuotaExceeded(usage, quota) {
+				return Device{}, ErrQuotaExceeded
+			}
+		}
+		device.Enabled = true
+		device.QuotaDisabledAt = nil
+	} else {
+		device.Enabled = false
+		device.QuotaDisabledAt = nil
+	}
+	device.UpdatedAt = now
 	r.state.Devices[deviceID] = device
 	action := "disable"
 	if enabled {
@@ -418,6 +463,14 @@ func (r *Registry) SetEnabled(deviceID string, enabled bool) (Device, error) {
 	}
 	r.auditLocked(action, deviceID, device.UserID, true, "")
 	if err := r.saveLocked(); err != nil {
+		r.state.Devices[deviceID] = previous
+		if usageExisted {
+			r.state.UserUsage[device.UserID] = previousUsage
+		} else {
+			delete(r.state.UserUsage, device.UserID)
+		}
+		r.state.Audit = r.state.Audit[:previousAuditLen]
+		r.state.UpdatedAt = previousUpdatedAt
 		return Device{}, err
 	}
 	return cloneDevice(device), nil
@@ -465,14 +518,23 @@ func (r *Registry) Revoke(deviceID string) error {
 	if device.RevokedAt != nil {
 		return nil
 	}
+	previous := device
+	previousAuditLen, previousUpdatedAt := len(r.state.Audit), r.state.UpdatedAt
 	now := time.Now().UTC()
 	device.Enabled = false
+	device.QuotaDisabledAt = nil
 	device.RevokedAt = &now
 	device.UpdatedAt = now
 	r.state.Devices[deviceID] = device
-	r.releaseLocked(device)
 	r.auditLocked("revoke", deviceID, device.UserID, true, "")
-	return r.saveLocked()
+	if err := r.saveLocked(); err != nil {
+		r.state.Devices[deviceID] = previous
+		r.state.Audit = r.state.Audit[:previousAuditLen]
+		r.state.UpdatedAt = previousUpdatedAt
+		return err
+	}
+	r.releaseLocked(device)
+	return nil
 }
 
 func (r *Registry) Get(deviceID string) (Device, error) {
@@ -491,19 +553,48 @@ func (r *Registry) SetQuota(userID string, quota UserQuota) error {
 		return errors.New("user id is required")
 	}
 	if quota.MaxDevices < 0 {
-		return errors.New("max devices cannot be negative")
+		return fmt.Errorf("%w: max devices cannot be negative", ErrInvalidQuota)
 	}
+	period, err := normalizeQuotaPeriod(quota.Period)
+	if err != nil {
+		return err
+	}
+	quota.Period = period
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	previous, existed := r.state.UserQuotas[userID]
+	previousQuota, quotaExisted := r.state.UserQuotas[userID]
+	previousUsage, usageExisted := r.state.UserUsage[userID]
+	previousDevices := cloneDeviceMap(r.state.Devices)
+	previousAuditLen, previousUpdatedAt := len(r.state.Audit), r.state.UpdatedAt
+	now := time.Now().UTC()
 	r.state.UserQuotas[userID] = quota
+	periodStart := quotaPeriodStart(now, quota.Period)
+	if !usageExisted || !previousUsage.PeriodStart.Equal(periodStart) {
+		r.state.UserUsage[userID] = UserUsage{PeriodStart: periodStart}
+	}
+	usage := r.state.UserUsage[userID]
 	r.auditLocked("quota", "", userID, true, "")
+	if userQuotaExceeded(usage, quota) {
+		r.disableUserDevicesLocked(userID, now)
+		r.auditLocked("quota-exceeded", "", userID, false, "configured traffic quota is already exceeded")
+	} else {
+		r.enableQuotaDisabledDevicesLocked(userID, now)
+	}
 	if err := r.saveLocked(); err != nil {
-		if existed {
-			r.state.UserQuotas[userID] = previous
+		if quotaExisted {
+			r.state.UserQuotas[userID] = previousQuota
 		} else {
 			delete(r.state.UserQuotas, userID)
 		}
+		if usageExisted {
+			r.state.UserUsage[userID] = previousUsage
+		} else {
+			delete(r.state.UserUsage, userID)
+		}
+		r.state.Devices = previousDevices
+		r.state.Audit = r.state.Audit[:previousAuditLen]
+		r.state.UpdatedAt = previousUpdatedAt
 		return err
 	}
 	return nil
@@ -513,7 +604,17 @@ func (r *Registry) GetQuota(userID string) (UserQuota, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	quota, ok := r.state.UserQuotas[userID]
+	if ok && quota.Period == "" {
+		quota.Period = QuotaPeriodLifetime
+	}
 	return quota, ok
+}
+
+func (r *Registry) GetUsage(userID string) (UserUsage, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	usage, ok := r.state.UserUsage[userID]
+	return usage, ok
 }
 
 func (r *Registry) ListQuotas() map[string]UserQuota {
@@ -522,6 +623,23 @@ func (r *Registry) ListQuotas() map[string]UserQuota {
 	result := make(map[string]UserQuota, len(r.state.UserQuotas))
 	for userID, quota := range r.state.UserQuotas {
 		result[userID] = quota
+	}
+	return result
+}
+
+func (r *Registry) ListAudit(limit int) []AuditEvent {
+	if limit <= 0 || limit > 1000 {
+		limit = 100
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	start := len(r.state.Audit) - limit
+	if start < 0 {
+		start = 0
+	}
+	result := make([]AuditEvent, 0, len(r.state.Audit)-start)
+	for i := len(r.state.Audit) - 1; i >= start; i-- {
+		result = append(result, r.state.Audit[i])
 	}
 	return result
 }
@@ -561,28 +679,64 @@ func (r *Registry) recordHandshakeLocked(deviceID string, at time.Time, rx, tx u
 	if device.RevokedAt != nil {
 		return ErrRevoked
 	}
-	if quota, ok := r.state.UserQuotas[device.UserID]; ok {
-		if quota.MaxReceiveBytes > 0 && rx > quota.MaxReceiveBytes {
-			r.auditLocked("handshake", deviceID, device.UserID, false, ErrQuotaExceeded.Error())
-			if saveErr := r.saveLocked(); saveErr != nil {
-				return saveErr
-			}
-			return ErrQuotaExceeded
-		}
-		if quota.MaxTransmitBytes > 0 && tx > quota.MaxTransmitBytes {
-			r.auditLocked("handshake", deviceID, device.UserID, false, ErrQuotaExceeded.Error())
-			if saveErr := r.saveLocked(); saveErr != nil {
-				return saveErr
-			}
-			return ErrQuotaExceeded
+	if !device.Enabled {
+		return ErrDeviceDisabled
+	}
+
+	quota, hasQuota := r.state.UserQuotas[device.UserID]
+	period := QuotaPeriodLifetime
+	if hasQuota {
+		var err error
+		period, err = normalizeQuotaPeriod(quota.Period)
+		if err != nil {
+			return err
 		}
 	}
+	now := time.Now().UTC()
+	previousDevices := cloneDeviceMap(r.state.Devices)
+	previousUsage, usageExisted := r.state.UserUsage[device.UserID]
+	previousAuditLen, previousUpdatedAt := len(r.state.Audit), r.state.UpdatedAt
+	previousReceive, previousTransmit := device.ReceiveBytes, device.TransmitBytes
 	device.LastHandshake = at.UTC()
 	device.ReceiveBytes = rx
 	device.TransmitBytes = tx
-	device.UpdatedAt = time.Now().UTC()
+	device.UpdatedAt = now
 	r.state.Devices[deviceID] = device
-	return r.saveLocked()
+
+	quotaExceeded := false
+	if hasQuota {
+		usage := r.state.UserUsage[device.UserID]
+		periodStart := quotaPeriodStart(now, period)
+		if !usage.PeriodStart.Equal(periodStart) {
+			usage = UserUsage{PeriodStart: periodStart}
+		}
+		usage.ReceiveBytes = saturatingAdd(usage.ReceiveBytes, counterDelta(rx, previousReceive))
+		usage.TransmitBytes = saturatingAdd(usage.TransmitBytes, counterDelta(tx, previousTransmit))
+		r.state.UserUsage[device.UserID] = usage
+		quotaExceeded = userQuotaExceeded(usage, quota)
+		if quotaExceeded {
+			r.disableUserDevicesLocked(device.UserID, now)
+			r.auditLocked("quota-exceeded", "", device.UserID, false,
+				fmt.Sprintf("receive=%d/%d transmit=%d/%d period=%s",
+					usage.ReceiveBytes, quota.MaxReceiveBytes, usage.TransmitBytes, quota.MaxTransmitBytes, period))
+		}
+	}
+
+	if err := r.saveLocked(); err != nil {
+		r.state.Devices = previousDevices
+		if usageExisted {
+			r.state.UserUsage[device.UserID] = previousUsage
+		} else {
+			delete(r.state.UserUsage, device.UserID)
+		}
+		r.state.Audit = r.state.Audit[:previousAuditLen]
+		r.state.UpdatedAt = previousUpdatedAt
+		return err
+	}
+	if quotaExceeded {
+		return ErrQuotaExceeded
+	}
+	return nil
 }
 
 func (r *Registry) Snapshot() State {
@@ -591,6 +745,7 @@ func (r *Registry) Snapshot() State {
 	snapshot := State{
 		Devices:    make(map[string]Device, len(r.state.Devices)),
 		UserQuotas: make(map[string]UserQuota, len(r.state.UserQuotas)),
+		UserUsage:  make(map[string]UserUsage, len(r.state.UserUsage)),
 		UpdatedAt:  r.state.UpdatedAt,
 	}
 	for id, device := range r.state.Devices {
@@ -599,8 +754,134 @@ func (r *Registry) Snapshot() State {
 	for userID, quota := range r.state.UserQuotas {
 		snapshot.UserQuotas[userID] = quota
 	}
+	for userID, usage := range r.state.UserUsage {
+		snapshot.UserUsage[userID] = usage
+	}
 	snapshot.Audit = append([]AuditEvent(nil), r.state.Audit...)
 	return snapshot
+}
+
+func normalizeQuotaPeriod(period QuotaPeriod) (QuotaPeriod, error) {
+	if period == "" {
+		return QuotaPeriodLifetime, nil
+	}
+	switch period {
+	case QuotaPeriodLifetime, QuotaPeriodDaily, QuotaPeriodWeekly, QuotaPeriodMonthly:
+		return period, nil
+	default:
+		return "", fmt.Errorf("%w: unsupported quota period %q", ErrInvalidQuota, period)
+	}
+}
+
+func quotaPeriodStart(now time.Time, period QuotaPeriod) time.Time {
+	now = now.UTC()
+	switch period {
+	case QuotaPeriodDaily:
+		return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	case QuotaPeriodWeekly:
+		daysSinceMonday := (int(now.Weekday()) + 6) % 7
+		start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+		return start.AddDate(0, 0, -daysSinceMonday)
+	case QuotaPeriodMonthly:
+		return time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	default:
+		return time.Time{}
+	}
+}
+
+func counterDelta(current, previous uint64) uint64 {
+	if current < previous {
+		// WireGuard counters may reset when the kernel interface is recreated.
+		return current
+	}
+	return current - previous
+}
+
+func saturatingAdd(left, right uint64) uint64 {
+	if ^uint64(0)-left < right {
+		return ^uint64(0)
+	}
+	return left + right
+}
+
+func userQuotaExceeded(usage UserUsage, quota UserQuota) bool {
+	return (quota.MaxReceiveBytes > 0 && usage.ReceiveBytes > quota.MaxReceiveBytes) ||
+		(quota.MaxTransmitBytes > 0 && usage.TransmitBytes > quota.MaxTransmitBytes)
+}
+
+func cloneDeviceMap(devices map[string]Device) map[string]Device {
+	result := make(map[string]Device, len(devices))
+	for id, device := range devices {
+		result[id] = device
+	}
+	return result
+}
+
+func (r *Registry) disableUserDevicesLocked(userID string, now time.Time) {
+	for id, device := range r.state.Devices {
+		if device.UserID != userID || device.RevokedAt != nil || !device.Enabled {
+			continue
+		}
+		device.Enabled = false
+		quotaDisabledAt := now
+		device.QuotaDisabledAt = &quotaDisabledAt
+		device.UpdatedAt = now
+		r.state.Devices[id] = device
+	}
+}
+
+func (r *Registry) enableQuotaDisabledDevicesLocked(userID string, now time.Time) {
+	for id, device := range r.state.Devices {
+		if device.UserID != userID || device.RevokedAt != nil || device.QuotaDisabledAt == nil {
+			continue
+		}
+		device.Enabled = true
+		device.QuotaDisabledAt = nil
+		device.UpdatedAt = now
+		r.state.Devices[id] = device
+		r.auditLocked("quota-reset-enable", id, userID, true, "")
+	}
+}
+
+// ResetExpiredQuotas resets daily, weekly and monthly usage windows and
+// re-enables only devices that were disabled by the quota mechanism. Manual
+// administrator disables and revoked devices are never re-enabled.
+func (r *Registry) ResetExpiredQuotas(now time.Time) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now = now.UTC()
+	previousDevices := cloneDeviceMap(r.state.Devices)
+	previousUsage := make(map[string]UserUsage, len(r.state.UserUsage))
+	for userID, usage := range r.state.UserUsage {
+		previousUsage[userID] = usage
+	}
+	previousAuditLen, previousUpdatedAt := len(r.state.Audit), r.state.UpdatedAt
+	changed := false
+	for userID, quota := range r.state.UserQuotas {
+		period, err := normalizeQuotaPeriod(quota.Period)
+		if err != nil {
+			return false, err
+		}
+		periodStart := quotaPeriodStart(now, period)
+		usage := r.state.UserUsage[userID]
+		if usage.PeriodStart.Equal(periodStart) {
+			continue
+		}
+		r.state.UserUsage[userID] = UserUsage{PeriodStart: periodStart}
+		r.enableQuotaDisabledDevicesLocked(userID, now)
+		changed = true
+	}
+	if !changed {
+		return false, nil
+	}
+	if err := r.saveLocked(); err != nil {
+		r.state.Devices = previousDevices
+		r.state.UserUsage = previousUsage
+		r.state.Audit = r.state.Audit[:previousAuditLen]
+		r.state.UpdatedAt = previousUpdatedAt
+		return false, err
+	}
+	return true, nil
 }
 
 func (r *Registry) allocateLocked(deviceID string) (string, string, error) {
@@ -663,6 +944,9 @@ func (r *Registry) load() error {
 	}
 	if state.UserQuotas == nil {
 		state.UserQuotas = map[string]UserQuota{}
+	}
+	if state.UserUsage == nil {
+		state.UserUsage = map[string]UserUsage{}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
