@@ -179,6 +179,9 @@ func TestWireGuardManagementRoutesMounted(t *testing.T) {
 	if got := request(http.MethodGet, "/api/wireguard/enrollments", "", true).Code; got != http.StatusOK {
 		t.Fatalf("enrollment list status = %d, want %d", got, http.StatusOK)
 	}
+	if got := request(http.MethodGet, "/api/wireguard/audit?limit=10", "", true).Code; got != http.StatusOK {
+		t.Fatalf("audit list status = %d, want %d", got, http.StatusOK)
+	}
 
 	quota := `{"maxDevices":3,"maxReceiveBytes":1000,"maxTransmitBytes":2000}`
 	if got := request(http.MethodPut, "/api/wireguard/users/alice", quota, true).Code; got != http.StatusOK {
