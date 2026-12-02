@@ -734,6 +734,7 @@
       document.getElementById('cfgDashboardUser').value = c.dashboardUser || '';
       document.getElementById('cfgDashboardPwd').value = c.dashboardPwd || '';
       document.getElementById('cfgToken').value = c.token || '';
+      document.getElementById('cfgWireGuardRequireApproval').checked = !!c.wireguardRequireApproval;
       document.getElementById('cfgSubDomainHost').value = c.subDomainHost || '';
       document.getElementById('cfgVhostHttpPort').value = c.vhostHttpPort || 0;
       document.getElementById('cfgVhostHttpsPort').value = c.vhostHttpsPort || 0;
@@ -781,6 +782,7 @@
       dashboardUser: document.getElementById('cfgDashboardUser').value.trim(),
       dashboardPwd: document.getElementById('cfgDashboardPwd').value,
       token: document.getElementById('cfgToken').value,
+      wireguardRequireApproval: document.getElementById('cfgWireGuardRequireApproval').checked,
       subDomainHost: document.getElementById('cfgSubDomainHost').value.trim(),
       vhostHttpPort: +document.getElementById('cfgVhostHttpPort').value || 0,
       vhostHttpsPort: +document.getElementById('cfgVhostHttpsPort').value || 0,
