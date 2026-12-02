@@ -141,7 +141,11 @@
             </div>
             <div class="field">
               <label class="field__label" for="cfgWireGuardEnrollmentToken">一次性设备邀请码<span class="req">*</span></label>
-              <input class="input input--mono" id="cfgWireGuardEnrollmentToken" autocomplete="off" placeholder="粘贴服务端面板生成的邀请码">
+              <input class="input input--mono" id="cfgWireGuardEnrollmentToken" autocomplete="off" placeholder="粘贴或扫描服务端面板生成的邀请码">
+              <div class="row" style="margin-top:var(--space-2)">
+                <button class="btn btn--secondary btn--sm" type="button" id="scanWireGuardQRBtn">扫描二维码</button>
+                <span class="field__hint">支持摄像头实时扫描，也可从图片识别</span>
+              </div>
             </div>
             <div class="field">
               <label class="field__label" for="cfgWireGuardMode">代理模式</label>
@@ -443,9 +447,29 @@
   </div>
 </div>
 
+<div id="wireguardQRScanner" class="hidden" role="dialog" aria-modal="true" aria-labelledby="wireguardQRScannerTitle" style="position:fixed;inset:0;z-index:10000;background:rgba(15,23,42,.72);display:none;align-items:center;justify-content:center;padding:20px">
+  <div style="width:min(100%,560px);background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);padding:var(--space-4);box-shadow:var(--shadow-lg)">
+    <div class="row" style="justify-content:space-between;align-items:center">
+      <div>
+        <div class="strong" id="wireguardQRScannerTitle">扫描连接邀请码</div>
+        <div class="field__hint">将服务端面板生成的邀请码二维码放入取景框</div>
+      </div>
+      <button class="btn btn--secondary btn--sm" type="button" id="closeWireGuardQRScannerBtn">关闭</button>
+    </div>
+    <video id="wireguardQRVideo" autoplay playsinline muted style="display:block;width:100%;max-height:55vh;object-fit:contain;background:#0b1220;border-radius:var(--radius-md);margin-top:var(--space-3)"></video>
+    <canvas id="wireguardQRCanvas" hidden></canvas>
+    <div class="field__hint" id="wireguardQRScannerHint" role="status" style="margin-top:var(--space-2)">正在准备摄像头…</div>
+    <input type="file" id="wireguardQRImageInput" accept="image/*" hidden>
+    <div class="row" style="margin-top:var(--space-3)">
+      <button class="btn btn--secondary" type="button" id="wireguardQRImageBtn">从图片识别二维码</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast-host" id="toastHost"></div>
 
 <script src="aurora.js"></script>
+<script src="jsqr.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
