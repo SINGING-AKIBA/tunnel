@@ -154,6 +154,53 @@ func (s *Server) Hub() *ControlHub { return s.ctlHub }
 // WireGuardRegistry 返回服务端 WireGuard 控制面状态。
 func (s *Server) WireGuardRegistry() *wireguard.Registry { return s.wireguardRegistry }
 
+func wireGuardConfigured(cfg config.ServerConfig) bool {
+	return strings.TrimSpace(cfg.WireGuardInterface) != "" ||
+		strings.TrimSpace(cfg.WireGuardPrivateKeyPath) != "" ||
+		strings.TrimSpace(cfg.WireGuardEndpoint) != "" ||
+		strings.TrimSpace(cfg.WireGuardWANInterface) != "" ||
+		cfg.WireGuardEnableForwarding || cfg.WireGuardEnableNAT || cfg.WireGuardEnableIPv6
+}
+
+func (s *Server) wireGuardReadinessError(cfg config.ServerConfig) error {
+	if s.wireguardRegistryErr != nil {
+		return fmt.Errorf("初始化 WireGuard 控制面失败: %w", s.wireguardRegistryErr)
+	}
+	if s.wireguardRegistry == nil {
+		return errors.New("WireGuard 控制面未初始化")
+	}
+	if s.wireguardBackendErr != nil {
+		return fmt.Errorf("WireGuard 数据面不可用: %w", s.wireguardBackendErr)
+	}
+	if strings.TrimSpace(cfg.WireGuardInterface) == "" || s.wireguardBackend == nil {
+		return errors.New("WireGuard 服务端数据面未启用；管理员需要先为现有配置执行 -setup-wireguard 并重启服务")
+	}
+	if strings.TrimSpace(cfg.WireGuardPrivateKeyPath) == "" {
+		return errors.New("WireGuard 服务端私钥路径未配置")
+	}
+	if _, err := wireguard.PublicKeyFromPrivateKeyFile(cfg.WireGuardPrivateKeyPath); err != nil {
+		return fmt.Errorf("WireGuard 服务端私钥不可用: %w", err)
+	}
+	if strings.TrimSpace(cfg.WireGuardEndpoint) == "" {
+		return errors.New("WireGuard 公网 endpoint 未配置")
+	}
+	if _, err := wireGuardClientAllowedIPs(cfg); err != nil {
+		return err
+	}
+	return nil
+}
+
+// WireGuardReady reports whether the control plane can safely issue device invitations.
+func (s *Server) WireGuardReady() error {
+	return s.wireGuardReadinessError(s.store.Get())
+}
+
+func isWireGuardAuthenticationFailure(err error) bool {
+	return errors.Is(err, wireguard.ErrInvalidEnrollmentToken) ||
+		errors.Is(err, wireguard.ErrInvalidDeviceToken) ||
+		errors.Is(err, wireguard.ErrInvalidKey)
+}
+
 func (s *Server) syncWireGuard(state wireguard.State) error {
 	if s.wireguardBackend == nil {
 		return nil
@@ -189,17 +236,8 @@ func (s *Server) syncWireGuard(state wireguard.State) error {
 }
 
 func (s *Server) enrollWireGuard(m *msg.Message, cfg config.ServerConfig) (msg.Message, error) {
-	if s.wireguardRegistryErr != nil {
-		return msg.Message{}, fmt.Errorf("初始化 WireGuard 控制面失败: %w", s.wireguardRegistryErr)
-	}
-	if s.wireguardRegistry == nil || s.wireguardBackend == nil {
-		return msg.Message{}, errors.New("WireGuard 服务端数据面未启用")
-	}
-	if strings.TrimSpace(cfg.WireGuardPrivateKeyPath) == "" {
-		return msg.Message{}, errors.New("WireGuard 服务端私钥路径未配置")
-	}
-	if strings.TrimSpace(cfg.WireGuardEndpoint) == "" {
-		return msg.Message{}, errors.New("WireGuard 公网 endpoint 未配置")
+	if err := s.wireGuardReadinessError(cfg); err != nil {
+		return msg.Message{}, err
 	}
 	serverKey, err := wireguard.PublicKeyFromPrivateKeyFile(cfg.WireGuardPrivateKeyPath)
 	if err != nil {
@@ -239,17 +277,11 @@ func (s *Server) enrollWireGuard(m *msg.Message, cfg config.ServerConfig) (msg.M
 // authenticateWireGuardDevice refreshes the server-controlled peer settings for
 // an already enrolled device without requiring the shared server access token.
 func (s *Server) authenticateWireGuardDevice(m *msg.Message, cfg config.ServerConfig) (msg.Message, error) {
-	if s.wireguardRegistryErr != nil {
-		return msg.Message{}, fmt.Errorf("初始化 WireGuard 控制面失败: %w", s.wireguardRegistryErr)
-	}
-	if s.wireguardRegistry == nil || s.wireguardBackend == nil {
-		return msg.Message{}, errors.New("WireGuard 服务端数据面未启用")
-	}
-	if strings.TrimSpace(cfg.WireGuardPrivateKeyPath) == "" || strings.TrimSpace(cfg.WireGuardEndpoint) == "" {
-		return msg.Message{}, errors.New("WireGuard 服务端 endpoint 或私钥未配置")
+	if err := s.wireGuardReadinessError(cfg); err != nil {
+		return msg.Message{}, err
 	}
 	if strings.TrimSpace(m.WireGuardDeviceToken) == "" || strings.TrimSpace(m.WireGuardPublicKey) == "" {
-		return msg.Message{}, errors.New("WireGuard 设备认证缺少设备凭证或公钥")
+		return msg.Message{}, wireguard.ErrInvalidDeviceToken
 	}
 	device, err := s.wireguardRegistry.AuthenticateDeviceToken(m.WireGuardDeviceToken, m.WireGuardPublicKey)
 	if err != nil {
@@ -309,15 +341,9 @@ func clientAddressCIDR(address string, bits int) string {
 // Run 启动所有监听并阻塞运行，直到出错或被 Close。
 func (s *Server) Run() error {
 	cfg := s.store.Get()
-	if strings.TrimSpace(cfg.WireGuardInterface) != "" {
-		if s.wireguardRegistryErr != nil {
-			return fmt.Errorf("初始化 WireGuard 控制面失败: %w", s.wireguardRegistryErr)
-		}
-		if s.wireguardBackendErr != nil {
-			return fmt.Errorf("WireGuard 数据面不可用: %w", s.wireguardBackendErr)
-		}
-		if s.wireguardBackend == nil {
-			return errors.New("WireGuard 数据面未初始化")
+	if wireGuardConfigured(cfg) {
+		if err := s.wireGuardReadinessError(cfg); err != nil {
+			return fmt.Errorf("WireGuard 服务端配置不完整: %w", err)
 		}
 		if err := s.ensureControlTLS(); err != nil {
 			return fmt.Errorf("WireGuard 普通用户接入要求有效的控制连接 TLS 身份: %w", err)
@@ -522,6 +548,17 @@ func (s *Server) handleLogin(conn net.Conn, m *msg.Message) {
 		return
 	}
 	usesWireGuardCredential := hasEnrollment || hasDeviceToken
+	if usesWireGuardCredential {
+		if err := s.wireGuardReadinessError(cfg); err != nil {
+			_ = msg.WriteMsg(conn, &msg.Message{
+				Type:      msg.TypeLoginResp,
+				Error:     err.Error(),
+				ErrorCode: msg.ErrorCodeWireGuardServerNotReady,
+			})
+			_ = conn.Close()
+			return
+		}
+	}
 	hasGlobalToken := cfg.Token != "" && m.Token == cfg.Token
 	tokenAuthorized := cfg.Token == "" || hasGlobalToken
 	wireguardOnly := usesWireGuardCredential && !hasGlobalToken
@@ -559,7 +596,9 @@ func (s *Server) handleLogin(conn net.Conn, m *msg.Message) {
 			enrollmentResp, err = s.authenticateWireGuardDevice(m, cfg)
 		}
 		if err != nil {
-			s.wireGuardAuthLimiter.fail(remoteIP)
+			if isWireGuardAuthenticationFailure(err) {
+				s.wireGuardAuthLimiter.fail(remoteIP)
+			}
 			log.Warnf("WireGuard 设备认证失败 from %s: %v", remote, err)
 			_ = msg.WriteMsg(conn, &msg.Message{Type: msg.TypeLoginResp, Error: err.Error()})
 			_ = conn.Close()
