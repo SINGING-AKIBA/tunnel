@@ -761,7 +761,6 @@ func (r *Registry) Snapshot() State {
 	return snapshot
 }
 
-
 func normalizeQuotaPeriod(period QuotaPeriod) (QuotaPeriod, error) {
 	if period == "" {
 		return QuotaPeriodLifetime, nil
