@@ -27,6 +27,7 @@ var (
 	ErrRevoked                = errors.New("wireguard device is revoked")
 	ErrDeviceDisabled         = errors.New("wireguard device is disabled")
 	ErrApprovalPending        = errors.New("wireguard device is awaiting administrator approval")
+	ErrApprovalNotPending     = errors.New("wireguard device is not pending approval")
 	ErrInvalidDeviceToken     = errors.New("invalid wireguard device credential")
 	ErrInvalidEnrollmentToken = errors.New("invalid wireguard enrollment token")
 	ErrQuotaExceeded          = errors.New("wireguard user quota exceeded")
@@ -299,10 +300,13 @@ func (r *Registry) CreateEnrollmentWithName(userID, deviceID, deviceName string,
 		ID: idForEnrollment(idRaw), UserID: userID, DeviceID: deviceID, DeviceName: deviceName,
 		TokenHash: hashEnrollmentToken(code), CreatedAt: now, ExpiresAt: now.Add(ttl),
 	}
+	previousAuditLen, previousUpdatedAt := len(r.state.Audit), r.state.UpdatedAt
 	r.state.Enrollments = append(r.state.Enrollments, record)
 	r.auditLocked("enrollment-create", record.DeviceID, record.UserID, true, "")
 	if err := r.saveLocked(); err != nil {
 		r.state.Enrollments = r.state.Enrollments[:len(r.state.Enrollments)-1]
+		r.state.Audit = r.state.Audit[:previousAuditLen]
+		r.state.UpdatedAt = previousUpdatedAt
 		return EnrollmentView{}, "", err
 	}
 	return enrollmentView(record), code, nil
@@ -601,11 +605,11 @@ func (r *Registry) SetEnabled(deviceID string, enabled bool) (Device, error) {
 			periodStart := quotaPeriodStart(now, period)
 			if !usage.PeriodStart.Equal(periodStart) {
 				usage = UserUsage{PeriodStart: periodStart}
-				r.state.UserUsage[device.UserID] = usage
 			}
 			if userQuotaExceeded(usage, quota) {
 				return Device{}, ErrQuotaExceeded
 			}
+			r.state.UserUsage[device.UserID] = usage
 		}
 		device.Enabled = true
 		device.QuotaDisabledAt = nil
@@ -649,10 +653,10 @@ func (r *Registry) SetApproval(deviceID string, approved bool) (Device, error) {
 		if approved {
 			return cloneDevice(device), nil
 		}
-		return Device{}, errors.New("only pending devices can be rejected")
+		return Device{}, ErrApprovalNotPending
 	}
 	if device.ApprovalStatus != "pending" {
-		return Device{}, errors.New("device has no pending approval")
+		return Device{}, ErrApprovalNotPending
 	}
 
 	previous := device
