@@ -157,7 +157,7 @@ func TestWireGuardEnrollmentCanRequireAdminApproval(t *testing.T) {
 	if _, err := registry.SetApproval(device.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := srv.syncWireGuard(); err != nil {
+	if err := srv.syncWireGuard(registry.Snapshot()); err != nil {
 		t.Fatal(err)
 	}
 	if !backend.state.Devices[device.ID].Enabled {
