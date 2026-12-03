@@ -219,7 +219,7 @@ func (r *Registry) createDeviceLockedUnpersisted(userID, deviceID, publicKey str
 		ID: deviceID, UserID: userID, PublicKey: publicKey,
 		Address4: address4, Address6: address6,
 		AllowedIPs: allowedIPs(address4, address6),
-		Enabled: true, ApprovalStatus: "approved", CreatedAt: now, UpdatedAt: now,
+		Enabled:    true, ApprovalStatus: "approved", CreatedAt: now, UpdatedAt: now,
 	}
 	r.state.Devices[deviceID] = device
 	r.auditLocked("create", deviceID, userID, true, "")
