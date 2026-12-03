@@ -68,6 +68,20 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	const enrollmentsPrefix = "/api/wireguard/enrollments"
+	if r.URL.Path == enrollmentsPrefix+"/cleanup" {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		cleaned, err := a.registry.CleanupExpiredEnrollments(time.Now().UTC())
+		if err != nil {
+			http.Error(w, "清理过期邀请码失败: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]int{"cleaned": cleaned})
+		return
+	}
 	if r.URL.Path == enrollmentsPrefix || r.URL.Path == enrollmentsPrefix+"/" {
 		a.enrollments(w, r, "")
 		return
@@ -114,6 +128,7 @@ func (a *API) enrollments(w http.ResponseWriter, r *http.Request, id string) {
 		var request struct {
 			UserID     string `json:"userId"`
 			DeviceID   string `json:"deviceId"`
+			DeviceName string `json:"deviceName"`
 			TTLSeconds int    `json:"ttlSeconds"`
 		}
 		if !decodeJSON(w, r, &request) {
@@ -123,7 +138,7 @@ func (a *API) enrollments(w http.ResponseWriter, r *http.Request, id string) {
 		if request.TTLSeconds > 0 {
 			ttl = time.Duration(request.TTLSeconds) * time.Second
 		}
-		view, code, err := a.registry.CreateEnrollment(request.UserID, request.DeviceID, ttl)
+		view, code, err := a.registry.CreateEnrollmentWithName(request.UserID, request.DeviceID, request.DeviceName, ttl)
 		if err != nil {
 			writeRegistryError(w, err)
 			return
@@ -256,6 +271,7 @@ func (a *API) device(w http.ResponseWriter, r *http.Request, deviceID string) {
 		writeJSON(w, http.StatusOK, device)
 	case http.MethodPatch:
 		var request struct {
+			Approved  *bool  `json:"approved"`
 			Enabled   *bool  `json:"enabled"`
 			PublicKey string `json:"publicKey"`
 		}
@@ -266,12 +282,14 @@ func (a *API) device(w http.ResponseWriter, r *http.Request, deviceID string) {
 			device Device
 			err    error
 		)
-		if request.PublicKey != "" {
+		if request.Approved != nil {
+			device, err = a.registry.SetApproval(deviceID, *request.Approved)
+		} else if request.PublicKey != "" {
 			device, err = a.registry.RotateKey(deviceID, request.PublicKey)
 		} else if request.Enabled != nil {
 			device, err = a.registry.SetEnabled(deviceID, *request.Enabled)
 		} else {
-			http.Error(w, "enabled or publicKey is required", http.StatusBadRequest)
+			http.Error(w, "approved, enabled or publicKey is required", http.StatusBadRequest)
 			return
 		}
 		if err != nil {
@@ -319,14 +337,43 @@ func writeRegistryError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, ErrDuplicate), errors.Is(err, ErrAddressExhaust):
+	case errors.Is(err, ErrDuplicate), errors.Is(err, ErrApprovalPending), errors.Is(err, ErrApprovalNotPending), errors.Is(err, ErrAddressExhaust):
 		status = http.StatusConflict
-	case errors.Is(err, ErrInvalidKey), errors.Is(err, ErrInvalidAllowed), errors.Is(err, ErrInvalidQuota):
+	case errors.Is(err, ErrInvalidKey), errors.Is(err, ErrInvalidDeviceName), errors.Is(err, ErrInvalidAllowed), errors.Is(err, ErrInvalidQuota):
 		status = http.StatusBadRequest
 	case errors.Is(err, ErrRevoked):
 		status = http.StatusGone
 	case errors.Is(err, ErrQuotaExceeded):
 		status = http.StatusTooManyRequests
 	}
-	http.Error(w, err.Error(), status)
+	http.Error(w, registryErrorMessage(err), status)
+}
+
+func registryErrorMessage(err error) string {
+	switch {
+	case errors.Is(err, ErrApprovalPending):
+		return "设备等待管理员批准，批准后客户端会自动连接"
+	case errors.Is(err, ErrApprovalNotPending):
+		return "设备当前不处于待批准状态"
+	case errors.Is(err, ErrInvalidKey):
+		return "WireGuard 公钥格式无效：必须是 Base64 编码，解码后恰好为 32 字节"
+	case errors.Is(err, ErrInvalidDeviceName):
+		return "设备名称最多 64 个字符"
+	case errors.Is(err, ErrDuplicate):
+		return "设备 ID 或 WireGuard 公钥已存在"
+	case errors.Is(err, ErrAddressExhaust):
+		return "WireGuard 地址池已耗尽"
+	case errors.Is(err, ErrInvalidAllowed):
+		return "WireGuard Allowed IPs 配置无效"
+	case errors.Is(err, ErrQuotaExceeded):
+		return "用户设备数量或流量配额已超限"
+	case errors.Is(err, ErrInvalidQuota):
+		return "WireGuard 用户配额配置无效"
+	case errors.Is(err, ErrNotFound):
+		return "未找到 WireGuard 设备"
+	case errors.Is(err, ErrRevoked):
+		return "WireGuard 设备已撤销"
+	default:
+		return err.Error()
+	}
 }

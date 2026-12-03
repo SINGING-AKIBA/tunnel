@@ -304,6 +304,7 @@
   const wireguardBody = document.getElementById('wireguardBody');
   const wireguardForm = document.getElementById('wireguardDeviceForm');
   const wireguardAuditBody = document.getElementById('wireguardAuditBody');
+  const wireguardEnrollmentsBody = document.getElementById('wireguardEnrollmentsBody');
   let wireguardFirst = true;
 
   function wgField(device, upper, lower) {
@@ -314,6 +315,7 @@
     if (!wireguardBody) return;
     if (wireguardFirst) {
       wireguardBody.innerHTML = '<div class="table-wrap">' + A.skeletonRows(3) + '</div>';
+      if (wireguardEnrollmentsBody) wireguardEnrollmentsBody.innerHTML = '<div style="padding:var(--space-4)">' + A.skeletonRows(2) + '</div>';
     } else {
       A.progressStart();
     }
@@ -321,17 +323,12 @@
       const list = await A.api('/api/wireguard/devices');
       wireguardFirst = false;
       renderWireGuard(list || []);
-      if (wireguardAuditBody) {
-        try {
-          const audit = await A.api('/api/wireguard/audit?limit=50');
-          renderWireGuardAudit(audit || []);
-        } catch (auditError) {
-          wireguardAuditBody.innerHTML = A.inlineError('审计记录加载失败', auditError.message);
-        }
-      }
     } catch (err) {
       wireguardFirst = false;
-      if (handleAuthError(err)) return;
+      if (handleAuthError(err)) {
+          A.progressEnd();
+          return;
+        }
       wireguardBody.innerHTML = A.errorState({
         title: 'WireGuard 设备加载失败',
         desc: '无法读取设备注册表，请确认服务端 WireGuard 控制面已启用',
@@ -339,9 +336,32 @@
       });
       const retry = wireguardBody.querySelector('[data-retry]');
       if (retry) retry.addEventListener('click', loadWireGuard);
-    } finally {
-      A.progressEnd();
     }
+    if (wireguardEnrollmentsBody) {
+      try {
+        const enrollments = await A.api('/api/wireguard/enrollments');
+        renderWireGuardEnrollments(enrollments || []);
+      } catch (err) {
+        if (handleAuthError(err)) {
+          A.progressEnd();
+          return;
+        }
+        wireguardEnrollmentsBody.innerHTML = A.inlineError('邀请码记录加载失败', err.message);
+      }
+    }
+    if (wireguardAuditBody) {
+      try {
+        const audit = await A.api('/api/wireguard/audit?limit=50');
+        renderWireGuardAudit(audit || []);
+      } catch (auditError) {
+        if (handleAuthError(auditError)) {
+          A.progressEnd();
+          return;
+        }
+        wireguardAuditBody.innerHTML = A.inlineError('审计记录加载失败', auditError.message);
+      }
+    }
+    A.progressEnd();
   }
 
   function renderWireGuard(list) {
@@ -351,37 +371,93 @@
       wireguardBody.innerHTML = A.emptyState({
         icon: 'link',
         title: '还没有 WireGuard 设备',
-        desc: '在客户端生成密钥后，提交公钥登记第一台设备。',
+        desc: '创建连接邀请后，客户端首次连接会自动生成密钥并完成设备登记。',
       });
       return;
     }
     const rows = list.map((device) => {
       const id = String(wgField(device, 'ID', 'id'));
       const user = String(wgField(device, 'UserID', 'userId'));
+      const name = String(wgField(device, 'Name', 'name') || id);
       const publicKey = String(wgField(device, 'PublicKey', 'publicKey'));
       const address4 = String(wgField(device, 'Address4', 'address4') || '—');
       const address6 = String(wgField(device, 'Address6', 'address6') || '—');
       const enabled = Boolean(wgField(device, 'Enabled', 'enabled'));
       const revoked = Boolean(wgField(device, 'RevokedAt', 'revokedAt'));
-      const status = revoked
-        ? '<span class="badge badge--error"><span class="badge__dot"></span>已撤销</span>'
-        : enabled
-          ? '<span class="badge badge--success"><span class="badge__dot"></span>启用</span>'
-          : '<span class="badge badge--warning"><span class="badge__dot"></span>已停用</span>';
+      const approval = String(wgField(device, 'ApprovalStatus', 'approvalStatus') || 'approved');
+      const pending = approval === 'pending';
+      const rejected = approval === 'rejected';
+      const status = pending
+        ? '<span class="badge badge--warning"><span class="badge__dot"></span>待批准</span>'
+        : rejected
+          ? '<span class="badge badge--error"><span class="badge__dot"></span>已拒绝</span>'
+          : revoked
+            ? '<span class="badge badge--error"><span class="badge__dot"></span>已撤销</span>'
+            : enabled
+              ? '<span class="badge badge--success"><span class="badge__dot"></span>启用</span>'
+              : '<span class="badge badge--warning"><span class="badge__dot"></span>已停用</span>';
       const actionDisabled = revoked ? ' disabled' : '';
+      const actions = pending
+        ? '<button class="btn btn--primary btn--sm" data-wg-action="approve" data-wg-id="' + A.escapeHtml(id) + '">批准</button> ' +
+          '<button class="btn btn--ghost-danger btn--sm" data-wg-action="reject" data-wg-id="' + A.escapeHtml(id) + '">拒绝</button>'
+        : revoked
+          ? '<span class="muted">—</span>'
+          : '<button class="btn btn--secondary btn--sm" data-wg-action="toggle" data-wg-id="' + A.escapeHtml(id) + '"' + actionDisabled + '>' + (enabled ? '停用' : '启用') + '</button> ' +
+            '<button class="btn btn--secondary btn--sm" data-wg-action="rotate" data-wg-id="' + A.escapeHtml(id) + '"' + actionDisabled + '>轮换公钥</button> ' +
+            '<button class="btn btn--ghost-danger btn--sm" data-wg-action="revoke" data-wg-id="' + A.escapeHtml(id) + '">撤销</button>';
       return '<tr>' +
-        '<td><div class="strong">' + A.escapeHtml(id) + '</div><div class="muted">' + A.escapeHtml(user) + '</div></td>' +
+        '<td><div class="strong">' + A.escapeHtml(name) + '</div><div class="muted mono">' + A.escapeHtml(id) + '</div><div class="muted">' + A.escapeHtml(user) + '</div></td>' +
         '<td><div class="mono" style="font-size:11px;max-width:260px;overflow:hidden;text-overflow:ellipsis">' + A.escapeHtml(publicKey) + '</div></td>' +
         '<td><div class="mono">' + A.escapeHtml(address4) + '</div><div class="mono muted">' + A.escapeHtml(address6) + '</div></td>' +
         '<td>' + status + '</td>' +
-        '<td style="white-space:nowrap">' +
-          '<button class="btn btn--secondary btn--sm" data-wg-action="toggle" data-wg-id="' + A.escapeHtml(id) + '"' + actionDisabled + '>' + (enabled ? '停用' : '启用') + '</button> ' +
-          '<button class="btn btn--secondary btn--sm" data-wg-action="rotate" data-wg-id="' + A.escapeHtml(id) + '"' + actionDisabled + '>轮换公钥</button> ' +
-          '<button class="btn btn--ghost-danger btn--sm" data-wg-action="revoke" data-wg-id="' + A.escapeHtml(id) + '"' + (revoked ? ' disabled' : '') + '>撤销</button>' +
-        '</td>' +
+        '<td style="white-space:nowrap">' + actions + '</td>' +
       '</tr>';
     }).join('');
     wireguardBody.innerHTML = '<div class="table-wrap"><table class="ui-table"><thead><tr><th>设备</th><th>公钥</th><th>隧道地址</th><th>状态</th><th>操作</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+  }
+
+  function renderWireGuardEnrollments(items) {
+    if (!wireguardEnrollmentsBody) return;
+    if (!items.length) {
+      wireguardEnrollmentsBody.innerHTML = A.emptyState({
+        icon: 'ticket',
+        title: '暂无邀请码记录',
+        desc: '生成连接邀请后，会在这里查看使用状态并撤销尚未消费的邀请码。',
+      });
+      return;
+    }
+    const rows = items.map((item) => {
+      const value = (upper, lower) => item[upper] !== undefined ? item[upper] : item[lower];
+      const id = String(value('ID', 'id') || '');
+      const deviceName = String(value('DeviceName', 'deviceName') || '新设备');
+      const userID = String(value('UserID', 'userId') || '—');
+      const deviceID = String(value('DeviceID', 'deviceId') || '—');
+      const createdAt = value('CreatedAt', 'createdAt');
+      const expiresAt = value('ExpiresAt', 'expiresAt');
+      const usedAt = value('UsedAt', 'usedAt');
+      const revokedAt = value('RevokedAt', 'revokedAt');
+      const expired = !!expiresAt && Date.now() >= new Date(expiresAt).getTime();
+      const status = usedAt
+        ? '<span class="badge badge--success">已使用</span>'
+        : revokedAt
+          ? '<span class="badge badge--neutral">' + (expired ? '已过期（已清理）' : '已撤销') + '</span>'
+          : expired
+            ? '<span class="badge badge--warning">已过期，待清理</span>'
+            : '<span class="badge badge--info">待使用</span>';
+      const canRevoke = !usedAt && !revokedAt;
+      return '<tr>' +
+        '<td><div class="strong">' + A.escapeHtml(deviceName) + '</div><div class="muted mono">' + A.escapeHtml(deviceID) + '</div></td>' +
+        '<td><div class="muted">用户</div><div class="mono">' + A.escapeHtml(userID) + '</div></td>' +
+        '<td><div>' + A.escapeHtml(createdAt ? new Date(createdAt).toLocaleString() : '—') + '</div><div class="muted">到期：' + A.escapeHtml(expiresAt ? new Date(expiresAt).toLocaleString() : '—') + '</div></td>' +
+        '<td>' + status + '</td>' +
+        '<td>' + (canRevoke
+          ? '<button class="btn btn--ghost-danger btn--sm" data-wg-enrollment-revoke="' + A.escapeHtml(id) + '">撤销</button>'
+          : '<span class="muted">—</span>') + '</td>' +
+      '</tr>';
+    }).join('');
+    wireguardEnrollmentsBody.innerHTML =
+      '<div class="table-wrap"><table class="ui-table"><thead><tr><th>设备</th><th>归属用户</th><th>创建 / 到期时间</th><th>状态</th><th>操作</th></tr></thead><tbody>' +
+      rows + '</tbody></table></div>';
   }
 
   function renderWireGuardAudit(events) {
@@ -435,7 +511,11 @@
       if (!button || button.disabled) return;
       const deviceID = button.dataset.wgId;
       const action = button.dataset.wgAction;
-      if (action === 'toggle') {
+      if (action === 'approve') {
+        mutateWireGuardDevice(deviceID, 'PATCH', { approved: true }, '设备已批准，客户端将在下次重连时自动接入');
+      } else if (action === 'reject' && window.confirm('拒绝后该设备凭证将失效，确认继续吗？')) {
+        mutateWireGuardDevice(deviceID, 'PATCH', { approved: false }, '设备注册已拒绝');
+      } else if (action === 'toggle') {
         const enable = button.textContent.trim() === '启用';
         mutateWireGuardDevice(deviceID, 'PATCH', { enabled: enable }, enable ? '设备已启用' : '设备已停用');
       } else if (action === 'rotate') {
@@ -478,29 +558,97 @@
     document.getElementById('wireguardClearBtn').addEventListener('click', () => wireguardForm.reset());
   }
 
+  if (wireguardEnrollmentsBody) {
+    wireguardEnrollmentsBody.addEventListener('click', async (event) => {
+      const button = event.target.closest('[data-wg-enrollment-revoke]');
+      if (!button || button.disabled) return;
+      const id = button.dataset.wgEnrollmentRevoke;
+      if (!window.confirm('确定撤销这个尚未使用的邀请码吗？撤销后无法恢复。')) return;
+      button.disabled = true;
+      try {
+        await A.api('/api/wireguard/enrollments/' + encodeURIComponent(id), { method: 'DELETE' });
+        A.toast('邀请码已撤销', 'success');
+        await loadWireGuard();
+      } catch (err) {
+        if (!handleAuthError(err)) A.toast('撤销邀请码失败：' + err.message, 'error');
+      } finally {
+        button.disabled = false;
+      }
+    });
+  }
+
+  const cleanupEnrollmentsButton = document.getElementById('cleanupWireGuardEnrollmentsBtn');
+  if (cleanupEnrollmentsButton) {
+    cleanupEnrollmentsButton.addEventListener('click', async () => {
+      A.btnLoading(cleanupEnrollmentsButton, true);
+      try {
+        const result = await A.api('/api/wireguard/enrollments/cleanup', { method: 'POST' });
+        A.toast('已清理 ' + Number(result.cleaned || 0) + ' 个过期邀请码', 'success');
+        await loadWireGuard();
+      } catch (err) {
+        if (!handleAuthError(err)) A.toast('清理过期邀请码失败：' + err.message, 'error');
+      } finally {
+        A.btnLoading(cleanupEnrollmentsButton, false);
+      }
+    });
+  }
+
   const wireguardEnrollmentForm = document.getElementById('wireguardEnrollmentForm');
   if (wireguardEnrollmentForm) {
+    const copyEnrollmentValue = (inputID) => {
+      const input = document.getElementById(inputID);
+      if (input && input.value) A.copyText(input.value);
+    };
+    document.getElementById('copyWireguardEnrollmentCodeBtn').addEventListener('click', () => copyEnrollmentValue('wireguardEnrollmentCode'));
+    document.getElementById('copyWireguardEnrollmentUserIDBtn').addEventListener('click', () => copyEnrollmentValue('wireguardEnrollmentUserIDResult'));
+    document.getElementById('copyWireguardEnrollmentDeviceIDBtn').addEventListener('click', () => copyEnrollmentValue('wireguardEnrollmentDeviceIDResult'));
+
     wireguardEnrollmentForm.addEventListener('submit', async (event) => {
       event.preventDefault();
       const userId = document.getElementById('wireguardEnrollmentUserID').value.trim();
-      const deviceId = document.getElementById('wireguardEnrollmentDeviceID').value.trim();
+      const deviceName = document.getElementById('wireguardEnrollmentDeviceName').value.trim();
       const ttlSeconds = Number(document.getElementById('wireguardEnrollmentTTL').value) || 600;
-      if (!userId || !deviceId || ttlSeconds < 60 || ttlSeconds > 86400) {
-        A.toast('请输入有效的用户、设备和有效期', 'warning');
+      if (ttlSeconds < 60 || ttlSeconds > 86400) {
+        A.toast('有效期必须在 60 到 86400 秒之间', 'warning');
         return;
       }
       const button = document.getElementById('wireguardEnrollmentCreateBtn');
+      const resultPanel = document.getElementById('wireguardEnrollmentResult');
+      resultPanel.classList.add('hidden');
       A.btnLoading(button, true);
       try {
         const result = await A.api('/api/wireguard/enrollments', {
           method: 'POST',
-          body: { userId, deviceId, ttlSeconds },
+          body: { userId, deviceName, ttlSeconds },
         });
+        const enrollment = result.enrollment || {};
         document.getElementById('wireguardEnrollmentCode').value = result.code || '';
+        document.getElementById('wireguardEnrollmentUserIDResult').value = enrollment.userId || '';
+        document.getElementById('wireguardEnrollmentDeviceIDResult').value = enrollment.deviceId || '';
+        const expiresAt = enrollment.expiresAt ? new Date(enrollment.expiresAt).toLocaleString() : '—';
+        document.getElementById('wireguardEnrollmentMeta').textContent =
+          '设备名称：' + (enrollment.deviceName || deviceName || '新设备') + ' · 到期时间：' + expiresAt;
+        resultPanel.classList.remove('hidden');
+
+        const qrHost = document.getElementById('wireguardEnrollmentQR');
+        qrHost.innerHTML = '';
+        if (result.code && window.QRCode) {
+          new QRCode(qrHost, {
+            text: result.code,
+            width: 200,
+            height: 200,
+            colorDark: '#111827',
+            colorLight: '#ffffff',
+            correctLevel: QRCode.CorrectLevel.M,
+          });
+        } else {
+          qrHost.textContent = '二维码暂不可用，请复制邀请码';
+        }
         if (result.code) A.copyText(result.code);
-        A.toast('邀请码已生成并复制', 'success');
+        A.toast('连接邀请已生成；用户和设备标识已自动创建', 'success');
+        await loadWireGuard();
       } catch (err) {
-        if (!handleAuthError(err)) A.toast('生成邀请码失败：' + err.message, 'error');
+        if (!handleAuthError(err)) A.toast('生成连接邀请失败：' + err.message, 'error');
       } finally {
         A.btnLoading(button, false);
       }
@@ -610,6 +758,7 @@
       document.getElementById('cfgDashboardUser').value = c.dashboardUser || '';
       document.getElementById('cfgDashboardPwd').value = c.dashboardPwd || '';
       document.getElementById('cfgToken').value = c.token || '';
+      document.getElementById('cfgWireGuardRequireApproval').checked = !!c.wireguardRequireApproval;
       document.getElementById('cfgSubDomainHost').value = c.subDomainHost || '';
       document.getElementById('cfgVhostHttpPort').value = c.vhostHttpPort || 0;
       document.getElementById('cfgVhostHttpsPort').value = c.vhostHttpsPort || 0;
@@ -657,6 +806,7 @@
       dashboardUser: document.getElementById('cfgDashboardUser').value.trim(),
       dashboardPwd: document.getElementById('cfgDashboardPwd').value,
       token: document.getElementById('cfgToken').value,
+      wireguardRequireApproval: document.getElementById('cfgWireGuardRequireApproval').checked,
       subDomainHost: document.getElementById('cfgSubDomainHost').value.trim(),
       vhostHttpPort: +document.getElementById('cfgVhostHttpPort').value || 0,
       vhostHttpsPort: +document.getElementById('cfgVhostHttpsPort').value || 0,

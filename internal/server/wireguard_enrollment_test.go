@@ -77,6 +77,9 @@ func TestEnrollWireGuardUsesIdentityBoundToInvitation(t *testing.T) {
 	if device.UserID != "alice" || device.PublicKey != clientPrivate.PublicKey().String() {
 		t.Fatalf("unexpected enrolled device: %+v", device)
 	}
+	if device.ApprovalStatus != "approved" || !device.Enabled || response.WireGuardApprovalPending {
+		t.Fatalf("default invitation flow should auto-approve: device=%+v response=%+v", device, response)
+	}
 	if response.WireGuardDeviceToken == "" {
 		t.Fatal("first enrollment must return a one-time device credential")
 	}
@@ -92,6 +95,80 @@ func TestEnrollWireGuardUsesIdentityBoundToInvitation(t *testing.T) {
 	}
 	if backend.syncCalls != 1 || backend.state.Devices["alice-laptop"].PublicKey != clientPrivate.PublicKey().String() {
 		t.Fatalf("server backend was not synchronized with enrolled device: %+v", backend)
+	}
+}
+
+func TestWireGuardEnrollmentCanRequireAdminApproval(t *testing.T) {
+	registry, err := wireguard.NewRegistry("", "10.250.1.0/24", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, invitation, err := registry.CreateEnrollment("", "", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientPrivate, err := wgtypes.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverPrivate, err := wgtypes.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateKeyPath := filepath.Join(t.TempDir(), "server.key")
+	if err := os.WriteFile(privateKeyPath, []byte(serverPrivate.String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	backend := &captureWireGuardBackend{}
+	srv := &Server{wireguardRegistry: registry, wireguardBackend: backend}
+	cfg := config.DefaultServerConfig()
+	cfg.WireGuardInterface = "wg-test"
+	cfg.WireGuardPrivateKeyPath = privateKeyPath
+	cfg.WireGuardEndpoint = "vpn.example.com:51820"
+	cfg.WireGuardIPv4Address = "10.250.1.254/24"
+	cfg.WireGuardRequireApproval = true
+
+	response, err := srv.enrollWireGuard(&msg.Message{
+		WireGuardEnrollmentToken: invitation,
+		WireGuardPublicKey:       clientPrivate.PublicKey().String(),
+	}, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !response.WireGuardApprovalPending || response.WireGuardDeviceToken == "" {
+		t.Fatalf("new device should receive a credential and pending status: %+v", response)
+	}
+	device, err := registry.Get(response.WireGuardDeviceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if device.ApprovalStatus != "pending" || device.Enabled || backend.state.Devices[device.ID].Enabled {
+		t.Fatalf("pending device must not be installed as an active peer: device=%+v backend=%+v", device, backend.state.Devices[device.ID])
+	}
+
+	pendingResponse, err := srv.authenticateWireGuardDevice(&msg.Message{
+		WireGuardDeviceToken: response.WireGuardDeviceToken,
+		WireGuardPublicKey:   clientPrivate.PublicKey().String(),
+	}, cfg)
+	if err != nil || !pendingResponse.WireGuardApprovalPending {
+		t.Fatalf("pending device should reauthenticate and remain pending: response=%+v err=%v", pendingResponse, err)
+	}
+
+	if _, err := registry.SetApproval(device.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.syncWireGuard(registry.Snapshot()); err != nil {
+		t.Fatal(err)
+	}
+	if !backend.state.Devices[device.ID].Enabled {
+		t.Fatalf("approved device was not synchronized into the active peer state: %+v", backend.state.Devices[device.ID])
+	}
+	approvedResponse, err := srv.authenticateWireGuardDevice(&msg.Message{
+		WireGuardDeviceToken: response.WireGuardDeviceToken,
+		WireGuardPublicKey:   clientPrivate.PublicKey().String(),
+	}, cfg)
+	if err != nil || approvedResponse.WireGuardApprovalPending {
+		t.Fatalf("approved device should reauthenticate without pending state: response=%+v err=%v", approvedResponse, err)
 	}
 }
 
@@ -327,10 +404,10 @@ func TestWireGuardCredentialsRequireTLSEvenWithGlobalToken(t *testing.T) {
 		close(done)
 	}()
 	if err := msg.WriteMsg(clientConn, &msg.Message{
-		Type: msg.TypeLogin,
-		Token: "shared-global-token",
+		Type:                     msg.TypeLogin,
+		Token:                    "shared-global-token",
 		WireGuardEnrollmentToken: "one-time-invite",
-		WireGuardPublicKey: "client-public-key",
+		WireGuardPublicKey:       "client-public-key",
 	}); err != nil {
 		t.Fatal(err)
 	}

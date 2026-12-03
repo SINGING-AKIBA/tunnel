@@ -11,11 +11,12 @@ import (
 type ClientState string
 
 const (
-	ClientDisconnected ClientState = "disconnected"
-	ClientConnecting   ClientState = "connecting"
-	ClientConnected    ClientState = "connected"
-	ClientReconnecting ClientState = "reconnecting"
-	ClientError        ClientState = "error"
+	ClientDisconnected    ClientState = "disconnected"
+	ClientConnecting      ClientState = "connecting"
+	ClientConnected       ClientState = "connected"
+	ClientReconnecting    ClientState = "reconnecting"
+	ClientPendingApproval ClientState = "pending"
+	ClientError           ClientState = "error"
 )
 
 var ErrClientClosed = errors.New("wireguard client is closed")
