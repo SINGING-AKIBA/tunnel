@@ -2,6 +2,7 @@ package server
 
 import (
 	"crypto/tls"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -60,6 +61,7 @@ func TestEnrollWireGuardUsesIdentityBoundToInvitation(t *testing.T) {
 		WireGuardPublicKey:       clientPrivate.PublicKey().String(),
 		// 用户 ID 和设备 ID 故意留空：邀请码记录是身份的唯一来源。
 	}, config.ServerConfig{
+		WireGuardInterface:      "wg-test",
 		WireGuardPrivateKeyPath: privateKeyPath,
 		WireGuardEndpoint:       "vpn.example.com:51820",
 		WireGuardIPv4Address:    "10.250.0.254/24",
@@ -74,6 +76,9 @@ func TestEnrollWireGuardUsesIdentityBoundToInvitation(t *testing.T) {
 	}
 	if device.UserID != "alice" || device.PublicKey != clientPrivate.PublicKey().String() {
 		t.Fatalf("unexpected enrolled device: %+v", device)
+	}
+	if device.ApprovalStatus != "approved" || !device.Enabled || response.WireGuardApprovalPending {
+		t.Fatalf("default invitation flow should auto-approve: device=%+v response=%+v", device, response)
 	}
 	if response.WireGuardDeviceToken == "" {
 		t.Fatal("first enrollment must return a one-time device credential")
@@ -90,6 +95,80 @@ func TestEnrollWireGuardUsesIdentityBoundToInvitation(t *testing.T) {
 	}
 	if backend.syncCalls != 1 || backend.state.Devices["alice-laptop"].PublicKey != clientPrivate.PublicKey().String() {
 		t.Fatalf("server backend was not synchronized with enrolled device: %+v", backend)
+	}
+}
+
+func TestWireGuardEnrollmentCanRequireAdminApproval(t *testing.T) {
+	registry, err := wireguard.NewRegistry("", "10.250.1.0/24", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, invitation, err := registry.CreateEnrollment("", "", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientPrivate, err := wgtypes.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverPrivate, err := wgtypes.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateKeyPath := filepath.Join(t.TempDir(), "server.key")
+	if err := os.WriteFile(privateKeyPath, []byte(serverPrivate.String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	backend := &captureWireGuardBackend{}
+	srv := &Server{wireguardRegistry: registry, wireguardBackend: backend}
+	cfg := config.DefaultServerConfig()
+	cfg.WireGuardInterface = "wg-test"
+	cfg.WireGuardPrivateKeyPath = privateKeyPath
+	cfg.WireGuardEndpoint = "vpn.example.com:51820"
+	cfg.WireGuardIPv4Address = "10.250.1.254/24"
+	cfg.WireGuardRequireApproval = true
+
+	response, err := srv.enrollWireGuard(&msg.Message{
+		WireGuardEnrollmentToken: invitation,
+		WireGuardPublicKey:       clientPrivate.PublicKey().String(),
+	}, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !response.WireGuardApprovalPending || response.WireGuardDeviceToken == "" {
+		t.Fatalf("new device should receive a credential and pending status: %+v", response)
+	}
+	device, err := registry.Get(response.WireGuardDeviceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if device.ApprovalStatus != "pending" || device.Enabled || backend.state.Devices[device.ID].Enabled {
+		t.Fatalf("pending device must not be installed as an active peer: device=%+v backend=%+v", device, backend.state.Devices[device.ID])
+	}
+
+	pendingResponse, err := srv.authenticateWireGuardDevice(&msg.Message{
+		WireGuardDeviceToken: response.WireGuardDeviceToken,
+		WireGuardPublicKey:   clientPrivate.PublicKey().String(),
+	}, cfg)
+	if err != nil || !pendingResponse.WireGuardApprovalPending {
+		t.Fatalf("pending device should reauthenticate and remain pending: response=%+v err=%v", pendingResponse, err)
+	}
+
+	if _, err := registry.SetApproval(device.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.syncWireGuard(registry.Snapshot()); err != nil {
+		t.Fatal(err)
+	}
+	if !backend.state.Devices[device.ID].Enabled {
+		t.Fatalf("approved device was not synchronized into the active peer state: %+v", backend.state.Devices[device.ID])
+	}
+	approvedResponse, err := srv.authenticateWireGuardDevice(&msg.Message{
+		WireGuardDeviceToken: response.WireGuardDeviceToken,
+		WireGuardPublicKey:   clientPrivate.PublicKey().String(),
+	}, cfg)
+	if err != nil || approvedResponse.WireGuardApprovalPending {
+		t.Fatalf("approved device should reauthenticate without pending state: response=%+v err=%v", approvedResponse, err)
 	}
 }
 
@@ -119,6 +198,7 @@ func TestHandleLoginUsesInvitationAndDeviceCredentialWithoutGlobalToken(t *testi
 	cfg.Token = "server-global-secret"
 	cfg.BindAddr = "0.0.0.0"
 	cfg.BindPort = 7000
+	cfg.WireGuardInterface = "wg-test"
 	cfg.WireGuardPrivateKeyPath = privateKeyPath
 	cfg.ControlTLSCertPath = filepath.Join(t.TempDir(), "control-cert.pem")
 	cfg.ControlTLSKeyPath = filepath.Join(t.TempDir(), "control-key.pem")
@@ -231,5 +311,136 @@ func TestWireGuardAuthLimiterBlocksRepeatedFailures(t *testing.T) {
 	}
 	if allowed, wait := limiter.allow("198.51.100.10"); allowed || wait <= 0 {
 		t.Fatalf("source should be blocked after repeated failures, allowed=%t wait=%s", allowed, wait)
+	}
+}
+
+func TestHandleLoginDataPlaneNotReadyDoesNotConsumeAuthFailures(t *testing.T) {
+	registry, err := wireguard.NewRegistry("", "10.252.0.0/24", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, invitation, err := registry.CreateEnrollment("alice", "alice-laptop", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientPrivate, err := wgtypes.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.DefaultServerConfig()
+	cfg.Token = "server-global-secret"
+	cfg.ControlTLSCertPath = filepath.Join(t.TempDir(), "control-cert.pem")
+	cfg.ControlTLSKeyPath = filepath.Join(t.TempDir(), "control-key.pem")
+	cfg.WireGuardInterface = ""
+	cfg.WireGuardPrivateKeyPath = ""
+	cfg.WireGuardEndpoint = ""
+	cfg.WireGuardStatePath = ""
+	store, err := config.NewStore("", func() config.ServerConfig { return cfg })
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{
+		store:             store,
+		wireguardRegistry: registry,
+		ctlHub:            newControlHub(),
+		pendingWork:       make(map[string]*pendingWork),
+		portUsed:          make(map[portKey]string),
+		vhostHTTPmap:      make(map[string]*Proxy),
+		vhostHTTPSmap:     make(map[string]*Proxy),
+		closeCh:           make(chan struct{}),
+	}
+
+	for attempt := 1; attempt <= wireGuardAuthMaxFailures+1; attempt++ {
+		response := wireGuardLoginForTest(t, srv, &msg.Message{
+			Type: msg.TypeLogin, Hostname: "alice-laptop", InstanceID: "alice-device",
+			WireGuardEnrollmentToken: invitation,
+			WireGuardPublicKey:       clientPrivate.PublicKey().String(),
+		})
+		if response.ErrorCode != msg.ErrorCodeWireGuardServerNotReady {
+			t.Fatalf("attempt %d error code = %q, want %q (response=%+v)",
+				attempt, response.ErrorCode, msg.ErrorCodeWireGuardServerNotReady, response)
+		}
+	}
+	if allowed, wait := srv.wireGuardAuthLimiter.allow("pipe"); !allowed || wait != 0 {
+		t.Fatalf("server readiness failures must not consume auth-failure budget: allowed=%t wait=%s", allowed, wait)
+	}
+	if enrollments := registry.ListEnrollments(); len(enrollments) != 1 || enrollments[0].UsedAt != nil {
+		t.Fatalf("readiness failures must not consume invitation: %+v", enrollments)
+	}
+}
+
+func TestRunFailsFastForPartiallyConfiguredWireGuard(t *testing.T) {
+	cfg := config.DefaultServerConfig()
+	cfg.WireGuardStatePath = ""
+	cfg.WireGuardIPv4Pool = "10.253.0.0/24"
+	cfg.WireGuardIPv6Pool = ""
+	cfg.WireGuardEndpoint = "vpn.example.com:51820"
+	cfg.WireGuardInterface = ""
+	cfg.WireGuardPrivateKeyPath = ""
+	store, err := config.NewStore("", func() config.ServerConfig { return cfg })
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := New(store)
+	err = srv.Run()
+	if err == nil || !strings.Contains(err.Error(), "数据面未启用") {
+		t.Fatalf("Run() error = %v, want fail-fast for partial WireGuard config", err)
+	}
+}
+
+func TestWireGuardCredentialsRequireTLSEvenWithGlobalToken(t *testing.T) {
+	cfg := config.DefaultServerConfig()
+	cfg.Token = "shared-global-token"
+	store, err := config.NewStore("", func() config.ServerConfig { return cfg })
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{store: store}
+
+	clientConn, serverConn := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		srv.handleNewConn(serverConn)
+		close(done)
+	}()
+	if err := msg.WriteMsg(clientConn, &msg.Message{
+		Type:                     msg.TypeLogin,
+		Token:                    "shared-global-token",
+		WireGuardEnrollmentToken: "one-time-invite",
+		WireGuardPublicKey:       "client-public-key",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	response, err := msg.ReadMsg(clientConn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = clientConn.Close()
+	<-done
+	if !strings.Contains(response.Error, "TLS") {
+		t.Fatalf("plaintext WireGuard credential request should be rejected before readiness/auth checks: %+v", response)
+	}
+}
+
+func TestWireGuardAuthenticationFailureClassification(t *testing.T) {
+	for _, err := range []error{
+		wireguard.ErrInvalidEnrollmentToken,
+		wireguard.ErrInvalidDeviceToken,
+		wireguard.ErrInvalidKey,
+	} {
+		if !isWireGuardAuthenticationFailure(err) {
+			t.Errorf("%v should count as a credential failure", err)
+		}
+	}
+	for _, err := range []error{
+		wireguard.ErrRevoked,
+		wireguard.ErrDeviceDisabled,
+		wireguard.ErrQuotaExceeded,
+		errors.New("WireGuard 服务端数据面未启用"),
+		errors.New("同步 WireGuard peer 失败"),
+	} {
+		if isWireGuardAuthenticationFailure(err) {
+			t.Errorf("%v must not count as a credential failure", err)
+		}
 	}
 }

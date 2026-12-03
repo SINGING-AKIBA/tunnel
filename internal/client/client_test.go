@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"path/filepath"
@@ -213,6 +214,7 @@ func TestLoginAutoEnrollmentSavesWireGuardConfig(t *testing.T) {
 			WireGuardKeepaliveSeconds: 25,
 			WireGuardDeviceToken:      "issued-device-credential",
 			WireGuardOnly:             false,
+			WireGuardApprovalPending:  true,
 		})
 	}()
 	if err := cli.login(clientConn); err != nil {
@@ -227,8 +229,8 @@ func TestLoginAutoEnrollmentSavesWireGuardConfig(t *testing.T) {
 	}
 	if got.WireGuardServerKey != "server-public-key" || got.WireGuardEndpoint != "server.example:51820" ||
 		got.WireGuardAddress4 != "10.240.1.1/32" || len(got.WireGuardAllowedIPs) != 1 ||
-		got.WireGuardDeviceToken != "issued-device-credential" {
-		t.Fatalf("WireGuard config not saved: %+v", got)
+		got.WireGuardDeviceToken != "issued-device-credential" || !got.WireGuardApprovalPending {
+		t.Fatalf("WireGuard config or pending approval state not saved: %+v", got)
 	}
 }
 
@@ -279,6 +281,25 @@ func TestLoginReauthenticatesWithScopedDeviceCredential(t *testing.T) {
 	}
 }
 
+func TestWireGuardStatusAndConnectRespectPendingApproval(t *testing.T) {
+	cli := newClientForLifecycleTest(t)
+	if err := cli.store.Set(config.ClientConfig{
+		WireGuardEnabled: true, WireGuardApprovalPending: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	status := cli.WireGuardStatus()
+	if string(status.State) != "pending" || status.LastError == "" {
+		t.Fatalf("WireGuard status should report pending approval: %+v", status)
+	}
+	if err := cli.ConnectWireGuard(context.Background()); !errors.Is(err, ErrWireGuardApprovalPending) {
+		t.Fatalf("ConnectWireGuard error = %v, want ErrWireGuardApprovalPending", err)
+	}
+	if delay := reconnectDelay(1, ErrWireGuardApprovalPending); delay != 30*time.Second {
+		t.Fatalf("pending approval reconnect delay = %s, want 30s", delay)
+	}
+}
+
 func TestWireGuardOnlyClientDoesNotReportReverseProxies(t *testing.T) {
 	cli := newClientForLifecycleTest(t)
 	if err := cli.store.Set(config.ClientConfig{
@@ -309,5 +330,45 @@ func TestNotifyReloadClosesActiveControlConnection(t *testing.T) {
 	_ = peer.SetReadDeadline(time.Now().Add(time.Second))
 	if _, err := peer.Read(make([]byte, 1)); err == nil {
 		t.Fatal("active control connection should be closed to unblock readLoop")
+	}
+}
+
+func TestLoginReturnsTypedWireGuardServerNotReadyError(t *testing.T) {
+	cli := newClientForLifecycleTest(t)
+	keyPath := filepath.Join(t.TempDir(), "client.key")
+	if err := cli.store.Set(config.ClientConfig{
+		ServerAddr: "server.example", ServerPort: 7000,
+		WireGuardPrivateKeyPath:  keyPath,
+		WireGuardEnrollmentToken: "invite-code",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	clientConn, peer := net.Pipe()
+	defer clientConn.Close()
+	defer peer.Close()
+	serverDone := make(chan error, 1)
+	go func() {
+		if _, err := msg.ReadMsg(peer); err != nil {
+			serverDone <- err
+			return
+		}
+		serverDone <- msg.WriteMsg(peer, &msg.Message{
+			Type:      msg.TypeLoginResp,
+			Error:     "WireGuard 服务端数据面未启用",
+			ErrorCode: msg.ErrorCodeWireGuardServerNotReady,
+		})
+	}()
+	err := cli.login(clientConn)
+	if !errors.Is(err, ErrWireGuardServerNotReady) {
+		t.Fatalf("login error = %v, want ErrWireGuardServerNotReady", err)
+	}
+	if err := <-serverDone; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReconnectDelaySlowsDownForWireGuardServerReadinessErrors(t *testing.T) {
+	if got := reconnectDelay(1, ErrWireGuardServerNotReady); got != 30*time.Second {
+		t.Fatalf("server-not-ready retry delay = %s, want 30s", got)
 	}
 }

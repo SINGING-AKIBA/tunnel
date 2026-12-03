@@ -61,6 +61,7 @@ type ServerConfig struct {
 	WireGuardEnableForwarding bool   `json:"wireguardEnableForwarding,omitempty"`
 	WireGuardEnableNAT        bool   `json:"wireguardEnableNAT,omitempty"`
 	WireGuardEnableIPv6       bool   `json:"wireguardEnableIPv6,omitempty"`
+	WireGuardRequireApproval  bool   `json:"wireguardRequireApproval,omitempty"`
 }
 
 // DefaultServerConfig 返回带默认值的服务端配置。
@@ -132,6 +133,7 @@ type ClientConfig struct {
 	WireGuardDeviceToken       string   `json:"wireguardDeviceToken,omitempty"`
 	WireGuardServerFingerprint string   `json:"wireguardServerFingerprint,omitempty"`
 	WireGuardOnly              bool     `json:"wireguardOnly,omitempty"`
+	WireGuardApprovalPending   bool     `json:"wireguardApprovalPending,omitempty"`
 	WireGuardUserID            string   `json:"wireguardUserId,omitempty"`
 	WireGuardDeviceID          string   `json:"wireguardDeviceId,omitempty"`
 	WireGuardAutoConnect       bool     `json:"wireguardAutoConnect,omitempty"`

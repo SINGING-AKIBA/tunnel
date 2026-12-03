@@ -28,6 +28,8 @@ const (
 	TypeLog          = "log"
 )
 
+const ErrorCodeWireGuardServerNotReady = "wireguard_server_not_ready"
+
 // 通用错误，便于上层判断。
 var (
 	ErrMsgTooLarge = errors.New("message too large")
@@ -121,6 +123,7 @@ type Message struct {
 	WireGuardAddress6         string   `json:"wireguardAddress6,omitempty"`
 	WireGuardKeepaliveSeconds int      `json:"wireguardKeepaliveSeconds,omitempty"`
 	WireGuardOnly             bool     `json:"wireguardOnly,omitempty"`
+	WireGuardApprovalPending  bool     `json:"wireguardApprovalPending,omitempty"`
 
 	// Proxy 配置
 	Proxies []*ProxyConf `json:"proxies,omitempty"`
@@ -129,6 +132,7 @@ type Message struct {
 	RemoteAddr string `json:"remoteAddr,omitempty"`
 	ProxyName  string `json:"proxyName,omitempty"`
 	Error      string `json:"error,omitempty"`
+	ErrorCode  string `json:"errorCode,omitempty"`
 
 	// Log
 	Content string `json:"content,omitempty"`

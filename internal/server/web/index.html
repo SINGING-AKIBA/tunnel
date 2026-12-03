@@ -147,7 +147,7 @@
       <div class="topbar">
         <div>
           <div class="topbar__title">WireGuard 设备</div>
-          <div class="topbar__sub">登记客户端公钥、分配隧道地址并管理设备生命周期</div>
+          <div class="topbar__sub">自动创建连接邀请、登记设备并管理设备生命周期</div>
         </div>
         <div class="topbar__spacer"></div>
         <button class="btn btn--secondary btn--sm" data-refresh="wireguard"><span data-icon="refresh"></span>刷新</button>
@@ -156,66 +156,116 @@
       <div class="card">
         <div class="card__head">
           <div>
-            <div class="card__title">登记设备</div>
-            <div class="card__sub">客户端应先在本机生成密钥，只提交公钥；私钥不会经过服务端页面。</div>
+            <div class="card__title">创建客户端连接</div>
+            <div class="card__sub">用户 ID 和设备 ID 自动生成；WireGuard 密钥由客户端本地生成，私钥不会上传。</div>
           </div>
         </div>
-        <form id="wireguardDeviceForm" novalidate>
+        <form id="wireguardEnrollmentForm" novalidate>
           <div class="form-grid">
             <div class="field">
-              <label class="field__label" for="wireguardUserID">用户 ID<span class="req">*</span></label>
-              <input class="input" id="wireguardUserID" required placeholder="例如：alice">
+              <label class="field__label" for="wireguardEnrollmentDeviceName">设备名称</label>
+              <input class="input" id="wireguardEnrollmentDeviceName" maxlength="64" placeholder="例如：办公室电脑">
+              <div class="field__hint">用于管理员识别设备；留空默认为“新设备”</div>
             </div>
             <div class="field">
-              <label class="field__label" for="wireguardDeviceID">设备 ID<span class="req">*</span></label>
-              <input class="input" id="wireguardDeviceID" required placeholder="例如：alice-laptop">
-            </div>
-            <div class="field" style="grid-column:1/-1">
-              <label class="field__label" for="wireguardPublicKey">WireGuard 公钥<span class="req">*</span></label>
-              <input class="input input--mono" id="wireguardPublicKey" required placeholder="Base64 编码的 32 字节公钥">
+              <label class="field__label" for="wireguardEnrollmentTTL">有效期（秒）</label>
+              <input class="input input--mono" id="wireguardEnrollmentTTL" type="number" min="60" max="86400" value="600">
+              <div class="field__hint">默认 10 分钟，邀请码只能使用一次</div>
             </div>
           </div>
+          <details style="margin-top:var(--space-3)">
+            <summary class="field__label" style="cursor:pointer">高级选项：关联已有用户（普通情况无需填写）</summary>
+            <div class="field" style="margin-top:var(--space-3)">
+              <label class="field__label" for="wireguardEnrollmentUserID">已有用户 ID</label>
+              <input class="input input--mono" id="wireguardEnrollmentUserID" placeholder="留空则自动创建新用户">
+              <div class="field__hint">仅在需要把新设备归入已有用户、共享设备配额时填写；设备 ID 始终自动生成</div>
+            </div>
+          </details>
           <div class="row" style="margin-top:var(--space-4)">
-            <button class="btn btn--primary" type="submit" id="wireguardCreateBtn"><span data-icon="plus"></span>登记设备</button>
-            <button class="btn btn--secondary" type="button" id="wireguardClearBtn">清空</button>
+            <button class="btn btn--primary" type="submit" id="wireguardEnrollmentCreateBtn"><span data-icon="plus"></span>生成连接邀请</button>
           </div>
         </form>
+
+        <div id="wireguardEnrollmentResult" class="hidden" style="margin-top:var(--space-4);padding-top:var(--space-4);border-top:1px solid var(--border)">
+          <div class="field">
+            <label class="field__label" for="wireguardEnrollmentCode">一次性邀请码（仅显示本次）</label>
+            <div class="input-group">
+              <input class="input input--mono" id="wireguardEnrollmentCode" readonly placeholder="生成后显示">
+              <button class="btn btn--secondary" type="button" id="copyWireguardEnrollmentCodeBtn">复制</button>
+            </div>
+          </div>
+          <div class="form-grid" style="margin-top:var(--space-3)">
+            <div class="field">
+              <label class="field__label">用户 ID（自动生成或关联已有）</label>
+              <div class="input-group">
+                <input class="input input--mono" id="wireguardEnrollmentUserIDResult" readonly>
+                <button class="btn btn--secondary" type="button" id="copyWireguardEnrollmentUserIDBtn">复制</button>
+              </div>
+            </div>
+            <div class="field">
+              <label class="field__label">自动生成的设备 ID</label>
+              <div class="input-group">
+                <input class="input input--mono" id="wireguardEnrollmentDeviceIDResult" readonly>
+                <button class="btn btn--secondary" type="button" id="copyWireguardEnrollmentDeviceIDBtn">复制</button>
+              </div>
+            </div>
+          </div>
+          <div class="field__hint" id="wireguardEnrollmentMeta" style="margin-top:var(--space-2)"></div>
+          <div class="row" style="align-items:flex-start;gap:var(--space-4);margin-top:var(--space-4)">
+            <div id="wireguardEnrollmentQR" style="width:220px;min-width:220px;min-height:220px;padding:10px;background:#fff;border-radius:var(--radius-md);display:flex;align-items:center;justify-content:center"></div>
+            <div style="max-width:420px">
+              <div class="strong">邀请码二维码</div>
+              <div class="muted" style="margin-top:var(--space-2)">二维码只包含一次性邀请码，不包含全局令牌或私钥。用户扫码后可复制邀请码；客户端仍需填写服务端地址和控制端口。</div>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div class="card" style="margin-top:var(--space-4);padding:0;overflow:hidden">
         <div id="wireguardBody"></div>
       </div>
 
-      <div class="card" style="margin-top:var(--space-4)">
-        <div class="card__head">
+      <div class="card" style="margin-top:var(--space-4);padding:0;overflow:hidden">
+        <div class="card__head" style="padding:var(--space-4) var(--space-5)">
           <div>
-            <div class="card__title">创建客户端连接邀请码</div>
-            <div class="card__sub">用户端只需填写服务端地址、控制端口和这个一次性邀请码。</div>
+            <div class="card__title">邀请码记录</div>
+            <div class="card__sub">查看已创建、已使用、已撤销和已过期的邀请码；明文邀请码只在创建时显示一次。</div>
           </div>
+          <div class="topbar__spacer"></div>
+          <button class="btn btn--secondary btn--sm" type="button" id="cleanupWireGuardEnrollmentsBtn">清理过期邀请</button>
         </div>
-        <form id="wireguardEnrollmentForm" novalidate>
-          <div class="form-grid">
-            <div class="field">
-              <label class="field__label" for="wireguardEnrollmentUserID">用户 ID<span class="req">*</span></label>
-              <input class="input" id="wireguardEnrollmentUserID" required placeholder="例如：alice">
+        <div id="wireguardEnrollmentsBody"></div>
+      </div>
+
+      <div class="card" style="margin-top:var(--space-4)">
+        <details>
+          <summary class="card__head" style="cursor:pointer">
+            <div>
+              <div class="card__title">高级管理：手动登记已有设备</div>
+              <div class="card__sub">仅用于迁移或排障；普通用户连接不需要手动填写 ID 或公钥。</div>
             </div>
-            <div class="field">
-              <label class="field__label" for="wireguardEnrollmentDeviceID">设备 ID<span class="req">*</span></label>
-              <input class="input" id="wireguardEnrollmentDeviceID" required placeholder="例如：alice-laptop">
+          </summary>
+          <form id="wireguardDeviceForm" novalidate style="padding-top:var(--space-3)">
+            <div class="form-grid">
+              <div class="field">
+                <label class="field__label" for="wireguardUserID">用户 ID<span class="req">*</span></label>
+                <input class="input" id="wireguardUserID" required placeholder="已有用户 ID">
+              </div>
+              <div class="field">
+                <label class="field__label" for="wireguardDeviceID">设备 ID<span class="req">*</span></label>
+                <input class="input" id="wireguardDeviceID" required placeholder="已有设备 ID">
+              </div>
+              <div class="field" style="grid-column:1/-1">
+                <label class="field__label" for="wireguardPublicKey">WireGuard 公钥<span class="req">*</span></label>
+                <input class="input input--mono" id="wireguardPublicKey" required placeholder="Base64 编码的 32 字节公钥">
+              </div>
             </div>
-            <div class="field">
-              <label class="field__label" for="wireguardEnrollmentTTL">有效期（秒）</label>
-              <input class="input input--mono" id="wireguardEnrollmentTTL" type="number" min="60" max="86400" value="600">
+            <div class="row" style="margin-top:var(--space-4)">
+              <button class="btn btn--primary" type="submit" id="wireguardCreateBtn"><span data-icon="plus"></span>手动登记设备</button>
+              <button class="btn btn--secondary" type="button" id="wireguardClearBtn">清空</button>
             </div>
-          </div>
-          <div class="row" style="margin-top:var(--space-4)">
-            <button class="btn btn--primary" type="submit" id="wireguardEnrollmentCreateBtn">生成邀请码</button>
-          </div>
-          <div class="field" style="margin-top:var(--space-4)">
-            <label class="field__label" for="wireguardEnrollmentCode">邀请码（仅显示本次）</label>
-            <input class="input input--mono" id="wireguardEnrollmentCode" readonly placeholder="生成后复制给客户端">
-          </div>
-        </form>
+          </form>
+        </details>
       </div>
 
       <div class="card" style="margin-top:var(--space-4)">
@@ -229,7 +279,7 @@
           <div class="form-grid">
             <div class="field">
               <label class="field__label" for="wireguardQuotaUserID">用户 ID<span class="req">*</span></label>
-              <input class="input" id="wireguardQuotaUserID" required placeholder="例如：alice">
+              <input class="input" id="wireguardQuotaUserID" required placeholder="例如：usr_...">
             </div>
             <div class="field">
               <label class="field__label" for="wireguardQuotaMaxDevices">最大设备数</label>
@@ -315,6 +365,10 @@
               <div class="field__hint">客户端需配置相同 token 才能接入；保持 ******** 表示不修改</div>
             </div>
             <div class="field">
+              <label class="field__label"><input type="checkbox" id="cfgWireGuardRequireApproval"> 新 WireGuard 设备需要管理员批准</label>
+              <div class="field__hint">开启后，用户注册成功但不会立即获得 VPN 通行权限；管理员在设备列表中批准后才会连接。关闭则使用邀请码自动批准。</div>
+            </div>
+            <div class="field">
               <label class="field__label" for="cfgSubDomainHost">子域名根域</label>
               <input class="input input--mono" id="cfgSubDomainHost" placeholder="example.com">
               <div class="field__hint">启用 HTTP 域名路由时填写，如 example.com</div>
@@ -384,6 +438,7 @@
 
 <div class="toast-host" id="toastHost"></div>
 
+<script src="qrcode.js"></script>
 <script src="aurora.js"></script>
 <script src="app.js"></script>
 </body>

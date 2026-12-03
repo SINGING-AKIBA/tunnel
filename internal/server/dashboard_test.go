@@ -129,6 +129,53 @@ func TestConfigVhostPorts(t *testing.T) {
 	})
 }
 
+func TestConfigCanToggleWireGuardApprovalPolicy(t *testing.T) {
+	base := config.DefaultServerConfig()
+	base.DashboardPwd = "pwd"
+	d, store := newDashTest(t, base)
+	payload := map[string]any{
+		"bindAddr": "0.0.0.0", "bindPort": 7000,
+		"dashboardAddr": "127.0.0.1", "dashboardPort": 7500,
+		"dashboardUser": "admin", "dashboardPwd": "********", "token": "********",
+		"allowPorts": base.AllowPorts, "logLevel": "info",
+		"wireguardRequireApproval": true,
+	}
+	w := postConfig(t, d, payload)
+	if w.Code != http.StatusOK {
+		t.Fatalf("enable approval status = %d body=%s", w.Code, w.Body.String())
+	}
+	if !store.Get().WireGuardRequireApproval {
+		t.Fatal("WireGuard approval policy was not persisted")
+	}
+	payload["wireguardRequireApproval"] = false
+	w = postConfig(t, d, payload)
+	if w.Code != http.StatusOK {
+		t.Fatalf("disable approval status = %d body=%s", w.Code, w.Body.String())
+	}
+	if store.Get().WireGuardRequireApproval {
+		t.Fatal("WireGuard approval policy should be disabled")
+	}
+
+	// A pre-existing dashboard client that omits the new optional field must
+	// not silently turn off a policy already enabled by the administrator.
+	legacyBase := config.DefaultServerConfig()
+	legacyBase.DashboardPwd = "pwd"
+	legacyBase.WireGuardRequireApproval = true
+	legacyDashboard, legacyStore := newDashTest(t, legacyBase)
+	legacyPayload := map[string]any{
+		"bindAddr": "0.0.0.0", "bindPort": 7000,
+		"dashboardAddr": "127.0.0.1", "dashboardPort": 7500,
+		"dashboardUser": "admin", "dashboardPwd": "********", "token": "********",
+		"allowPorts": legacyBase.AllowPorts, "logLevel": "info",
+	}
+	if response := postConfig(t, legacyDashboard, legacyPayload); response.Code != http.StatusOK {
+		t.Fatalf("legacy config update status = %d body=%s", response.Code, response.Body.String())
+	}
+	if !legacyStore.Get().WireGuardRequireApproval {
+		t.Fatal("legacy config update must preserve WireGuard approval policy")
+	}
+}
+
 func TestConfigRejectsInvalidAllowPorts(t *testing.T) {
 	base := config.DefaultServerConfig()
 	base.DashboardPwd = "pwd"
@@ -180,6 +227,9 @@ func TestWireGuardManagementRoutesMounted(t *testing.T) {
 	}
 	if got := request(http.MethodGet, "/api/wireguard/audit?limit=10", "", true).Code; got != http.StatusOK {
 		t.Fatalf("audit list status = %d, want %d", got, http.StatusOK)
+	}
+	if got := request(http.MethodPost, "/api/wireguard/enrollments/cleanup", "", true).Code; got != http.StatusOK {
+		t.Fatalf("enrollment cleanup status = %d, want %d", got, http.StatusOK)
 	}
 
 	quota := `{"maxDevices":3,"maxReceiveBytes":1000,"maxTransmitBytes":2000}`

@@ -90,7 +90,7 @@ func (d *Dashboard) routes() {
 
 	// WireGuard 设备管理 API 使用同一面板会话鉴权，不返回私钥。
 	if registry := d.server.WireGuardRegistry(); registry != nil {
-		api := wireguard.NewAPIWithSyncAndFingerprint(registry, d.authorized, d.server.syncWireGuard, d.server.ControlTLSFingerprint)
+		api := wireguard.NewAPIWithReadiness(registry, d.authorized, d.server.syncWireGuard, d.server.ControlTLSFingerprint, d.server.WireGuardReady)
 		d.mux.Handle("/api/wireguard/", api)
 	}
 
@@ -376,6 +376,9 @@ func updateServerSettings(store *config.Store[config.ServerConfig], baseline, in
 		if incoming.Token != "" && incoming.Token != "********" && incoming.Token != baseline.Token {
 			cfg.Token = incoming.Token
 		}
+		if incoming.WireGuardRequireApproval != baseline.WireGuardRequireApproval {
+			cfg.WireGuardRequireApproval = incoming.WireGuardRequireApproval
+		}
 		if incoming.SubDomainHost != baseline.SubDomainHost {
 			cfg.SubDomainHost = incoming.SubDomainHost
 		}
@@ -462,6 +465,22 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 		} else if err := json.Unmarshal(raw, &incoming); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "配置解析失败: " + err.Error()})
 			return
+		}
+
+		// Older dashboard/API clients do not know this optional field. Preserve
+		// the current policy when it is omitted instead of silently disabling it.
+		var topLevel map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &topLevel); err == nil {
+			policyFields := topLevel
+			if nested, ok := topLevel["config"]; ok {
+				var nestedFields map[string]json.RawMessage
+				if json.Unmarshal(nested, &nestedFields) == nil {
+					policyFields = nestedFields
+				}
+			}
+			if _, supplied := policyFields["wireguardRequireApproval"]; !supplied {
+				incoming.WireGuardRequireApproval = cur.WireGuardRequireApproval
+			}
 		}
 		if incoming.BindPort <= 0 || incoming.BindPort > 65535 {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bindPort 非法"})

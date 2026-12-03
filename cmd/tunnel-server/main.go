@@ -6,6 +6,7 @@
 //	tunnel-server -c server.json              # 指定配置文件
 //	tunnel-server -port 7000 -dashboard 7500  # 命令行覆盖
 //	tunnel-server -gen-config -c server.json  # 生成默认配置（随机口令）后退出，已存在则不覆盖
+//	tunnel-server -setup-wireguard -c server.json -wireguard-host vpn.example.com # 为现有配置启用 WireGuard
 //
 // 注意：-gen-config 是布尔开关，配置文件路径要用 -c 指定。
 // 写成「-gen-config server.json」时 server.json 只会被当成多余的位置参数忽略掉，
@@ -32,19 +33,28 @@ import (
 
 func main() {
 	var (
-		configPath    = flag.String("c", "server.json", "配置文件路径")
-		genConfig     = flag.Bool("gen-config", false, "生成默认配置文件后退出")
-		wireguardHost = flag.String("wireguard-host", "", "与 -gen-config 一起使用：初始化 WireGuard，填写客户端可访问的域名或 IP")
-		bindPort      = flag.Int("port", 0, "客户端接入端口（覆盖配置文件）")
-		dashPort      = flag.Int("dashboard", 0, "面板端口（覆盖配置文件）")
-		dashUser      = flag.String("dashboard-user", "", "面板用户名（覆盖配置文件）")
-		dashPwd       = flag.String("dashboard-pwd", "", "面板密码（覆盖配置文件）")
-		token         = flag.String("token", "", "客户端接入令牌（覆盖配置文件）")
-		logLevel      = flag.String("log-level", "", "日志级别 debug/info/warn/error")
+		configPath     = flag.String("c", "server.json", "配置文件路径")
+		genConfig      = flag.Bool("gen-config", false, "生成默认配置文件后退出")
+		wireguardHost  = flag.String("wireguard-host", "", "与 -gen-config 或 -setup-wireguard 一起使用：填写客户端可访问的域名或 IP")
+		setupWireGuard = flag.Bool("setup-wireguard", false, "为现有服务端配置启用 WireGuard；需同时指定 -wireguard-host")
+		bindPort       = flag.Int("port", 0, "客户端接入端口（覆盖配置文件）")
+		dashPort       = flag.Int("dashboard", 0, "面板端口（覆盖配置文件）")
+		dashUser       = flag.String("dashboard-user", "", "面板用户名（覆盖配置文件）")
+		dashPwd        = flag.String("dashboard-pwd", "", "面板密码（覆盖配置文件）")
+		token          = flag.String("token", "", "客户端接入令牌（覆盖配置文件）")
+		logLevel       = flag.String("log-level", "", "日志级别 debug/info/warn/error")
 	)
 	flag.Parse()
-	if *wireguardHost != "" && !*genConfig {
-		fmt.Fprintln(os.Stderr, "-wireguard-host 需要与 -gen-config 一起使用")
+	if *wireguardHost != "" && !*genConfig && !*setupWireGuard {
+		fmt.Fprintln(os.Stderr, "-wireguard-host 需要与 -gen-config 或 -setup-wireguard 一起使用")
+		os.Exit(2)
+	}
+	if *genConfig && *setupWireGuard {
+		fmt.Fprintln(os.Stderr, "-gen-config 与 -setup-wireguard 不能同时使用")
+		os.Exit(2)
+	}
+	if *setupWireGuard && *wireguardHost == "" {
+		fmt.Fprintln(os.Stderr, "-setup-wireguard 必须同时指定 -wireguard-host")
 		os.Exit(2)
 	}
 
@@ -53,6 +63,39 @@ func main() {
 	absPath, err := filepath.Abs(*configPath)
 	if err != nil {
 		absPath = *configPath
+	}
+
+	// 为已有服务端配置启用 WireGuard。该操作保留原有全局令牌、面板凭据、
+	// 控制 TLS 身份和状态文件；必须先停止正在运行的服务。
+	if *setupWireGuard {
+		if _, err := os.Stat(absPath); err != nil {
+			fmt.Fprintf(os.Stderr, "读取现有配置失败: %v\n请先使用 -gen-config 创建配置文件\n", err)
+			os.Exit(1)
+		}
+		store, err := config.NewStore(absPath, config.DefaultServerConfig)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "读取配置失败: %v\n", err)
+			os.Exit(1)
+		}
+		previous := store.Get()
+		statePathWasMissing := previous.WireGuardStatePath == ""
+		updated, err := setupExistingWireGuardConfig(absPath, *wireguardHost, previous)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "初始化 WireGuard 配置失败: %v\n", err)
+			os.Exit(1)
+		}
+		if err := store.Set(updated); err != nil {
+			fmt.Fprintf(os.Stderr, "保存 WireGuard 配置失败: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("已为现有服务端配置启用 WireGuard: %s\n", absPath)
+		fmt.Printf("  接口 %s  Endpoint %s  WAN %s  UDP %d\n", updated.WireGuardInterface, updated.WireGuardEndpoint, updated.WireGuardWANInterface, updated.WireGuardListenPort)
+		fmt.Println("  原有 Token、面板凭据、控制 TLS 路径和已配置的 WireGuard 状态路径均已保留。")
+		if statePathWasMissing {
+			fmt.Println("  注意：原配置没有 wireguardStatePath，之前的邀请/设备状态未持久化；重启后请重新生成邀请码。")
+		}
+		fmt.Println("  请启动服务并确认 TCP 控制端口与 WireGuard UDP 端口已在防火墙/云安全组放行。")
+		return
 	}
 
 	// 生成默认配置
@@ -234,6 +277,11 @@ func banner(cfg config.ServerConfig, panelURL string) {
 	fmt.Printf(" 客户端接入  %s:%d   （所有隧道流量复用此端口）\n", cfg.BindAddr, cfg.BindPort)
 	fmt.Printf(" 管理面板    %s\n", panelURL)
 	fmt.Printf(" 接入令牌    %s\n", cfg.Token)
+	if cfg.WireGuardInterface == "" {
+		fmt.Println(" WireGuard 数据面 未启用（当前普通用户邀请码注册不可用）")
+	} else {
+		fmt.Printf(" WireGuard 配置 接口 %s  Endpoint %s  UDP %d\n", cfg.WireGuardInterface, cfg.WireGuardEndpoint, cfg.WireGuardListenPort)
+	}
 	if cfg.AllowPorts != "" {
 		fmt.Printf(" 允许端口    %s\n", cfg.AllowPorts)
 	} else {
