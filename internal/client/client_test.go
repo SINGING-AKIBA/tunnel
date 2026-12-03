@@ -338,7 +338,7 @@ func TestLoginReturnsTypedWireGuardServerNotReadyError(t *testing.T) {
 	keyPath := filepath.Join(t.TempDir(), "client.key")
 	if err := cli.store.Set(config.ClientConfig{
 		ServerAddr: "server.example", ServerPort: 7000,
-		WireGuardPrivateKeyPath: keyPath,
+		WireGuardPrivateKeyPath:  keyPath,
 		WireGuardEnrollmentToken: "invite-code",
 	}); err != nil {
 		t.Fatal(err)
