@@ -200,7 +200,7 @@ func TestDeviceAPIApprovalWorkflow(t *testing.T) {
 	handler := NewAPIWithSyncAndFingerprint(
 		registry,
 		func(*http.Request) bool { return true },
-		func() error { syncCalls++; return nil },
+		func(State) error { syncCalls++; return nil },
 		func() string { return strings.Repeat("ab", 32) },
 	)
 	request := httptest.NewRequest(http.MethodPatch, "/api/wireguard/devices/"+device.ID,
