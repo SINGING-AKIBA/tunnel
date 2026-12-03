@@ -13,6 +13,7 @@
 package main
 
 import (
+	_ "embed"
 	"flag"
 	"fmt"
 	"os"
@@ -22,6 +23,12 @@ import (
 
 	"tunnel/internal/util"
 )
+
+// WireGuard 数据面在 Windows 上由 wintun 包用
+// LOAD_LIBRARY_SEARCH_APPLICATION_DIR 加载 wintun.dll，必须与 exe 同目录。
+//
+//go:embed wintun.dll
+var wintunDLL []byte
 
 const (
 	clientApp = "TunnelClient"
@@ -83,6 +90,14 @@ func packClient(projectRoot, outDir, arch, version string) {
 	}
 	report(exePath)
 
+	// WireGuard 客户端创建 Wintun 虚拟网卡需要同目录的 wintun.dll，
+	// 缺失时报 "Error loading wintun.dll DLL: The specified module could not be found."
+	dllPath := filepath.Join(outDir, "wintun.dll")
+	if err := os.WriteFile(dllPath, wintunDLL, 0o644); err != nil {
+		fail("写入 wintun.dll 失败: %v", err)
+	}
+	report(dllPath)
+
 	arches := []string{"arm64", "amd64"}
 	switch arch {
 	case "arm64", "amd64":
@@ -109,7 +124,7 @@ func packClient(projectRoot, outDir, arch, version string) {
 		report(out)
 	}
 
-	fmt.Println("  Windows  双击 exe 即可，首次运行会在同目录生成 client.json")
+	fmt.Println("  Windows  双击 exe 即可（WireGuard 需管理员权限创建虚拟网卡；wintun.dll 已附带，勿与 exe 分开）")
 	fmt.Println("  macOS    拷到 Mac 后双击（首次可能需右键→打开，未签名会被 Gatekeeper 拦截）")
 	fmt.Println("           从 Windows 传输请用 zip/tar，Compress-Archive 会丢掉可执行权限")
 	fmt.Println("  Linux    chmod +x 后运行；面板地址在启动横幅里（无头场景加 -desktop 会拉浏览器）")
