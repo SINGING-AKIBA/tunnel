@@ -404,10 +404,10 @@ func TestWireGuardCredentialsRequireTLSEvenWithGlobalToken(t *testing.T) {
 		close(done)
 	}()
 	if err := msg.WriteMsg(clientConn, &msg.Message{
-		Type: msg.TypeLogin,
-		Token: "shared-global-token",
+		Type:                     msg.TypeLogin,
+		Token:                    "shared-global-token",
 		WireGuardEnrollmentToken: "one-time-invite",
-		WireGuardPublicKey: "client-public-key",
+		WireGuardPublicKey:       "client-public-key",
 	}); err != nil {
 		t.Fatal(err)
 	}
