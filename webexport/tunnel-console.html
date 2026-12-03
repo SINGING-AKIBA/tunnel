@@ -1281,15 +1281,19 @@ window.TUNNEL_CONFIG = {
       init.body = JSON.stringify(opts.body);
     }
     const res = await fetch(path, init);
+    const raw = await res.text();
     let data = null;
-    try { data = await res.json(); } catch (e) { /* 非 JSON */ }
+    if (raw) {
+      try { data = JSON.parse(raw); } catch (e) { /* 服务端可能返回 text/plain 错误 */ }
+    }
+    const responseMessage = (data && (data.error || data.message)) || raw.trim();
     if (res.status === 401) {
-      const err = new Error((data && data.error) || '未登录或登录已过期');
+      const err = new Error(responseMessage || '未登录或登录已过期');
       err.code = 401;
       throw err;
     }
     if (!res.ok) {
-      const err = new Error((data && data.error) || ('请求失败 (HTTP ' + res.status + ')'));
+      const err = new Error(responseMessage || ('请求失败 (HTTP ' + res.status + ')'));
       err.code = res.status;
       throw err;
     }
