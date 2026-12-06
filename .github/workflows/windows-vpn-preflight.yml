@@ -54,7 +54,13 @@ jobs:
             go test -c -o $test ./internal/wireguard
             if ($LASTEXITCODE -ne 0) { throw 'Native test compilation failed' }
             $env:TUNNEL_REQUIRE_WINDOWS_NATIVE = '1'
-            & $test -test.run '^TestWindowsNativeRuntimePreflight$' -test.count=1 -test.v -test.timeout=2m
+            & $test '-test.run=^TestWindowsNativeRuntimePreflight
+            if ($LASTEXITCODE -ne 0) { throw 'Windows native runtime preflight failed' }
+          } finally {
+            Remove-Item Env:TUNNEL_REQUIRE_WINDOWS_NATIVE -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $stage -Recurse -Force
+          }
+ '-test.count=1' '-test.v' '-test.timeout=2m'
             if ($LASTEXITCODE -ne 0) { throw 'Windows native runtime preflight failed' }
           } finally {
             Remove-Item Env:TUNNEL_REQUIRE_WINDOWS_NATIVE -ErrorAction SilentlyContinue
