@@ -1,4 +1,4 @@
-name: Windows Linux VPN handoff probe
+name: Windows Linux VPN application proxy
 
 on:
   push:
@@ -7,6 +7,11 @@ on:
     paths:
       - '.github/workflows/windows-linux-vpn-handoff.yml'
       - 'tools/ci/wsl-vpn-handoff.sh'
+      - 'tools/ci/windows-vpn-qr.cjs'
+      - 'tools/pack/**'
+      - 'cmd/tunnel-client/**'
+      - 'internal/client/**'
+      - 'internal/proxy/**'
       - 'cmd/tunnel-server/**'
       - 'internal/server/**'
       - 'internal/wireguard/**'
@@ -17,7 +22,7 @@ permissions:
 
 jobs:
   handoff:
-    name: Linux Tunnel invitation to Windows (not E2E)
+    name: Real Windows QR onboarding, WireGuard and application proxy
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
@@ -28,10 +33,15 @@ jobs:
         with:
           go-version-file: go.mod
           cache-dependency-path: go.mod
-      - name: Validate Linux fixture script
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Validate Linux fixture script and Windows browser harness
         shell: bash
-        run: bash -n tools/ci/wsl-vpn-handoff.sh
-      - name: Start Linux server and consume live connection information
+        run: |
+          bash -n tools/ci/wsl-vpn-handoff.sh
+          node --check tools/ci/windows-vpn-qr.cjs
+      - name: Run real Linux server and Windows proxy flow
         id: handoff
         shell: pwsh
         run: |
@@ -41,8 +51,18 @@ jobs:
           $runDir = "/tmp/tunnel-ci-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
           $binary = Join-Path $env:RUNNER_TEMP 'tunnel-server-linux-amd64'
           $job = $null
+          $clientProcess = $null
+          $accepted = $false
+          $fixtureClean = $false
+          $clientStage = Join-Path $env:RUNNER_TEMP ("tunnel-client-ci-" + [guid]::NewGuid().ToString('N'))
+          $clientHome = Join-Path $clientStage 'profile'
           $normalizedScript = Join-Path $env:RUNNER_TEMP 'tunnel-wsl-handoff.sh'
           try {
+            New-Item -ItemType Directory -Path $clientHome | Out-Null
+            go run ./tools/pack -target client -arch amd64 -out $clientStage
+            if ($LASTEXITCODE -ne 0) { throw 'Client packaging failed' }
+            npm.cmd install --prefix $clientStage --no-save --ignore-scripts --no-audit --no-fund playwright-core@1.58.2
+            if ($LASTEXITCODE -ne 0) { throw 'Pinned Playwright installation failed' }
             # WSL2 is a feasibility probe, not an assumed hosted-runner feature.
             $distros = @(& wsl.exe --list --quiet | ForEach-Object { ($_ -replace [char]0,'').Trim() })
             if ($distros -notcontains $distro) {
@@ -114,12 +134,9 @@ jobs:
               if ($LASTEXITCODE -eq 0) { $ready = $true; break }
               Start-Sleep -Seconds 1
             }
-            if (-not $ready) { throw 'Linux server invitation readiness timed out' }
+            if (-not $ready) { throw 'Linux server dashboard readiness timed out' }
             $metadata = ((& wsl.exe -d $distro -u root --exec cat "$runDir/endpoint.json") -join '') | ConvertFrom-Json
             if ($LASTEXITCODE -ne 0) { throw 'Endpoint transfer failed' }
-            $invitation = ((& wsl.exe -d $distro -u root --exec cat "$runDir/invitation.secret") -join '').Trim()
-            if ($LASTEXITCODE -ne 0 -or $invitation -notmatch '^wg1\.[^.]+\.[^.]+$') { throw 'Invitation transfer failed' }
-            # Do not use job/step outputs, artifacts or logs for the invitation.
             $ip = [System.Net.IPAddress]::Parse($metadata.serverAddr)
             $port = [int]$metadata.serverPort
             $udp = [System.Net.IPEndPoint]::Parse($metadata.wireguardEndpoint)
@@ -133,14 +150,27 @@ jobs:
               $connect = $tcp.ConnectAsync($ip, $port)
               if (-not $connect.Wait(5000) -or -not $tcp.Connected) { throw 'Windows cannot reach Linux control port' }
             } finally { $tcp.Dispose() }
-            Write-Host 'Windows received actual invitation in memory and reached Linux TCP control port'
-            Write-Host 'NOT tested: QR image, device registration, UDP handshake, proxy traffic'
-            "server_addr=$ip" >> $env:GITHUB_OUTPUT
-            "control_port=$port" >> $env:GITHUB_OUTPUT
-            "wireguard_endpoint=$udp" >> $env:GITHUB_OUTPUT
+            Write-Host 'Windows reached Linux TCP control port'
+
+            $env:TUNNEL_HOME = $clientHome
+            $env:TUNNEL_NO_BROWSER = '1'
+            $clientExe = Join-Path $clientStage 'TunnelClient-windows-amd64.exe'
+            $clientProcess = Start-Process -FilePath $clientExe -ArgumentList '-desktop' -WorkingDirectory $clientStage -PassThru
+            & node tools/ci/windows-vpn-qr.cjs $clientStage $distro $runDir $clientHome
+            if ($LASTEXITCODE -ne 0) { throw 'Windows QR, handshake or proxy acceptance failed' }
+            $clientProcess.WaitForExit(15000) | Out-Null
+            if (-not $clientProcess.HasExited) { throw 'Windows client did not exit after dashboard quit' }
+            $accepted = $true
           } finally {
-            $invitation = $null
+            if ($null -ne $clientProcess -and -not $clientProcess.HasExited) {
+              Stop-Process -Id $clientProcess.Id -Force -ErrorAction SilentlyContinue
+            }
             if ($null -ne $job) {
+              if ($job.State -eq 'Running') {
+                & wsl.exe -d $distro -u root --exec touch "$runDir/shutdown" 2>$null
+                Wait-Job $job -Timeout 15 | Out-Null
+              }
+              $fixtureClean = $job.State -eq 'Completed'
               # Only emit explicitly allowlisted, non-secret fixture diagnostics.
               $messages = @(Receive-Job $job -ErrorAction SilentlyContinue 2>&1)
               foreach ($message in $messages) {
@@ -149,8 +179,8 @@ jobs:
                   Write-Host $line
                   $line >> $env:GITHUB_STEP_SUMMARY
                 }
-                if ($line -match '^CI_FIXTURE_STAGE (initialized|udp_underlay_roundtrip|wireguard_interface_present|linux_forwarding_nat_and_udp_listener_ready|dashboard_authenticated|invitation_ready)$' -or
-                    $line -match '^CI_FIXTURE_FAILURE (stage=(prepare|route|initialize|udp_underlay|start_server|wireguard_readiness|linux_network_readiness|invitation_api|serve) line=[0-9]+ rc=[0-9]+|server_exited_before_wireguard|udp_underlay_timeout|wireguard_udp_port_mismatch|login_http_status=[0-9]+|dashboard_readiness_timeout|invitation_http_status=[0-9]+|invitation_transport|unexpected_invitation_response)$') {
+                if ($line -match '^CI_FIXTURE_STAGE (initialized|udp_underlay_roundtrip|wireguard_interface_present|isolated_exit_listening|linux_forwarding_nat_and_udp_listener_ready|dashboard_ready)$' -or
+                    $line -match '^CI_FIXTURE_FAILURE (stage=(prepare|route|initialize|udp_underlay|controlled_exit|start_server|wireguard_readiness|linux_network_readiness|dashboard_readiness|serve) line=[0-9]+ rc=[0-9]+|server_exited_before_wireguard|udp_underlay_timeout|wireguard_udp_port_mismatch|dashboard_readiness_timeout)$') {
                   Write-Host $line
                 }
               }
@@ -162,5 +192,9 @@ jobs:
               & wsl.exe --terminate $distro
             }
             Remove-Item -LiteralPath $binary,$normalizedScript -Force -ErrorAction SilentlyContinue
-            Remove-Item Env:GOOS,Env:GOARCH,Env:CGO_ENABLED -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $clientStage -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item Env:GOOS,Env:GOARCH,Env:CGO_ENABLED,Env:TUNNEL_HOME,Env:TUNNEL_NO_BROWSER -ErrorAction SilentlyContinue
+            if ($accepted -and (-not $fixtureClean -or (Test-Path -LiteralPath $clientStage))) {
+              throw 'VPN traffic passed but isolated fixture cleanup did not complete'
+            }
           }

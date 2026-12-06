@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Issue #77: isolated WSL2 server / invitation handoff probe, not VPN E2E.
+# Issue #77: isolated WSL2 server and a controlled application-proxy network target.
 set -Eeuo pipefail
 umask 077
 stage=prepare
@@ -10,6 +10,8 @@ run_dir="$2"
 mkdir -m 700 "$run_dir"
 cd "$run_dir"
 pid=""
+exit_pid=""
+exit_netns=""
 # Keep diagnostic evidence in the Actions job log, not credential-bearing files.
 # Emit only fixed categories and OS error names; never forward raw log text.
 emit_diagnostics() {
@@ -90,15 +92,24 @@ PY_DIAGNOSTIC
 }
 cleanup() {
   local status=$?
+  trap - EXIT
   if [[ -n "$pid" ]]; then
     kill -TERM "$pid" 2>/dev/null || true
     wait "$pid" || true
+  fi
+  if [[ -n "$exit_pid" ]]; then
+    kill -TERM "$exit_pid" 2>/dev/null || true
+    wait "$exit_pid" || true
+  fi
+  if [[ -n "$exit_netns" ]]; then
+    ip netns del "$exit_netns" || status=1
   fi
   if (( status != 0 )); then
     printf 'CI_FIXTURE_DIAGNOSTIC fixture_exit_code=%s\n' "$status"
     emit_diagnostics || printf 'CI_FIXTURE_DIAGNOSTIC status=collection_failed\n'
   fi
   rm -rf -- "$run_dir"
+  exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 143' TERM
@@ -153,6 +164,59 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as listener:
 PY_UDP
 rm -f -- udp-probe.json
 printf 'CI_FIXTURE_STAGE udp_underlay_roundtrip\n'
+stage=controlled_exit
+ip netns add tunnel-ci-exit
+exit_netns=tunnel-ci-exit
+ip link add tunnel-wan type veth peer name tunnel-target netns "$exit_netns"
+ip address add 198.18.77.1/30 dev tunnel-wan
+ip link set tunnel-wan up
+ip -n "$exit_netns" address add 198.18.77.2/30 dev tunnel-target
+ip -n "$exit_netns" link set tunnel-target up
+# The exit namespace has only a connected route, no route back to the VPN
+# pool or Windows. It must see the Linux WAN source after translation.
+ip netns exec "$exit_netns" python3 - > exit.log 2>&1 <<'PY_EXIT' &
+import json
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+class Echo(BaseHTTPRequestHandler):
+    def do_POST(self):
+        size = int(self.headers.get("Content-Length", "0"))
+        if self.path != "/echo" or not 0 < size <= 8192:
+            self.send_error(400)
+            return
+        data = self.rfile.read(size).decode("ascii")
+        body = json.dumps({"payload": data, "source": self.client_address[0]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *args):
+        pass
+
+with HTTPServer(("198.18.77.2", 18080), Echo) as server:
+    with open("exit.ready", "x", encoding="utf-8"):
+        pass
+    server.serve_forever()
+PY_EXIT
+exit_pid=$!
+for ((i=0; i<10; i++)); do
+  if [[ -f exit.ready ]]; then break; fi
+  kill -0 "$exit_pid"
+  sleep 1
+done
+test -f exit.ready
+python3 - <<'PY_WAN'
+import json
+import os
+with open("server.json", encoding="utf-8") as f:
+    cfg = json.load(f)
+cfg["wireguardWANInterface"] = "tunnel-wan"
+with open("server.tmp", "x", encoding="utf-8") as f:
+    json.dump(cfg, f)
+os.replace("server.tmp", "server.json")
+PY_WAN
+printf 'CI_FIXTURE_STAGE isolated_exit_listening\n'
 stage=start_server
 ./tunnel-server -c "$run_dir/server.json" > server.log 2>&1 &
 pid=$!
@@ -184,60 +248,41 @@ if int(listen) != expected:
     raise SystemExit("CI_FIXTURE_FAILURE wireguard_udp_port_mismatch")
 PY_PORT
 printf 'CI_FIXTURE_STAGE linux_forwarding_nat_and_udp_listener_ready\n'
-stage=invitation_api
-# Keep management HTTP on Linux loopback. Create a real invitation using the
-# authenticated management API; transfer its secret only inside this same VM.
-python3 - <<'PY'
-import http.cookiejar
+stage=dashboard_readiness
+# Transfer only the isolated management login into the Windows test process.
+# The browser creates and consumes the invitation, not this launcher.
+python3 - <<'PY_PANEL'
 import json
 import os
 import time
 import urllib.error
 import urllib.request
 
-with open("server.json") as f:
+with open("server.json", encoding="utf-8") as f:
     cfg = json.load(f)
-opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
-base = "http://127.0.0.1:" + str(cfg["dashboardPort"])
-
-def post(path, data):
-    req = urllib.request.Request(base + path, json.dumps(data).encode(),
-                                 {"Content-Type": "application/json"}, method="POST")
-    with opener.open(req, timeout=3) as response:
-        return json.load(response)
-
+panel_port = cfg["dashboardPort"]
 for _ in range(30):
     try:
-        post("/api/login", {"user": cfg["dashboardUser"], "pwd": cfg["dashboardPwd"]})
-        break
-    except urllib.error.HTTPError as exc:
-        raise SystemExit(f"CI_FIXTURE_FAILURE login_http_status={exc.code}") from None
+        with urllib.request.urlopen(f"http://127.0.0.1:{panel_port}/", timeout=2) as response:
+            if response.status == 200:
+                break
     except (urllib.error.URLError, TimeoutError):
-        time.sleep(1)
+        pass
+    time.sleep(1)
 else:
     raise SystemExit("CI_FIXTURE_FAILURE dashboard_readiness_timeout")
-print("CI_FIXTURE_STAGE dashboard_authenticated", flush=True)
-
-try:
-    invite = post("/api/wireguard/enrollments", {"userId": "ci-handoff-user", "deviceName": "Windows CI handoff", "ttlSeconds": 300})
-except urllib.error.HTTPError as exc:
-    raise SystemExit(f"CI_FIXTURE_FAILURE invitation_http_status={exc.code}") from None
-except (urllib.error.URLError, TimeoutError):
-    raise SystemExit("CI_FIXTURE_FAILURE invitation_transport") from None
-code = invite.get("code", "")
-if not code.startswith("wg1.") or not invite.get("enrollment", {}).get("deviceId"):
-    raise SystemExit("CI_FIXTURE_FAILURE unexpected_invitation_response")
-# Only endpoint data may enter GitHub Actions outputs. Invitation is a separate
-# root-only temporary file; Windows reads it into memory, never prints it.
-with open("invitation.secret", "x") as f:
-    f.write(code)
+with open("panel.secret", "x", encoding="utf-8") as f:
+    json.dump({"port": panel_port, "user": cfg["dashboardUser"], "password": cfg["dashboardPwd"]}, f)
 metadata = {"serverAddr": cfg["wireguardEndpoint"].rsplit(":", 1)[0],
             "serverPort": cfg["bindPort"],
             "wireguardEndpoint": cfg["wireguardEndpoint"]}
-with open("endpoint.tmp", "x") as f:
+with open("endpoint.tmp", "x", encoding="utf-8") as f:
     json.dump(metadata, f)
 os.rename("endpoint.tmp", "endpoint.json")
-PY
-printf 'CI_FIXTURE_STAGE invitation_ready\n'
+PY_PANEL
+printf 'CI_FIXTURE_STAGE dashboard_ready\n'
 stage=serve
-wait "$pid"
+while [[ ! -f shutdown ]]; do
+  kill -0 "$pid"
+  sleep 1
+done

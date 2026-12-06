@@ -1,0 +1,210 @@
+// Hosted Windows runner only. Secrets and the server-rendered QR never leave this process.
+'use strict';
+const { execFileSync, spawnSync } = require('node:child_process');
+const { randomBytes } = require('node:crypto');
+const { readFile, stat } = require('node:fs/promises');
+const { join } = require('node:path');
+const { setTimeout: sleep } = require('node:timers/promises');
+
+let stage = 'bootstrap';
+
+function need(condition) {
+  if (!condition) throw new Error('assertion failed');
+}
+
+async function poll(check, timeout = 45000) {
+  const deadline = Date.now() + timeout;
+  do {
+    try {
+      const value = await check();
+      if (value) return value;
+    } catch (_) {
+      // Only the outer, allowlisted stage is printed, including on Playwright timeouts.
+    }
+    await sleep(500);
+  } while (Date.now() < deadline);
+  throw new Error('timeout');
+}
+
+function wsl(distro, ...args) {
+  return execFileSync('wsl.exe', ['-d', distro, '-u', 'root', '--exec', ...args], {
+    encoding: 'utf8',
+    timeout: 10000,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).replaceAll('\0', '');
+}
+
+async function login(page, base, credentials) {
+  await poll(async () => (await page.goto(base, { waitUntil: 'domcontentloaded', timeout: 2000 }))?.ok());
+  await page.locator('#user').fill(credentials.user);
+  await page.locator('#pwd').fill(credentials.password);
+  await page.locator('#loginBtn').click();
+  await page.locator('[data-view="wireguard"]').click();
+}
+
+async function json(request, url) {
+  const response = await request.get(url, { timeout: 2000 });
+  if (!response.ok()) return null;
+  return response.json();
+}
+
+async function run() {
+  delete process.env.DEBUG;
+  delete process.env.PWDEBUG;
+  const [playwrightHome, distro, runDir, clientDir] = process.argv.slice(2);
+  need(playwrightHome && distro === 'Ubuntu' && /^\/tmp\/tunnel-ci-\d+-\d+$/.test(runDir) && clientDir);
+  const { chromium } = require(join(playwrightHome, 'node_modules', 'playwright-core'));
+  const metadata = JSON.parse(wsl(distro, 'cat', runDir + '/endpoint.json'));
+  const panel = JSON.parse(wsl(distro, 'cat', runDir + '/panel.secret'));
+  need(/^\d{1,3}(\.\d{1,3}){3}$/.test(metadata.serverAddr));
+  need(Number.isInteger(metadata.serverPort) && metadata.serverPort > 0 && metadata.serverPort <= 65535);
+  need(Number.isInteger(panel.port) && panel.port > 0 && panel.port <= 65535);
+  const serverBase = 'http://127.0.0.1:' + panel.port;
+  const lock = await poll(async () => (await readFile(join(clientDir, 'dashboard-access.txt'), 'utf8')));
+  const clientBase = lock.match(/^URL: (http:\/\/127\.0\.0\.1:\d+)\r?$/m)?.[1];
+  const clientUser = lock.match(/^Username: ([^\r\n]+)\r?$/m)?.[1];
+  const clientPassword = lock.match(/^Password: ([^\r\n]+)\r?$/m)?.[1];
+  need(clientBase && clientUser && clientPassword);
+  const clientConf = join(clientDir, 'client.json');
+  const key = join(clientDir, 'wireguard-client.key');
+  const initial = JSON.parse(await readFile(clientConf, 'utf8'));
+  need(!initial.wireguardDeviceToken && !initial.wireguardEnrollmentToken);
+  need(!(await stat(key).catch(e => e.code === 'ENOENT' ? null : Promise.reject(e))));
+
+  stage = 'browser_start';
+  const browser = await chromium.launch({ channel: 'msedge', headless: true });
+  let server;
+  let client;
+  let clientAuthenticated = false;
+  let inviteId;
+  let consumed = false;
+  try {
+    const serverContext = await browser.newContext();
+    const clientContext = await browser.newContext();
+    server = await serverContext.newPage();
+    client = await clientContext.newPage();
+    stage = 'server_panel_login';
+    await login(server, serverBase, panel);
+    stage = 'server_qr';
+    await server.locator('#wireguardEnrollmentDeviceName').fill('Windows hosted E2E');
+    const [created] = await Promise.all([
+      server.waitForResponse(r => r.url() === serverBase + '/api/wireguard/enrollments' &&
+        r.request().method() === 'POST'),
+      server.locator('#wireguardEnrollmentCreateBtn').click(),
+    ]);
+    need(created.status() === 201);
+    const { enrollment, code } = await created.json();
+    inviteId = enrollment?.id;
+    const deviceId = enrollment?.deviceId;
+    need(inviteId && deviceId && /^wg1\.[^.]+\.[^.]+$/.test(code));
+    const qr = server.locator('#wireguardEnrollmentQR');
+    await qr.locator('img:visible, canvas:visible').first().waitFor();
+    const png = await qr.screenshot({ type: 'png', timeout: 7000 }); // Buffer only, with the real UI's white margin.
+    console.log('CI_VPN_STAGE server_ui_invitation_and_qr');
+
+    stage = 'client_panel_login';
+    await login(client, clientBase, { user: clientUser, password: clientPassword });
+    clientAuthenticated = true;
+    stage = 'client_qr_decode';
+    await client.locator('#scanWireGuardQRBtn').click();
+    const [chooser] = await Promise.all([
+      client.waitForEvent('filechooser'),
+      client.locator('#wireguardQRImageBtn').click(),
+    ]);
+    await chooser.setFiles({ name: 'invitation.png', mimeType: 'image/png', buffer: png });
+    await poll(async () => (await client.locator('#cfgWireGuardEnrollmentToken').inputValue()) === code, 10000);
+    png.fill(0);
+    await client.locator('#cfgQuickServerAddr').fill(metadata.serverAddr);
+    await client.locator('#cfgQuickServerPort').fill(String(metadata.serverPort));
+    console.log('CI_VPN_STAGE client_ui_qr_decoded');
+
+    stage = 'enrollment';
+    await client.locator('#connectWireGuardBtn').click();
+    const device = await poll(async () => {
+      const state = JSON.parse(await readFile(clientConf, 'utf8'));
+      const items = await json(server.request, serverBase + '/api/wireguard/enrollments');
+      const entry = items?.find(x => x.id === inviteId);
+      if (!entry?.usedAt || !state.wireguardDeviceToken || state.wireguardEnrollmentToken ||
+          state.wireguardDeviceId !== deviceId || !state.wireguardServerKey ||
+          state.wireguardEndpoint !== metadata.wireguardEndpoint ||
+          state.wireguardServerFingerprint !== code.split('.')[1].toLowerCase() ||
+          !state.wireguardAddress4 || !state.wireguardAllowedIps?.length || state.token) return null;
+      const devices = await json(server.request, serverBase + '/api/wireguard/devices');
+      return devices?.find(x => x.ID === deviceId && x.PublicKey && x.Enabled && !x.RevokedAt);
+    });
+    consumed = true;
+    need((await stat(key)).size > 0);
+    console.log('CI_VPN_STAGE invitation_consumed_registration_and_persistence');
+
+    stage = 'wireguard_handshake';
+    const clientState = await poll(async () => {
+      const status = await json(client.request, clientBase + '/api/wireguard/status');
+      if (status?.state !== 'connected' || status?.hasHandshake !== true ||
+          status.publicKey !== device.PublicKey || status.mode !== 'app-proxy') return null;
+      return status;
+    });
+    const serverHandshake = wsl(distro, 'wg', 'show', 'wg-tunnel-srv', 'latest-handshakes')
+      .trim().split('\n').map(s => s.trim().split(/\s+/))
+      .find(parts => parts[0] === device.PublicKey);
+    need(Number(serverHandshake?.[1]) > 0 && clientState.lastHandshake);
+    console.log('CI_VPN_STAGE wireguard_both_sides_handshake');
+
+    const target = 'http://198.18.77.2:18080/echo';
+    const baseCurl = ['-q', '--silent', '--show-error', '--fail', '--connect-timeout', '4', '--max-time', '12'];
+    const curl = args => spawnSync('curl.exe', [...baseCurl, ...args, target], {
+      encoding: 'utf8', timeout: 15000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    stage = 'direct_negative_control';
+    const direct = curl(['--noproxy', '*', '--data-binary', 'direct-probe']);
+    need(!direct.error && [7, 28].includes(direct.status));
+    console.log('CI_VPN_STAGE negative_control_direct_unreachable');
+
+    const counters = () => {
+      const row = wsl(distro, 'wg', 'show', 'wg-tunnel-srv', 'transfer')
+        .trim().split('\n').map(s => s.trim().split(/\s+/))
+        .find(parts => parts[0] === device.PublicKey);
+      need(row?.length === 3);
+      return { rx: Number(row[1]), tx: Number(row[2]) };
+    };
+    for (const [name, proxy, flags] of [
+      ['socks5', 'socks5h://127.0.0.1:10808', []],
+      ['http_connect', 'http://127.0.0.1:10809', ['--proxytunnel']],
+    ]) {
+      stage = name;
+      const oldServer = counters();
+      const oldClient = await json(client.request, clientBase + '/api/wireguard/status');
+      need(oldClient?.hasHandshake);
+      const payload = randomBytes(2048).toString('hex');
+      const response = curl(['--noproxy', '', '--proxy', proxy, ...flags, '--data-binary', payload]);
+      need(response.status === 0);
+      const echo = JSON.parse(response.stdout);
+      need(echo.payload === payload && echo.source === '198.18.77.1');
+      const delta = await poll(async () => {
+        const s = counters();
+        const c = await json(client.request, clientBase + '/api/wireguard/status');
+        if (!c?.hasHandshake) return null;
+        const diff = [s.rx-oldServer.rx, s.tx-oldServer.tx,
+          c.receiveBytes-oldClient.receiveBytes, c.transmitBytes-oldClient.transmitBytes];
+        return diff.every(d => d >= payload.length) ? diff : null;
+      }, 10000);
+      console.log('CI_VPN_STAGE ' + name + ' linux_snat_verified byte_deltas=' + delta.join(','));
+    }
+
+  } finally {
+    if (server && inviteId && !consumed) {
+      await server.request.delete(serverBase + '/api/wireguard/enrollments/' + encodeURIComponent(inviteId),
+        { timeout: 5000 }).catch(() => {});
+    }
+    if (clientAuthenticated) {
+      await client.request.post(clientBase + '/api/quit', { timeout: 5000 }).catch(() => {});
+    }
+    await browser.close();
+  }
+}
+
+run().catch(() => {
+  // Do not log raw browser, command or response errors; they can contain a fixture secret.
+  console.error('CI_VPN_FAILURE stage=' + stage);
+  process.exitCode = 1;
+});
