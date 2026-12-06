@@ -884,12 +884,24 @@
     const hint = document.getElementById('wireguardConnectHint');
     A.btnLoading(btn, true);
     try {
-      if (!configLoaded) await loadConfig();
+      const addressInput = document.getElementById('cfgQuickServerAddr');
+      const portInput = document.getElementById('cfgQuickServerPort');
+      const invitationInput = document.getElementById('cfgWireGuardEnrollmentToken');
+      const enteredAddress = addressInput.value.trim();
+      const enteredPort = portInput.value;
+      const scannedInvitation = invitationInput.value.trim();
+      if (!configLoaded) {
+        // 首次从 VPN 页连接时载入基线。不能让默认配置覆盖用户刚填写的地址、端口和邀请码。
+        await loadConfig();
+        if (enteredAddress) addressInput.value = enteredAddress;
+        if (enteredPort) portInput.value = enteredPort;
+        if (scannedInvitation) invitationInput.value = scannedInvitation;
+      }
       if (!configLoaded || !configBaseline) throw new Error('无法读取客户端配置，请刷新页面后重试');
 
-      const serverAddr = document.getElementById('cfgQuickServerAddr').value.trim();
-      const serverPort = +document.getElementById('cfgQuickServerPort').value;
-      const invitation = document.getElementById('cfgWireGuardEnrollmentToken').value.trim();
+      const serverAddr = addressInput.value.trim();
+      const serverPort = +portInput.value;
+      const invitation = invitationInput.value.trim();
       const serverChanged = serverAddr !== (configBaseline.serverAddr || '') ||
         serverPort !== (+configBaseline.serverPort || 0);
       const needsEnrollment = (!configBaseline.wireguardDeviceTokenPresent && !configBaseline.token) || !configBaseline.wireguardServerKey || serverChanged;

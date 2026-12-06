@@ -119,12 +119,34 @@ async function run() {
     await client.locator('#cfgQuickServerPort').fill(String(metadata.serverPort));
     console.log('CI_VPN_STAGE client_ui_qr_decoded');
 
+    stage = 'client_submit_config';
+    const [submit] = await Promise.all([
+      client.waitForResponse(r => r.url() === clientBase + '/api/config' &&
+        r.request().method() === 'POST', { timeout: 10000 }),
+      client.locator('#connectWireGuardBtn').click(),
+    ]);
+    need(submit.ok());
+    const sent = submit.request().postDataJSON()?.config;
+    need(sent?.serverAddr === metadata.serverAddr && sent?.serverPort === metadata.serverPort &&
+      sent?.wireguardEnrollmentToken === code);
+    console.log('CI_VPN_STAGE client_submitted_scanned_invitation_and_endpoint');
+
     stage = 'enrollment';
-    await client.locator('#connectWireGuardBtn').click();
+    let evidence = '';
     const device = await poll(async () => {
       const state = JSON.parse(await readFile(clientConf, 'utf8'));
       const items = await json(server.request, serverBase + '/api/wireguard/enrollments');
       const entry = items?.find(x => x.id === inviteId);
+      const newEvidence = [
+        Number(!!entry?.usedAt), Number(!!state.wireguardDeviceToken),
+        Number(!!state.wireguardEnrollmentToken), Number(state.wireguardDeviceId === deviceId),
+        Number(state.wireguardEndpoint === metadata.wireguardEndpoint),
+        Number(state.wireguardServerFingerprint === code.split('.')[1].toLowerCase()),
+      ].join(',');
+      if (newEvidence !== evidence) {
+        evidence = newEvidence;
+        console.log('CI_VPN_DIAGNOSTIC used,credential,invitation,device,endpoint,tls=' + evidence);
+      }
       if (!entry?.usedAt || !state.wireguardDeviceToken || state.wireguardEnrollmentToken ||
           state.wireguardDeviceId !== deviceId || !state.wireguardServerKey ||
           state.wireguardEndpoint !== metadata.wireguardEndpoint ||
