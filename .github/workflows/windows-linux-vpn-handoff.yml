@@ -38,6 +38,7 @@ jobs:
           $runDir = "/tmp/tunnel-ci-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
           $binary = Join-Path $env:RUNNER_TEMP 'tunnel-server-linux-amd64'
           $job = $null
+          $normalizedScript = Join-Path $env:RUNNER_TEMP 'tunnel-wsl-handoff.sh'
           try {
             # WSL2 is a feasibility probe, not an assumed hosted-runner feature.
             $distros = @(& wsl.exe --list --quiet | ForEach-Object { ($_ -replace [char]0,'').Trim() })
@@ -60,7 +61,9 @@ jobs:
             go build -trimpath -o $binary ./cmd/tunnel-server
             if ($LASTEXITCODE -ne 0) { throw 'Linux server build failed' }
             $script = (Resolve-Path 'tools/ci/wsl-vpn-handoff.sh').Path
-            $linuxScript = ((& wsl.exe -d $distro -u root --exec wslpath -a -u $script) -join '').Trim()
+            # Windows checkout may use CRLF; WSL bash requires LF.
+            [System.IO.File]::WriteAllText($normalizedScript, ([System.IO.File]::ReadAllText($script) -replace "`r`n", "`n"), [System.Text.UTF8Encoding]::new($false))
+            $linuxScript = ((& wsl.exe -d $distro -u root --exec wslpath -a -u $normalizedScript) -join '').Trim()
             if ($LASTEXITCODE -ne 0) { throw 'Linux script path translation failed' }
             $linuxBinary = ((& wsl.exe -d $distro -u root --exec wslpath -a -u $binary) -join '').Trim()
             if ($LASTEXITCODE -ne 0) { throw 'Linux binary path translation failed' }
@@ -102,6 +105,35 @@ jobs:
           } finally {
             $invitation = $null
             if ($null -ne $job) {
+              # Only emit explicitly allowlisted, non-secret fixture diagnostics.
+              $messages = @(Receive-Job $job -ErrorAction SilentlyContinue 2>&1)
+              foreach ($message in $messages) {
+                $line = ([string]$message).Trim()
+                if ($line -match '^CI_FIXTURE_STAGE (initialized|wireguard_interface_present|dashboard_authenticated|invitation_ready) the isolated hosted-runner distro is touched.
+              & wsl.exe --terminate $distro
+              Stop-Job $job -ErrorAction SilentlyContinue
+              Remove-Job $job -Force -ErrorAction SilentlyContinue
+              & wsl.exe -d $distro -u root --exec rm -rf -- $runDir
+              & wsl.exe --terminate $distro
+            }
+            Remove-Item -LiteralPath $binary,$normalizedScript -Force -ErrorAction SilentlyContinue
+            Remove-Item Env:GOOS,Env:GOARCH,Env:CGO_ENABLED -ErrorAction SilentlyContinue
+          }
+ -or
+                    $line -match '^CI_FIXTURE_FAILURE (stage=(prepare|route|initialize|start_server|wireguard_readiness|invitation_api|serve) line=[0-9]+ rc=[0-9]+|server_exited_before_wireguard|login_http_status=[0-9]+|dashboard_readiness_timeout|invitation_http_status=[0-9]+|invitation_transport|unexpected_invitation_response) the isolated hosted-runner distro is touched.
+              & wsl.exe --terminate $distro
+              Stop-Job $job -ErrorAction SilentlyContinue
+              Remove-Job $job -Force -ErrorAction SilentlyContinue
+              & wsl.exe -d $distro -u root --exec rm -rf -- $runDir
+              & wsl.exe --terminate $distro
+            }
+            Remove-Item -LiteralPath $binary -Force -ErrorAction SilentlyContinue
+            Remove-Item Env:GOOS,Env:GOARCH,Env:CGO_ENABLED -ErrorAction SilentlyContinue
+          }
+) {
+                  Write-Host $line
+                }
+              }
               # Only the isolated hosted-runner distro is touched.
               & wsl.exe --terminate $distro
               Stop-Job $job -ErrorAction SilentlyContinue
