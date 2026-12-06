@@ -10,10 +10,82 @@ run_dir="$2"
 mkdir -m 700 "$run_dir"
 cd "$run_dir"
 pid=""
+# Keep diagnostic evidence in the Actions job log, not credential-bearing files.
+# Emit only fixed categories and OS error names; never forward raw log text.
+emit_diagnostics() {
+  python3 - <<'PY_DIAGNOSTIC'
+from pathlib import Path
+
+categories = (
+    ("初始化 WireGuard 控制面失败", "registry"),
+    ("初始化 WireGuard 数据面失败", "wireguard_backend"),
+    ("WireGuard 服务端配置不完整", "wireguard_readiness"),
+    ("WireGuard 数据面不可用", "wireguard_backend"),
+    ("控制连接 TLS 身份", "control_tls"),
+    ("同步 WireGuard peer 失败", "peer_sync"),
+    ("初始化 Linux 网络 backend 失败", "linux_network"),
+    ("Linux 网络 backend 未初始化", "linux_network"),
+    ("应用 Linux 网络配置失败", "linux_network_apply"),
+    ("监听客户端端口", "control_listener"),
+    ("管理面板监听", "dashboard_listener"),
+    ("管理面板启动失败", "dashboard_listener"),
+    ("服务端运行出错", "server_run"),
+    ("生成配置文件失败", "config_init"),
+)
+reasons = (
+    ("operation not supported", "operation_not_supported"),
+    ("protocol not supported", "protocol_not_supported"),
+    ("address family not supported", "address_family_not_supported"),
+    ("operation not permitted", "operation_not_permitted"),
+    ("permission denied", "permission_denied"),
+    ("no such device", "no_such_device"),
+    ("no such file or directory", "no_such_file"),
+    ("invalid argument", "invalid_argument"),
+    ("address already in use", "address_in_use"),
+    ("cannot assign requested address", "address_unavailable"),
+    ("file exists", "file_exists"),
+    ("not found", "not_found"),
+    ("read-only file system", "read_only_filesystem"),
+    ("network is unreachable", "network_unreachable"),
+    ("connection refused", "connection_refused"),
+    ("timed out", "timeout"),
+    ("nftables", "nftables"),
+    ("netlink", "netlink"),
+    ("forward", "forwarding"),
+    ("sysctl", "sysctl"),
+    ("private key", "private_key"),
+    ("私钥", "private_key"),
+)
+for source, filename in (("setup", "setup.log"), ("server", "server.log")):
+    path = Path(filename)
+    if not path.is_file():
+        print(f"CI_FIXTURE_DIAGNOSTIC source={source} status=missing", flush=True)
+        continue
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    print(f"CI_FIXTURE_DIAGNOSTIC source={source} lines={len(lines)}", flush=True)
+    seen = set()
+    for line in lines:
+        found = [label for marker, label in categories if marker in line]
+        if not found and not any(marker in line.lower() for marker in ("error", "panic:", "fatal", "失败", "出错")):
+            continue
+        reason = next((label for marker, label in reasons if marker in line.lower()), "unclassified")
+        for category in found or ["other_error"]:
+            seen.add((category, reason))
+    for category, reason in sorted(seen):
+        print(f"CI_FIXTURE_DIAGNOSTIC source={source} category={category} reason={reason}", flush=True)
+    if not seen:
+        print(f"CI_FIXTURE_DIAGNOSTIC source={source} status=no_matching_errors", flush=True)
+PY_DIAGNOSTIC
+}
 cleanup() {
+  local status=$?
   if [[ -n "$pid" ]]; then
     kill -TERM "$pid" 2>/dev/null || true
     wait "$pid" || true
+  fi
+  if (( status != 0 )); then
+    printf 'CI_FIXTURE_DIAGNOSTIC fixture_exit_code=%s\n' "$status"
+    emit_diagnostics || printf 'CI_FIXTURE_DIAGNOSTIC status=collection_failed\n'
   fi
   rm -rf -- "$run_dir"
 }
@@ -37,7 +109,14 @@ stage=start_server
 pid=$!
 stage=wireguard_readiness
 for ((i=0; i<30; i++)); do
-  kill -0 "$pid" 2>/dev/null || { echo 'CI_FIXTURE_FAILURE server_exited_before_wireguard' >&2; exit 1; }
+  if ! kill -0 "$pid" 2>/dev/null; then
+    server_rc=0
+    wait "$pid" || server_rc=$?
+    pid=""
+    printf 'CI_FIXTURE_DIAGNOSTIC server_exit_code=%s\n' "$server_rc"
+    echo 'CI_FIXTURE_FAILURE server_exited_before_wireguard'
+    exit 1
+  fi
   if wg show wg-tunnel-srv listen-port >/dev/null 2>&1; then break; fi
   sleep 1
 done

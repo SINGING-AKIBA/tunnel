@@ -108,7 +108,11 @@ jobs:
               # Only emit explicitly allowlisted, non-secret fixture diagnostics.
               $messages = @(Receive-Job $job -ErrorAction SilentlyContinue 2>&1)
               foreach ($message in $messages) {
-                $line = ([string]$message).Trim()
+                $line = (([string]$message) -replace [char]0,'').Trim()
+                if ($line -match '^CI_FIXTURE_DIAGNOSTIC ((fixture_exit_code|server_exit_code)=[0-9]+|status=collection_failed|source=(setup|server) (lines=[0-9]+|status=(missing|no_matching_errors)|category=(registry|wireguard_backend|wireguard_readiness|control_tls|peer_sync|linux_network|linux_network_apply|control_listener|dashboard_listener|server_run|config_init|other_error) reason=(operation_not_supported|protocol_not_supported|address_family_not_supported|operation_not_permitted|permission_denied|no_such_device|no_such_file|invalid_argument|address_in_use|address_unavailable|file_exists|not_found|read_only_filesystem|network_unreachable|connection_refused|timeout|nftables|netlink|forwarding|sysctl|private_key|unclassified)))$') {
+                  Write-Host $line
+                  $line >> $env:GITHUB_STEP_SUMMARY
+                }
                 if ($line -match '^CI_FIXTURE_STAGE (initialized|wireguard_interface_present|dashboard_authenticated|invitation_ready)$' -or
                     $line -match '^CI_FIXTURE_FAILURE (stage=(prepare|route|initialize|start_server|wireguard_readiness|invitation_api|serve) line=[0-9]+ rc=[0-9]+|server_exited_before_wireguard|login_http_status=[0-9]+|dashboard_readiness_timeout|invitation_http_status=[0-9]+|invitation_transport|unexpected_invitation_response)$') {
                   Write-Host $line
