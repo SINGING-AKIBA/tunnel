@@ -7,6 +7,9 @@ on:
     paths:
       - '.github/workflows/windows-linux-vpn-handoff.yml'
       - 'tools/ci/wsl-vpn-handoff.sh'
+      - 'cmd/tunnel-server/**'
+      - 'internal/server/**'
+      - 'internal/wireguard/**'
   workflow_dispatch:
 
 permissions:
@@ -109,7 +112,7 @@ jobs:
               $messages = @(Receive-Job $job -ErrorAction SilentlyContinue 2>&1)
               foreach ($message in $messages) {
                 $line = (([string]$message) -replace [char]0,'').Trim()
-                if ($line -match '^CI_FIXTURE_DIAGNOSTIC ((fixture_exit_code|server_exit_code)=[0-9]+|status=collection_failed|source=(setup|server) (lines=[0-9]+|status=(missing|no_matching_errors)|category=(registry|wireguard_backend|wireguard_readiness|control_tls|peer_sync|linux_network|linux_network_apply|control_listener|dashboard_listener|server_run|config_init|other_error) reason=(operation_not_supported|protocol_not_supported|address_family_not_supported|operation_not_permitted|permission_denied|no_such_device|no_such_file|invalid_argument|address_in_use|address_unavailable|file_exists|not_found|read_only_filesystem|network_unreachable|connection_refused|timeout|nftables|netlink|forwarding|sysctl|private_key|unclassified)))$') {
+                if ($line -match '^CI_FIXTURE_DIAGNOSTIC ((fixture_exit_code|server_exit_code)=[0-9]+|status=collection_failed|source=(setup|server) (lines=[0-9]+|status=(missing|no_matching_errors)|category=(registry|wireguard_backend|wireguard_readiness|control_tls|peer_sync|linux_network|linux_network_apply|forwarding_read|forwarding_write|nat_install|nat_wan_validate|nat_wg_validate|nat_ipv4_validate|nat_ipv6_validate|control_listener|dashboard_listener|server_run|config_init|other_error) reason=(operation_not_supported|protocol_not_supported|address_family_not_supported|operation_not_permitted|permission_denied|no_such_device|no_such_file|invalid_argument|address_in_use|address_unavailable|file_exists|not_found|read_only_filesystem|network_unreachable|connection_refused|timeout|syntax_error|nft_rule_error|nftables|netlink|forwarding|sysctl|private_key|unclassified)))$') {
                   Write-Host $line
                   $line >> $env:GITHUB_STEP_SUMMARY
                 }
