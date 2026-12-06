@@ -77,7 +77,7 @@ jobs:
         timeout-minutes: 5
         run: |
           sudo apt-get update
-          sudo apt-get install -y wireguard-tools iproute2 iputils-ping
+          sudo apt-get install -y wireguard-tools iproute2 iputils-ping nftables
           sudo env PATH="$PATH" TUNNEL_REQUIRE_WIREGUARD=1 go test ./test/integration -run '^TestWireGuardHandshakeThroughUDPTunnel$' -count=1 -v
 
       - name: Verify Linux WireGuard VPN backend
@@ -121,7 +121,9 @@ jobs:
         run: |
           grep -Fq '"vhostBindAddr": "127.0.0.1"' deploy/README.md
           grep -Fq '"vhostHttpPort": 8090' deploy/README.md
-          grep -Fq 'proxy_pass http://127.0.0.1:8090;' tunnel.3cgroup.cn.conf
+          grep -Fq 'proxy_pass http://127.0.0.1:8090;' deploy/nginx-tunnel-http.conf
+          grep -Fq 'proxy_set_header Host $http_host;' deploy/nginx-tunnel-http.conf
+          grep -Fq 'proxy_set_header Upgrade $http_upgrade;' deploy/nginx-tunnel-http.conf
           grep -Fq '"vhostHttpsPort": 8443' deploy/README.md
           grep -Fq 'proxy_pass 127.0.0.1:8443;' deploy/nginx-tunnel-stream.conf
           grep -Fq 'listen 8444 ssl;' deploy/nginx-tunnel-dashboard.conf
@@ -145,7 +147,7 @@ jobs:
           events {}
           http {
             include /etc/nginx/mime.types;
-            include $GITHUB_WORKSPACE/tunnel.3cgroup.cn.conf;
+            include $GITHUB_WORKSPACE/deploy/nginx-tunnel-http.conf;
             include $GITHUB_WORKSPACE/deploy/nginx-tunnel-dashboard.conf;
           }
           include $GITHUB_WORKSPACE/deploy/nginx-tunnel-stream.conf;

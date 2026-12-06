@@ -31,20 +31,24 @@ type LinuxNATConfig struct {
 	EnableIPv6         bool
 }
 
+// nftables 1.1.6 reserves "tunnel" as a keyword, and table identifiers
+// cannot be quoted strings on that version.
+const linuxNATTable = "tunnel_wg_nat"
+
 type LinuxNATManager struct {
 	runner NftRunner
 	table  string
 }
 
 func NewLinuxNATManager() *LinuxNATManager {
-	return &LinuxNATManager{runner: ExecNftRunner, table: "tunnel"}
+	return &LinuxNATManager{runner: ExecNftRunner, table: linuxNATTable}
 }
 
 func NewLinuxNATManagerWithRunner(runner NftRunner) (*LinuxNATManager, error) {
 	if runner == nil {
 		return nil, errors.New("nft runner is required")
 	}
-	return &LinuxNATManager{runner: runner, table: "tunnel"}, nil
+	return &LinuxNATManager{runner: runner, table: linuxNATTable}, nil
 }
 
 func (m *LinuxNATManager) Apply(ctx context.Context, cfg LinuxNATConfig) (NetworkSnapshot, error) {

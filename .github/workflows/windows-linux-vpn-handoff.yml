@@ -1,0 +1,276 @@
+name: Windows Linux VPN application proxy
+
+on:
+  push:
+    branches:
+      - test/issue-77-windows-vpn-e2e
+    paths:
+      - '.github/workflows/windows-linux-vpn-handoff.yml'
+      - 'tools/ci/wsl-vpn-handoff.sh'
+      - 'tools/ci/windows-vpn-qr.cjs'
+      - 'tools/pack/**'
+      - 'cmd/tunnel-client/**'
+      - 'internal/client/**'
+      - 'internal/proxy/**'
+      - 'cmd/tunnel-server/**'
+      - 'internal/server/**'
+      - 'internal/wireguard/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  handoff:
+    name: Real Windows QR onboarding, WireGuard and application proxy
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Validate Linux fixture script and Windows browser harness
+        shell: bash
+        run: |
+          bash -n tools/ci/wsl-vpn-handoff.sh
+          node --check tools/ci/windows-vpn-qr.cjs
+      - name: Build Tunnel binaries and install the browser harness
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $clientStage = Join-Path $env:RUNNER_TEMP ("tunnel-client-ci-" + $env:GITHUB_RUN_ID + "-" + $env:GITHUB_RUN_ATTEMPT)
+          $clientHome = Join-Path $clientStage 'profile'
+          $binary = Join-Path $clientStage 'tunnel-server-linux-amd64'
+          New-Item -ItemType Directory -Path $clientHome | Out-Null
+          go run ./tools/pack -target client -windows-only -out $clientStage
+          if ($LASTEXITCODE -ne 0) { throw 'Client packaging failed' }
+          npm.cmd install --prefix $clientStage --no-save --ignore-scripts --no-audit --no-fund playwright-core@1.58.2
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Playwright installation failed' }
+          $env:GOOS = 'linux'
+          $env:GOARCH = 'amd64'
+          $env:CGO_ENABLED = '0'
+          go build -trimpath -o $binary ./cmd/tunnel-server
+          if ($LASTEXITCODE -ne 0) { throw 'Linux server build failed' }
+      - name: Start WSL2 and provision Linux networking
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $distro = 'Ubuntu'
+          # WSL2 is a feasibility probe, not an assumed hosted-runner feature.
+          $distros = @(& wsl.exe --list --quiet | ForEach-Object { ($_ -replace [char]0,'').Trim() })
+          if ($distros -notcontains $distro) {
+            & wsl.exe --set-default-version 2
+            if ($LASTEXITCODE -ne 0) { throw 'WSL2 setup unavailable' }
+            & wsl.exe --install --distribution $distro --no-launch --web-download
+            if ($LASTEXITCODE -ne 0) { throw 'WSL Ubuntu installation unavailable' }
+          }
+          $kernel = ((& wsl.exe -d $distro -u root --exec uname -r) -join '').Trim()
+          if ($LASTEXITCODE -ne 0 -or $kernel -notmatch 'WSL2') { throw 'Real WSL2 Linux kernel unavailable' }
+          Write-Host 'WSL2 Linux kernel available'
+          & wsl.exe -d $distro -u root --exec apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 update
+          if ($LASTEXITCODE -ne 0) { throw 'Linux package index unavailable' }
+          & wsl.exe -d $distro -u root --exec apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 install -y iproute2 nftables wireguard-tools python3 dnsmasq-base
+          if ($LASTEXITCODE -ne 0) { throw 'Linux networking dependencies unavailable' }
+      - name: Run real Linux server, proxy flow and device lifecycle
+        timeout-minutes: 5
+        id: handoff
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $distro = 'Ubuntu'
+          $runDir = "/tmp/tunnel-ci-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $job = $null
+          $clientProcess = $null
+          $accepted = $false
+          $fixtureClean = $false
+          $clientStage = Join-Path $env:RUNNER_TEMP ("tunnel-client-ci-" + $env:GITHUB_RUN_ID + "-" + $env:GITHUB_RUN_ATTEMPT)
+          $clientHome = Join-Path $clientStage 'profile'
+          $binary = Join-Path $clientStage 'tunnel-server-linux-amd64'
+          $normalizedScript = Join-Path $clientStage 'tunnel-wsl-handoff.sh'
+          try {
+            $script = (Resolve-Path 'tools/ci/wsl-vpn-handoff.sh').Path
+            # Windows checkout may use CRLF; WSL bash requires LF.
+            [System.IO.File]::WriteAllText($normalizedScript, ([System.IO.File]::ReadAllText($script) -replace "`r`n", "`n"), [System.Text.UTF8Encoding]::new($false))
+            $linuxScript = ((& wsl.exe -d $distro -u root --exec wslpath -a -u $normalizedScript) -join '').Trim()
+            if ($LASTEXITCODE -ne 0) { throw 'Linux script path translation failed' }
+            $linuxBinary = ((& wsl.exe -d $distro -u root --exec wslpath -a -u $binary) -join '').Trim()
+            if ($LASTEXITCODE -ne 0) { throw 'Linux binary path translation failed' }
+            $job = Start-Job -ArgumentList $distro,$linuxScript,$linuxBinary,$runDir -ScriptBlock {
+              param($d,$s,$b,$p)
+              & wsl.exe -d $d -u root --exec bash $s $b $p
+              if ($LASTEXITCODE -ne 0) { throw 'Linux server fixture exited unsuccessfully' }
+            }
+            $probe = $null
+            for ($i = 0; $i -lt 20; $i++) {
+              if ($job.State -in @('Failed','Completed','Stopped')) { throw 'Linux fixture exited before UDP probe readiness' }
+              & wsl.exe -d $distro -u root --exec test -s "$runDir/udp-probe.json"
+              if ($LASTEXITCODE -eq 0) {
+                $probeJson = ((& wsl.exe -d $distro -u root --exec cat "$runDir/udp-probe.json") -join '')
+                if ($LASTEXITCODE -ne 0) { throw 'UDP probe metadata transfer failed' }
+                $probe = $probeJson | ConvertFrom-Json
+                break
+              }
+              Start-Sleep -Seconds 1
+            }
+            if ($null -eq $probe) { throw 'Linux UDP probe readiness timed out' }
+            $udpAddress = [System.Net.IPAddress]::Parse($probe.host)
+            $udpPort = [int]$probe.port
+            if ($udpAddress.AddressFamily -ne 'InterNetwork' -or ($udpPort -lt 1 -or $udpPort -gt 65535) -or $probe.nonce -notmatch '^[a-f0-9]{32}$') {
+              throw 'Invalid UDP probe metadata'
+            }
+            $udpClient = [System.Net.Sockets.UdpClient]::new()
+            try {
+              $udpClient.Connect($udpAddress, $udpPort)
+              $udpClient.Client.ReceiveTimeout = 5000
+              $challenge = [System.Text.Encoding]::ASCII.GetBytes([string]$probe.nonce)
+              [void]$udpClient.Send($challenge, $challenge.Length)
+              $peer = [System.Net.IPEndPoint]::new([System.Net.IPAddress]::Any, 0)
+              $reply = $udpClient.Receive([ref]$peer)
+              if ($peer.Port -ne $udpPort -or -not $peer.Address.Equals($udpAddress) -or
+                  [System.Text.Encoding]::ASCII.GetString($reply) -cne ('tunnel-ci:' + $probe.nonce)) {
+                throw 'WSL UDP probe response mismatch'
+              }
+              Write-Host 'Windows and WSL exchanged UDP payloads on the configured WireGuard underlay; not a WireGuard handshake'
+            } finally { $udpClient.Dispose() }
+            $ready = $false
+            for ($i = 0; $i -lt 25; $i++) {
+              if ($job.State -in @('Failed','Completed','Stopped')) { throw 'Linux server fixture exited before readiness' }
+              & wsl.exe -d $distro -u root --exec test -s "$runDir/endpoint.json"
+              if ($LASTEXITCODE -eq 0) { $ready = $true; break }
+              Start-Sleep -Seconds 1
+            }
+            if (-not $ready) { throw 'Linux server dashboard readiness timed out' }
+            $metadata = ((& wsl.exe -d $distro -u root --exec cat "$runDir/endpoint.json") -join '') | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { throw 'Endpoint transfer failed' }
+            $ip = [System.Net.IPAddress]::Parse($metadata.serverAddr)
+            $port = [int]$metadata.serverPort
+            $udp = [System.Net.IPEndPoint]::Parse($metadata.wireguardEndpoint)
+            if ($ip.AddressFamily -ne 'InterNetwork' -or $port -le 0 -or $port -gt 65535 -or -not $udp.Address.Equals($ip) -or
+                -not $udp.Address.Equals($udpAddress) -or $udp.Port -ne $udpPort) {
+              throw 'Invalid live server endpoint metadata'
+            }
+            Write-Host "Linux returned TCP endpoint: ${ip}:$port; UDP endpoint: $udp"
+            $tcp = [System.Net.Sockets.TcpClient]::new()
+            try {
+              $connect = $tcp.ConnectAsync($ip, $port)
+              if (-not $connect.Wait(5000) -or -not $tcp.Connected) { throw 'Windows cannot reach Linux control port' }
+            } finally { $tcp.Dispose() }
+            Write-Host 'Windows reached Linux TCP control port'
+
+            $env:TUNNEL_HOME = $clientHome
+            $env:TUNNEL_NO_BROWSER = '1'
+            $clientExe = Join-Path $clientStage 'TunnelClient-windows-amd64.exe'
+            $clientProcess = Start-Process -FilePath $clientExe -ArgumentList '-desktop' -WorkingDirectory $clientStage -PassThru
+            $output = Join-Path $clientStage 'vpn-stage.log'
+            $stderr = Join-Path $clientStage 'vpn-error.log'
+            $harness = (Resolve-Path 'tools/ci/windows-vpn-qr.cjs').Path
+            $node = (Get-Command node -CommandType Application | Select-Object -First 1).Source
+            $nodeArgs = @($harness, $clientStage, $distro, $runDir, $clientHome) |
+              ForEach-Object { '"' + $_ + '"' }
+            Write-Host 'CI_VPN_BUDGET browser verification starts (75 seconds maximum)'
+            $browserTest = Start-Process -FilePath $node -ArgumentList $nodeArgs -PassThru -NoNewWindow `
+              -RedirectStandardOutput $output -RedirectStandardError $stderr
+            $watch = [System.Diagnostics.Stopwatch]::StartNew()
+            $deadline = 75000
+            $seen = 0
+            $lifecycle = $false
+            $allow = '^CI_VPN_(STAGE [a-z0-9_]+( linux_snat_verified byte_deltas=[0-9,]+)?|FAILURE stage=[a-z0-9_]+|DIAGNOSTIC [a-z0-9_,]+=[a-z0-9_,]+)$'
+            do {
+              # The fast proxy result is printed immediately; only the later
+              # credential/cleanup checks have a separate, bounded budget.
+              $lines = @(Get-Content -LiteralPath $output -ErrorAction SilentlyContinue)
+              for (; $seen -lt $lines.Count; $seen++) {
+                $line = $lines[$seen]
+                if ($line -notmatch $allow) { continue }
+                Write-Host $line
+                $line >> $env:GITHUB_STEP_SUMMARY
+                if ($line -ceq 'CI_VPN_STAGE core_proxies_verified' -and -not $lifecycle) {
+                  $lifecycle = $true
+                  $deadline = $watch.ElapsedMilliseconds + 110000
+                  Write-Host 'CI_VPN_BUDGET separate restart and revocation checks (110 seconds maximum)'
+                }
+              }
+              if ($browserTest.HasExited) { break }
+              Start-Sleep -Milliseconds 400
+            } while ($watch.ElapsedMilliseconds -lt $deadline)
+            $ended = $browserTest.HasExited
+            if (-not $ended) {
+              & taskkill.exe /PID $browserTest.Id /T /F 2>$null | Out-Null
+            }
+            $finalLines = @(Get-Content -LiteralPath $output -ErrorAction SilentlyContinue)
+            for (; $seen -lt $finalLines.Count; $seen++) {
+              if ($finalLines[$seen] -match $allow) {
+                Write-Host $finalLines[$seen]
+                $finalLines[$seen] >> $env:GITHUB_STEP_SUMMARY
+              }
+            }
+            Get-Content -LiteralPath $stderr -ErrorAction SilentlyContinue | ForEach-Object {
+              if ($_ -match $allow) {
+                Write-Host $_
+                $_ >> $env:GITHUB_STEP_SUMMARY
+              }
+            }
+            if (-not $ended) {
+              if ($lifecycle) { throw 'Restart or revocation exceeded its 110-second budget' }
+              throw 'Windows QR/handshake/proxy harness exceeded 75 seconds; inspect last stage'
+            }
+            if ($browserTest.ExitCode -ne 0) { throw 'Windows QR, handshake or proxy acceptance failed' }
+            $clientProcess.WaitForExit(15000) | Out-Null
+            if (-not $clientProcess.HasExited) { throw 'Windows client did not exit after dashboard quit' }
+            $accepted = $true
+          } finally {
+            if ($null -ne $clientProcess -and -not $clientProcess.HasExited) {
+              Stop-Process -Id $clientProcess.Id -Force -ErrorAction SilentlyContinue
+            }
+            if ($null -ne $job) {
+              if ($job.State -eq 'Running') {
+                & wsl.exe -d $distro -u root --exec touch "$runDir/shutdown" 2>$null
+                Wait-Job $job -Timeout 15 | Out-Null
+              }
+              $fixtureClean = $job.State -eq 'Completed'
+              # Only emit explicitly allowlisted, non-secret fixture diagnostics.
+              $messages = @(Receive-Job $job -ErrorAction SilentlyContinue 2>&1)
+              foreach ($message in $messages) {
+                $line = (([string]$message) -replace [char]0,'').Trim()
+                if ($line -match '^CI_FIXTURE_DIAGNOSTIC ((fixture_exit_code|server_exit_code)=[0-9]+|status=collection_failed|source=(setup|server) (lines=[0-9]+|status=(missing|no_matching_errors)|category=(registry|wireguard_backend|wireguard_readiness|control_tls|peer_sync|linux_network|linux_network_apply|forwarding_read|forwarding_write|nat_install|nat_wan_validate|nat_wg_validate|nat_ipv4_validate|nat_ipv6_validate|control_listener|dashboard_listener|server_run|config_init|other_error) reason=(operation_not_supported|protocol_not_supported|address_family_not_supported|operation_not_permitted|permission_denied|no_such_device|no_such_file|invalid_argument|address_in_use|address_unavailable|file_exists|not_found|read_only_filesystem|network_unreachable|connection_refused|timeout|syntax_error|nft_rule_error|nftables|netlink|forwarding|sysctl|private_key|unclassified)))$') {
+                  Write-Host $line
+                  $line >> $env:GITHUB_STEP_SUMMARY
+                }
+                if ($line -match '^CI_FIXTURE_STAGE (initialized|udp_underlay_roundtrip|wireguard_interface_present|isolated_exit_listening|isolated_dns_ready|linux_forwarding_nat_and_udp_listener_ready|dashboard_ready|restarted_forwarding_and_nat_ready|wireguard_network_cleanup_verified)$' -or
+                    $line -match '^CI_FIXTURE_FAILURE (stage=(prepare|route|initialize|udp_underlay|controlled_exit|dns_fixture|start_server|wireguard_readiness|linux_network_readiness|dashboard_readiness|server_restart|restart_network_readiness|restart_origin_health|serve) line=[0-9]+ rc=[0-9]+|server_exited_before_wireguard|udp_underlay_timeout|wireguard_udp_port_mismatch|dashboard_readiness_timeout|wireguard_network_cleanup|dns_fixture_cleanup|restart_origin_request_failed|restart_origin_response_mismatch)$') {
+                  Write-Host $line
+                }
+              }
+              # Only the isolated hosted-runner distro is touched.
+              & wsl.exe --terminate $distro
+              Stop-Job $job -ErrorAction SilentlyContinue
+              Remove-Job $job -Force -ErrorAction SilentlyContinue
+              & wsl.exe -d $distro -u root --exec rm -rf -- $runDir
+              & wsl.exe --terminate $distro
+            }
+            Remove-Item -LiteralPath $binary,$normalizedScript -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $clientStage -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item Env:TUNNEL_HOME,Env:TUNNEL_NO_BROWSER -ErrorAction SilentlyContinue
+            if ($accepted -and (-not $fixtureClean -or (Test-Path -LiteralPath $clientStage))) {
+              throw 'VPN traffic passed but isolated fixture cleanup did not complete'
+            }
+          }
+      - name: Remove temporary Windows test state
+        if: always()
+        timeout-minutes: 1
+        shell: pwsh
+        run: |
+          $clientStage = Join-Path $env:RUNNER_TEMP ("tunnel-client-ci-" + $env:GITHUB_RUN_ID + "-" + $env:GITHUB_RUN_ATTEMPT)
+          if (Test-Path -LiteralPath $clientStage) {
+            Remove-Item -LiteralPath $clientStage -Recurse -Force -ErrorAction Stop
+          }

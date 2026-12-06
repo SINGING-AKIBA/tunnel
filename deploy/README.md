@@ -281,7 +281,9 @@ sudo nginx -t && sudo systemctl reload nginx
 }
 ```
 
-仓库中的 `tunnel.3cgroup.cn.conf` 是 HTTP 面板和 HTTP 隧道的 server 配置。
+将 `deploy/nginx-tunnel-http.conf` 放入 Nginx 的 `http {}` 上下文（例如 `/etc/nginx/conf.d/tunnel-http.conf`），
+将示例 `server_name *.tunnel.example.com` 替换为实际隧道域名，并按需添加自定义域名。
+该文件仅代理 HTTP 隧道到 8090，保留 Host 和 WebSocket 升级头；管理面板继续使用上一节的独立 HTTPS 配置，不通过明文 HTTP 暴露。
 将 `deploy/nginx-tunnel-stream.conf` 的 `stream {}` 配置放入 Nginx 主配置上下文
 （不能放在 `http {}` 内），并确认 Nginx 已安装 stream 模块。
 

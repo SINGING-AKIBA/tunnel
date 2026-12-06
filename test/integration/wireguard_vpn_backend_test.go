@@ -41,6 +41,8 @@ func TestLinuxWireGuardVPNBackend(t *testing.T) {
 		t.Fatal("Linux WireGuard VPN backend test requires root and CAP_NET_ADMIN")
 	}
 
+	t.Run("NATForwarding", testLinuxWireGuardNAT)
+
 	// The client must live in a different network namespace. If both peers are
 	// placed in the runner's default namespace, Linux installs local-table routes
 	// for both tunnel addresses and sends the server's reply to loopback instead

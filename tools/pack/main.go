@@ -44,9 +44,13 @@ func main() {
 	out := flag.String("out", "dist", "产物输出目录")
 	target := flag.String("target", "all", "打包目标：all / client / server")
 	arch := flag.String("arch", "both", "macOS 架构：arm64 / amd64 / both")
+	windowsOnly := flag.Bool("windows-only", false, "只打包 Windows 客户端（要求 -target client）")
 	version := flag.String("version", "1.0.0", "写入 Info.plist 的版本号")
 	root := flag.String("root", "", "项目根目录，默认自动探测")
 	flag.Parse()
+	if *windowsOnly && *target != "client" {
+		fail("-windows-only 要求 -target client")
+	}
 
 	projectRoot, err := findRoot(*root)
 	if err != nil {
@@ -67,7 +71,7 @@ func main() {
 	}
 
 	if *target == "all" || *target == "client" {
-		packClient(projectRoot, outDir, *arch, *version)
+		packClient(projectRoot, outDir, *arch, *version, *windowsOnly)
 	}
 	if *target == "all" || *target == "server" {
 		packServer(projectRoot, outDir)
@@ -77,7 +81,7 @@ func main() {
 }
 
 // packClient 打包客户端桌面产物。
-func packClient(projectRoot, outDir, arch, version string) {
+func packClient(projectRoot, outDir, arch, version string, windowsOnly bool) {
 	// 桌面产物必须默认进桌面模式：-H=windowsgui 没有控制台窗口，
 	// 双击若走非桌面分支就只是静默跑在后台，用户看起来像「点了没反应」。
 	const desktopDefault = "-X main.defaultDesktop=true"
@@ -97,6 +101,9 @@ func packClient(projectRoot, outDir, arch, version string) {
 		fail("写入 wintun.dll 失败: %v", err)
 	}
 	report(dllPath)
+	if windowsOnly {
+		return
+	}
 
 	arches := []string{"arm64", "amd64"}
 	switch arch {
