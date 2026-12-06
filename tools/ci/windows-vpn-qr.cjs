@@ -7,12 +7,17 @@ const { join } = require('node:path');
 const { setTimeout: sleep } = require('node:timers/promises');
 
 let stage = 'bootstrap';
+function begin(name) {
+  stage = name;
+  console.log('CI_VPN_STAGE begin_' + name);
+}
+begin(stage);
 
 function need(condition) {
   if (!condition) throw new Error('assertion failed');
 }
 
-async function poll(check, timeout = 45000) {
+async function poll(check, timeout = 15000) {
   const deadline = Date.now() + timeout;
   do {
     try {
@@ -36,7 +41,7 @@ function wsl(distro, ...args) {
 }
 
 async function login(page, base, credentials) {
-  await poll(async () => (await page.goto(base, { waitUntil: 'domcontentloaded', timeout: 2000 }))?.ok());
+  await poll(async () => (await page.goto(base, { waitUntil: 'domcontentloaded', timeout: 2000 }))?.ok(), 9000);
   await page.locator('#user').fill(credentials.user);
   await page.locator('#pwd').fill(credentials.password);
   await page.locator('#loginBtn').click();
@@ -72,8 +77,8 @@ async function run() {
   need(!initial.wireguardDeviceToken && !initial.wireguardEnrollmentToken);
   need(!(await stat(key).catch(e => e.code === 'ENOENT' ? null : Promise.reject(e))));
 
-  stage = 'browser_start';
-  const browser = await chromium.launch({ channel: 'msedge', headless: true });
+  begin('browser_start');
+  const browser = await chromium.launch({ channel: 'msedge', headless: true, timeout: 8000 });
   let server;
   let client;
   let clientAuthenticated = false;
@@ -82,11 +87,13 @@ async function run() {
   try {
     const serverContext = await browser.newContext();
     const clientContext = await browser.newContext();
+    serverContext.setDefaultTimeout(6500);
+    clientContext.setDefaultTimeout(6500);
     server = await serverContext.newPage();
     client = await clientContext.newPage();
-    stage = 'server_panel_login';
+    begin('server_panel_login');
     await login(server, serverBase, panel);
-    stage = 'server_qr';
+    begin('server_qr');
     await server.locator('#wireguardEnrollmentDeviceName').fill('Windows hosted E2E');
     const [created] = await Promise.all([
       server.waitForResponse(r => r.url() === serverBase + '/api/wireguard/enrollments' &&
@@ -103,10 +110,10 @@ async function run() {
     const png = await qr.screenshot({ type: 'png', timeout: 7000 }); // Buffer only, with the real UI's white margin.
     console.log('CI_VPN_STAGE server_ui_invitation_and_qr');
 
-    stage = 'client_panel_login';
+    begin('client_panel_login');
     await login(client, clientBase, { user: clientUser, password: clientPassword });
     clientAuthenticated = true;
-    stage = 'client_qr_decode';
+    begin('client_qr_decode');
     await client.locator('#scanWireGuardQRBtn').click();
     const [chooser] = await Promise.all([
       client.waitForEvent('filechooser'),
@@ -119,7 +126,7 @@ async function run() {
     await client.locator('#cfgQuickServerPort').fill(String(metadata.serverPort));
     console.log('CI_VPN_STAGE client_ui_qr_decoded');
 
-    stage = 'client_submit_config';
+    begin('client_submit_config');
     const [submit] = await Promise.all([
       client.waitForResponse(r => r.url() === clientBase + '/api/config' &&
         r.request().method() === 'POST', { timeout: 10000 }),
@@ -131,7 +138,7 @@ async function run() {
       sent?.wireguardEnrollmentToken === code);
     console.log('CI_VPN_STAGE client_submitted_scanned_invitation_and_endpoint');
 
-    stage = 'enrollment';
+    begin('enrollment');
     let evidence = '';
     const device = await poll(async () => {
       const state = JSON.parse(await readFile(clientConf, 'utf8'));
@@ -159,7 +166,7 @@ async function run() {
     need((await stat(key)).size > 0);
     console.log('CI_VPN_STAGE invitation_consumed_registration_and_persistence');
 
-    stage = 'wireguard_handshake';
+    begin('wireguard_handshake');
     const serverPeer = (field) => wsl(distro, 'wg', 'show', 'wg-tunnel-srv', field)
       .trim().split('\n').map(row => row.trim().split(/\s+/))
       .find(parts => parts[0] === device.PublicKey);
@@ -206,11 +213,11 @@ async function run() {
     console.log('CI_VPN_STAGE wireguard_both_sides_handshake');
 
     const target = 'http://198.18.77.2:18080/echo';
-    const baseCurl = ['-q', '--silent', '--show-error', '--fail', '--connect-timeout', '4', '--max-time', '12'];
+    const baseCurl = ['-q', '--silent', '--show-error', '--fail', '--connect-timeout', '3', '--max-time', '7'];
     const curl = args => spawnSync('curl.exe', [...baseCurl, ...args, target], {
-      encoding: 'utf8', timeout: 15000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8', timeout: 8500, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
     });
-    stage = 'direct_negative_control';
+    begin('direct_negative_control');
     const direct = curl(['--noproxy', '*', '--data-binary', 'direct-probe']);
     need(!direct.error && [7, 28].includes(direct.status));
     console.log('CI_VPN_STAGE negative_control_direct_unreachable');
@@ -226,7 +233,7 @@ async function run() {
       ['socks5', 'socks5h://127.0.0.1:10808', []],
       ['http_connect', 'http://127.0.0.1:10809', ['--proxytunnel']],
     ]) {
-      stage = name;
+      begin(name);
       const oldServer = counters();
       const oldClient = await json(client.request, clientBase + '/api/wireguard/status');
       need(oldClient?.hasHandshake);
