@@ -1,0 +1,62 @@
+name: Windows VPN runtime preflight
+
+on:
+  push:
+    branches:
+      - test/issue-77-windows-vpn-e2e
+  pull_request:
+    branches:
+      - dev
+    paths:
+      - 'internal/wireguard/**'
+      - 'internal/client/**'
+      - 'tools/package-native-clients.sh'
+      - '.github/workflows/windows-vpn-preflight.yml'
+      - 'go.mod'
+      - 'go.sum'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-native-preflight:
+    name: Windows Wintun and UDP initiation (not E2E)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.mod
+      - name: Verify native Wintun runtime and UDP initiation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:RUNNER_TEMP ('tunnel-native-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          try {
+            # Reuse the production packaging script's pinned version and digest.
+            $source = Get-Content tools/package-native-clients.sh -Raw
+            $version = [regex]::Match($source, '(?m)^WINTUN_VERSION="([0-9.]+)"\r?$').Groups[1].Value
+            $digest = [regex]::Match($source, '(?m)^WINTUN_SHA256="([a-f0-9]{64})"\r?$').Groups[1].Value
+            if (-not $version -or -not $digest) { throw 'Missing Wintun packaging pins' }
+            $archive = Join-Path $stage 'wintun.zip'
+            Invoke-WebRequest -Uri "https://www.wintun.net/builds/wintun-$version.zip" -OutFile $archive
+            if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $digest) { throw 'Wintun checksum mismatch' }
+            Expand-Archive -LiteralPath $archive -DestinationPath $stage
+            Copy-Item (Join-Path $stage 'wintun/wintun/bin/amd64/wintun.dll') (Join-Path $stage 'wintun.dll')
+            $test = Join-Path $stage 'wireguard.test.exe'
+            go test -c -o $test ./internal/wireguard
+            if ($LASTEXITCODE -ne 0) { throw 'Native test compilation failed' }
+            $env:TUNNEL_REQUIRE_WINDOWS_NATIVE = '1'
+            & $test -test.run '^TestWindowsNativeRuntimePreflight$' -test.count=1 -test.v -test.timeout=2m
+            if ($LASTEXITCODE -ne 0) { throw 'Windows native runtime preflight failed' }
+          } finally {
+            Remove-Item Env:TUNNEL_REQUIRE_WINDOWS_NATIVE -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $stage -Recurse -Force
+          }
