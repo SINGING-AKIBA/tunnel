@@ -34,13 +34,7 @@ func NewInterfaceDialContext(interfaceName string) (func(context.Context, string
 	control := func(network, _ string, raw syscall.RawConn) error {
 		var controlErr error
 		if err := raw.Control(func(fd uintptr) {
-			var encoded [4]byte
-			binary.BigEndian.PutUint32(encoded[:], uint32(iface.Index))
-			index := int(binary.BigEndian.Uint32(encoded[:]))
-			level, option := windowsIPProtocolIP, windowsIPUnicastIf
-			if strings.HasSuffix(network, "6") {
-				level, option = windowsIPProtocolIPv6, windowsIPv6UnicastIf
-			}
+			level, option, index := windowsUnicastInterfaceOption(uint32(iface.Index), strings.HasSuffix(network, "6"))
 			controlErr = windows.SetsockoptInt(windows.Handle(fd), level, option, index)
 		}); err != nil {
 			return err
@@ -63,4 +57,16 @@ func NewInterfaceDialContext(interfaceName string) (func(context.Context, string
 		}
 		return dialer.DialContext(ctx, network, address)
 	}, nil
+}
+
+func windowsUnicastInterfaceOption(index uint32, ipv6 bool) (level, option, value int) {
+	// Winsock reads IPv6 indexes in host order, but IP_UNICAST_IF requires
+	// the bytes of the IPv4 index in network order. SetsockoptInt writes
+	// its value to a native-endian C int.
+	if ipv6 {
+		return windowsIPProtocolIPv6, windowsIPv6UnicastIf, int(index)
+	}
+	var encoded [4]byte
+	binary.BigEndian.PutUint32(encoded[:], index)
+	return windowsIPProtocolIP, windowsIPUnicastIf, int(binary.NativeEndian.Uint32(encoded[:]))
 }
