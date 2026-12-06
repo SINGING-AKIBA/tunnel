@@ -363,6 +363,38 @@ while [[ ! -f shutdown ]]; do
     until [[ -f start-server || -f shutdown ]]; do sleep 1; done
     if [[ -f shutdown ]]; then break; fi
     start_server
+    stage=restart_network_readiness
+    for ((i=0; i<12; i++)); do
+      kill -0 "$pid"
+      if wg show wg-tunnel-srv listen-port >/dev/null 2>&1 &&
+         [[ "$(sysctl -n net.ipv4.ip_forward)" == 1 ]] &&
+         nft list table inet tunnel_wg_nat | grep -F 'masquerade' >/dev/null; then
+        break
+      fi
+      sleep 1
+    done
+    kill -0 "$pid"
+    wg show wg-tunnel-srv listen-port >/dev/null
+    [[ "$(sysctl -n net.ipv4.ip_forward)" == 1 ]]
+    nft list table inet tunnel_wg_nat | grep -F 'masquerade' >/dev/null
+    printf 'CI_FIXTURE_STAGE restarted_forwarding_and_nat_ready\n'
+    stage=restart_origin_health
+    # Run inside Linux to avoid passing Python source through Windows command-line quoting.
+    python3 - <<'PY_RESTART_HEALTH'
+import json
+import urllib.request as http
+
+client = http.build_opener(http.ProxyHandler({}))
+request = http.Request("http://198.18.77.2:18080/health", data=b"fixture-health")
+try:
+    with client.open(request, timeout=3) as response:
+        data = json.load(response)
+except (OSError, ValueError):
+    raise SystemExit("CI_FIXTURE_FAILURE restart_origin_request_failed") from None
+if data != {"payload": "fixture-health", "source": "198.18.77.1"}:
+    raise SystemExit("CI_FIXTURE_FAILURE restart_origin_response_mismatch")
+PY_RESTART_HEALTH
+    touch restarted-healthy
     stage=serve
   fi
   sleep 1

@@ -372,17 +372,21 @@ async function run() {
     const resumedIndex = interfaceIndex();
     need(Number.isSafeInteger(resumedIndex) && resumedIndex > 0);
     begin('restarted_origin_health');
-    const health = JSON.parse(wsl(distro, 'python3', '-c',
-      'import urllib.request as u; ' +
-      'c=u.build_opener(u.ProxyHandler({})); ' +
-      'print(c.open(u.Request("http://198.18.77.2:18080/health", data=b"fixture-health"), timeout=3).read().decode())'));
-    need(health.payload === 'fixture-health' && health.source === '198.18.77.1');
-    need(wsl(distro, 'sysctl', '-n', 'net.ipv4.ip_forward').trim() === '1');
-    need(wsl(distro, 'nft', 'list', 'table', 'inet', 'tunnel_wg_nat').includes('masquerade'));
+    await poll(() => {
+      wsl(distro, 'test', '-f', runDir + '/restarted-healthy');
+      return true;
+    }, 10000);
     console.log('CI_VPN_STAGE restarted_origin_and_forwarding_healthy');
-    await verifyProxies();
-    console.log('CI_VPN_STAGE automatic_reconnect_with_existing_device_credential');
+    let recoveryTrafficOK = false;
+    try {
+      await verifyProxies();
+      recoveryTrafficOK = true;
+      console.log('CI_VPN_STAGE automatic_reconnect_with_existing_device_credential');
+    } catch (_) {
+      console.error('CI_VPN_FAILURE stage=restart_proxy_traffic');
+    }
 
+    // Record independent revocation evidence even if restart traffic failed.
     begin('revocation');
     await login(server, serverBase, panel);
     const response = await server.request.delete(serverBase + '/api/wireguard/devices/' + encodeURIComponent(deviceId),
@@ -402,6 +406,10 @@ async function run() {
       " -ErrorAction SilentlyContinue); " +
       "if (-not $adapter -and $routes.Count -eq 0) { 'clean' }") === 'clean', 12000);
     console.log('CI_VPN_STAGE windows_wintun_adapter_and_routes_removed');
+    if (!recoveryTrafficOK) {
+      stage = 'restart_proxy_traffic';
+      throw new Error('recovery traffic failed');
+    }
 
   } finally {
     if (server && inviteId && !consumed) {
