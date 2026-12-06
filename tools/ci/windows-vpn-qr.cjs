@@ -229,28 +229,59 @@ async function run() {
       need(row?.length === 3);
       return { rx: Number(row[1]), tx: Number(row[2]) };
     };
+    const failures = [];
     for (const [name, proxy, flags] of [
       ['socks5', 'socks5h://127.0.0.1:10808', []],
       ['http_connect', 'http://127.0.0.1:10809', ['--proxytunnel']],
     ]) {
       begin(name);
-      const oldServer = counters();
-      const oldClient = await json(client.request, clientBase + '/api/wireguard/status');
-      need(oldClient?.hasHandshake);
-      const payload = randomBytes(2048).toString('hex');
-      const response = curl(['--noproxy', '', '--proxy', proxy, ...flags, '--data-binary', payload]);
-      need(response.status === 0);
-      const echo = JSON.parse(response.stdout);
-      need(echo.payload === payload && echo.source === '198.18.77.1');
-      const delta = await poll(async () => {
-        const s = counters();
-        const c = await json(client.request, clientBase + '/api/wireguard/status');
-        if (!c?.hasHandshake) return null;
-        const diff = [s.rx-oldServer.rx, s.tx-oldServer.tx,
-          c.receiveBytes-oldClient.receiveBytes, c.transmitBytes-oldClient.transmitBytes];
-        return diff.every(d => d >= payload.length) ? diff : null;
-      }, 10000);
-      console.log('CI_VPN_STAGE ' + name + ' linux_snat_verified byte_deltas=' + delta.join(','));
+      let step = 'initial_counters';
+      try {
+        const oldServer = counters();
+        const oldClient = await json(client.request, clientBase + '/api/wireguard/status');
+        need(oldClient?.hasHandshake);
+        const payload = randomBytes(2048).toString('hex');
+        step = 'curl_request';
+        const response = curl(['--noproxy', '', '--proxy', proxy, ...flags, '--data-binary', payload]);
+        const code = Number.isInteger(response.status) ? response.status : (response.error?.code === 'ETIMEDOUT' ? 124 : 125);
+        if (code !== 0) {
+          const stderr = String(response.stderr || '');
+          const socksReply = Number(stderr.match(/SOCKS5 connection[^\n]*\(([1-8])\)/i)?.[1] || 0);
+          const proxyHTTP = Number(stderr.match(/CONNECT tunnel failed, response ([1-5]\d\d)/i)?.[1] || 0);
+          let delta = [-1, -1];
+          try {
+            const next = counters();
+            delta = [Math.max(0, next.rx - oldServer.rx), Math.max(0, next.tx - oldServer.tx)];
+          } catch (_) {}
+          console.log('CI_VPN_DIAGNOSTIC ' + name + '_curl,socks_reply,http_status,server_rx,server_tx=' +
+            [code, socksReply, proxyHTTP, ...delta.map(n => n < 0 ? 'unknown' : n)].join(','));
+          throw new Error('proxy request failed');
+        }
+        step = 'echo_payload_and_linux_source';
+        const echo = JSON.parse(response.stdout);
+        if (echo.payload !== payload || echo.source !== '198.18.77.1') {
+          console.log('CI_VPN_DIAGNOSTIC ' + name + '_payload_matches,linux_source_matches=' +
+            [Number(echo.payload === payload), Number(echo.source === '198.18.77.1')].join(','));
+          throw new Error('unexpected echo');
+        }
+        step = 'transfer_counters';
+        const delta = await poll(async () => {
+          const s = counters();
+          const c = await json(client.request, clientBase + '/api/wireguard/status');
+          if (!c?.hasHandshake) return null;
+          const diff = [s.rx-oldServer.rx, s.tx-oldServer.tx,
+            c.receiveBytes-oldClient.receiveBytes, c.transmitBytes-oldClient.transmitBytes];
+          return diff.every(d => d >= payload.length) ? diff : null;
+        }, 6000);
+        console.log('CI_VPN_STAGE ' + name + ' linux_snat_verified byte_deltas=' + delta.join(','));
+      } catch (_) {
+        failures.push(name + '_' + step);
+        console.error('CI_VPN_FAILURE stage=' + name + '_' + step);
+      }
+    }
+    if (failures.length !== 0) {
+      stage = 'application_proxy_acceptance';
+      throw new Error('one or more required proxy checks failed');
     }
 
   } finally {
