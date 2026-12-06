@@ -75,6 +75,38 @@ jobs:
               & wsl.exe -d $d -u root --exec bash $s $b $p
               if ($LASTEXITCODE -ne 0) { throw 'Linux server fixture exited unsuccessfully' }
             }
+            $probe = $null
+            for ($i = 0; $i -lt 35; $i++) {
+              if ($job.State -in @('Failed','Completed','Stopped')) { throw 'Linux fixture exited before UDP probe readiness' }
+              & wsl.exe -d $distro -u root --exec test -s "$runDir/udp-probe.json"
+              if ($LASTEXITCODE -eq 0) {
+                $probeJson = ((& wsl.exe -d $distro -u root --exec cat "$runDir/udp-probe.json") -join '')
+                if ($LASTEXITCODE -ne 0) { throw 'UDP probe metadata transfer failed' }
+                $probe = $probeJson | ConvertFrom-Json
+                break
+              }
+              Start-Sleep -Seconds 1
+            }
+            if ($null -eq $probe) { throw 'Linux UDP probe readiness timed out' }
+            $udpAddress = [System.Net.IPAddress]::Parse($probe.host)
+            $udpPort = [int]$probe.port
+            if ($udpAddress.AddressFamily -ne 'InterNetwork' -or ($udpPort -lt 1 -or $udpPort -gt 65535) -or $probe.nonce -notmatch '^[a-f0-9]{32}$') {
+              throw 'Invalid UDP probe metadata'
+            }
+            $udpClient = [System.Net.Sockets.UdpClient]::new()
+            try {
+              $udpClient.Connect($udpAddress, $udpPort)
+              $udpClient.Client.ReceiveTimeout = 5000
+              $challenge = [System.Text.Encoding]::ASCII.GetBytes([string]$probe.nonce)
+              [void]$udpClient.Send($challenge, $challenge.Length)
+              $peer = [System.Net.IPEndPoint]::new([System.Net.IPAddress]::Any, 0)
+              $reply = $udpClient.Receive([ref]$peer)
+              if ($peer.Port -ne $udpPort -or -not $peer.Address.Equals($udpAddress) -or
+                  [System.Text.Encoding]::ASCII.GetString($reply) -cne ('tunnel-ci:' + $probe.nonce)) {
+                throw 'WSL UDP probe response mismatch'
+              }
+              Write-Host 'Windows and WSL exchanged UDP payloads on the configured WireGuard underlay; not a WireGuard handshake'
+            } finally { $udpClient.Dispose() }
             $ready = $false
             for ($i = 0; $i -lt 60; $i++) {
               if ($job.State -in @('Failed','Completed','Stopped')) { throw 'Linux server fixture exited before readiness' }
@@ -91,7 +123,8 @@ jobs:
             $ip = [System.Net.IPAddress]::Parse($metadata.serverAddr)
             $port = [int]$metadata.serverPort
             $udp = [System.Net.IPEndPoint]::Parse($metadata.wireguardEndpoint)
-            if ($ip.AddressFamily -ne 'InterNetwork' -or $port -le 0 -or $port -gt 65535 -or $udp.Address -ne $ip) {
+            if ($ip.AddressFamily -ne 'InterNetwork' -or $port -le 0 -or $port -gt 65535 -or -not $udp.Address.Equals($ip) -or
+                -not $udp.Address.Equals($udpAddress) -or $udp.Port -ne $udpPort) {
               throw 'Invalid live server endpoint metadata'
             }
             Write-Host "Linux returned TCP endpoint: ${ip}:$port; UDP endpoint: $udp"
@@ -116,8 +149,8 @@ jobs:
                   Write-Host $line
                   $line >> $env:GITHUB_STEP_SUMMARY
                 }
-                if ($line -match '^CI_FIXTURE_STAGE (initialized|wireguard_interface_present|dashboard_authenticated|invitation_ready)$' -or
-                    $line -match '^CI_FIXTURE_FAILURE (stage=(prepare|route|initialize|start_server|wireguard_readiness|invitation_api|serve) line=[0-9]+ rc=[0-9]+|server_exited_before_wireguard|login_http_status=[0-9]+|dashboard_readiness_timeout|invitation_http_status=[0-9]+|invitation_transport|unexpected_invitation_response)$') {
+                if ($line -match '^CI_FIXTURE_STAGE (initialized|udp_underlay_roundtrip|wireguard_interface_present|linux_forwarding_nat_and_udp_listener_ready|dashboard_authenticated|invitation_ready)$' -or
+                    $line -match '^CI_FIXTURE_FAILURE (stage=(prepare|route|initialize|udp_underlay|start_server|wireguard_readiness|linux_network_readiness|invitation_api|serve) line=[0-9]+ rc=[0-9]+|server_exited_before_wireguard|udp_underlay_timeout|wireguard_udp_port_mismatch|login_http_status=[0-9]+|dashboard_readiness_timeout|invitation_http_status=[0-9]+|invitation_transport|unexpected_invitation_response)$') {
                   Write-Host $line
                 }
               }

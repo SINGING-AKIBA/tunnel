@@ -115,6 +115,44 @@ stage=initialize
   exit 1
 }
 printf 'CI_FIXTURE_STAGE initialized\n'
+stage=udp_underlay
+# Before starting WireGuard, prove both directions on its actual underlay
+# address and port. This echo proves reachability, not a WireGuard handshake.
+python3 - <<'PY_UDP'
+import json
+import os
+import secrets
+import socket
+import time
+
+with open("server.json", encoding="utf-8") as f:
+    endpoint = json.load(f)["wireguardEndpoint"]
+host, raw_port = endpoint.rsplit(":", 1)
+port = int(raw_port)
+nonce = secrets.token_hex(16)
+challenge = nonce.encode("ascii")
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as listener:
+    listener.bind((host, port))
+    with open("udp-probe.tmp", "x", encoding="utf-8") as f:
+        json.dump({"host": host, "port": port, "nonce": nonce}, f)
+    os.rename("udp-probe.tmp", "udp-probe.json")
+    deadline = time.monotonic() + 30
+    matched = False
+    while (remaining := deadline - time.monotonic()) > 0:
+        listener.settimeout(remaining)
+        try:
+            data, peer = listener.recvfrom(128)
+        except TimeoutError:
+            break
+        if secrets.compare_digest(data, challenge):
+            listener.sendto(b"tunnel-ci:" + challenge, peer)
+            matched = True
+            break
+    if not matched:
+        raise SystemExit("CI_FIXTURE_FAILURE udp_underlay_timeout")
+PY_UDP
+rm -f -- udp-probe.json
+printf 'CI_FIXTURE_STAGE udp_underlay_roundtrip\n'
 stage=start_server
 ./tunnel-server -c "$run_dir/server.json" > server.log 2>&1 &
 pid=$!
@@ -133,6 +171,19 @@ for ((i=0; i<30; i++)); do
 done
 wg show wg-tunnel-srv listen-port >/dev/null
 printf 'CI_FIXTURE_STAGE wireguard_interface_present\n'
+stage=linux_network_readiness
+[[ "$(sysctl -n net.ipv4.ip_forward)" == 1 ]]
+nft list table inet tunnel_wg_nat | grep -F 'masquerade' >/dev/null
+python3 - <<'PY_PORT'
+import json
+import subprocess
+with open("server.json", encoding="utf-8") as f:
+    expected = int(json.load(f)["wireguardEndpoint"].rsplit(":", 1)[1])
+listen = subprocess.check_output(["wg", "show", "wg-tunnel-srv", "listen-port"], text=True)
+if int(listen) != expected:
+    raise SystemExit("CI_FIXTURE_FAILURE wireguard_udp_port_mismatch")
+PY_PORT
+printf 'CI_FIXTURE_STAGE linux_forwarding_nat_and_udp_listener_ready\n'
 stage=invitation_api
 # Keep management HTTP on Linux loopback. Create a real invitation using the
 # authenticated management API; transfer its secret only inside this same VM.
