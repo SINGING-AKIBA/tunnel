@@ -160,9 +160,42 @@ async function run() {
     console.log('CI_VPN_STAGE invitation_consumed_registration_and_persistence');
 
     stage = 'wireguard_handshake';
+    const serverPeer = (field) => wsl(distro, 'wg', 'show', 'wg-tunnel-srv', field)
+      .trim().split('\n').map(row => row.trim().split(/\s+/))
+      .find(parts => parts[0] === device.PublicKey);
+    let handshakeEvidence = '';
     const clientState = await poll(async () => {
       const status = await json(client.request, clientBase + '/api/wireguard/status');
-      if (status?.state !== 'connected' || status?.hasHandshake !== true ||
+      if (!status) return null;
+      const reasonText = String(status.lastError || '').toLowerCase();
+      const reasons = [
+        [/access is denied|permission|administrator|管理员/, 'permissions'],
+        [/wintun|create native tun/, 'wintun'],
+        [/native wireguard addresses|assign ipv[46] address/, 'native_address'],
+        [/native wireguard routes|native windows .*route/, 'native_route'],
+        [/application proxy route/, 'app_route'],
+        [/listen socks5|listen http connect/, 'proxy_listener'],
+        [/探测地址暂不可达/, 'probe_route'],
+        [/首次握手超时/, 'handshake_timeout'],
+        [/peer stat|读取 wireguard 握手状态失败/, 'stats'],
+        [/configure native wireguard device|start native wireguard device/, 'native_engine'],
+      ];
+      const reason = reasons.find(([pattern]) => pattern.test(reasonText))?.[1] ||
+        (reasonText ? 'other' : 'none');
+      const peer = serverPeer('latest-handshakes');
+      const endpoint = serverPeer('endpoints');
+      const state = ['connected','disconnected','connecting','pending','error'].includes(status.state)
+        ? status.state : 'other';
+      const evidence = [
+        state, reason, Number(status.hasHandshake === true),
+        Number(status.publicKey === device.PublicKey), Number(!!peer),
+        Number(Number(peer?.[1]) > 0), Number(!!endpoint?.[1] && endpoint[1] !== '(none)'),
+      ].join(',');
+      if (evidence !== handshakeEvidence) {
+        handshakeEvidence = evidence;
+        console.log('CI_VPN_DIAGNOSTIC state,reason,client_handshake,key_match,server_peer,server_handshake,server_endpoint=' + evidence);
+      }
+      if (state !== 'connected' || status.hasHandshake !== true ||
           status.publicKey !== device.PublicKey || status.mode !== 'app-proxy') return null;
       return status;
     });
