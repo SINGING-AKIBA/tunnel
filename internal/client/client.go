@@ -539,22 +539,13 @@ func waitForWireGuardHandshake(ctx context.Context, backend wireguard.ClientBack
 	if err != nil {
 		return fmt.Errorf("解析 WireGuard 握手探测地址失败: %w", err)
 	}
-	probeConn, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(
-		ctx, "udp", net.JoinHostPort(probeIP.String(), "9"),
-	)
-	if err != nil {
-		return fmt.Errorf("创建 WireGuard 握手探测连接失败: %w", err)
-	}
-	if _, err := probeConn.Write([]byte{0}); err != nil {
-		_ = probeConn.Close()
-		return fmt.Errorf("发送 WireGuard 握手探测包失败: %w", err)
-	}
-	_ = probeConn.Close()
+	probeAddr := net.JoinHostPort(probeIP.String(), "9")
 
 	waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
+	var lastProbeErr error
 	for {
 		stats, err := statsBackend.PeerStats()
 		if err != nil {
@@ -565,8 +556,21 @@ func waitForWireGuardHandshake(ctx context.Context, backend wireguard.ClientBack
 				return nil
 			}
 		}
+		// 接口地址刚添加时处于 Tentative（Windows DAD 未完成），此时 UDP connect
+		// 会报 host unreachable；持续重试直到地址可用或超时。
+		if probeConn, dialErr := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(
+			waitCtx, "udp", probeAddr,
+		); dialErr != nil {
+			lastProbeErr = dialErr
+		} else {
+			_, lastProbeErr = probeConn.Write([]byte{0})
+			_ = probeConn.Close()
+		}
 		select {
 		case <-waitCtx.Done():
+			if lastProbeErr != nil {
+				return fmt.Errorf("等待 WireGuard 首次握手超时（探测地址暂不可达: %v）；请检查服务端 UDP 端口、防火墙和 endpoint", lastProbeErr)
+			}
 			return fmt.Errorf("等待 WireGuard 首次握手超时；请检查服务端 UDP 端口、防火墙和 endpoint")
 		case <-ticker.C:
 		}

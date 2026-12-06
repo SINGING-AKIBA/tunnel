@@ -107,8 +107,12 @@ func TestLinuxForwardingRestoresSysctls(t *testing.T) {
 }
 
 func TestNftScriptUsesValidatedCanonicalInputs(t *testing.T) {
-	script := buildNftScript("tunnel", "eth0", "wg0", "10.240.0.0/16", "fd00:240::/48")
-	if !strings.Contains(script, `oifname "eth0"`) || !strings.Contains(script, "masquerade") {
+	script := buildNftScript("tunnel_wg_nat", "eth0", "wg0", "10.240.0.0/16", "fd00:240::/48")
+	if !strings.Contains(script, `add table inet tunnel_wg_nat`) ||
+		!strings.Contains(script, `add chain inet tunnel_wg_nat postrouting`) ||
+		strings.Count(script, `add rule inet tunnel_wg_nat postrouting`) != 2 ||
+		!strings.Contains(script, `oifname "eth0"`) ||
+		strings.Count(script, "masquerade") != 2 {
 		t.Fatalf("script: %s", script)
 	}
 	if !strings.Contains(script, "10.240.0.0/16") || !strings.Contains(script, "fd00:240::/48") {
@@ -140,5 +144,38 @@ func TestValidateInterfaceName(t *testing.T) {
 		if err := validateInterfaceName(name); err == nil {
 			t.Errorf("invalid interface name %q accepted", name)
 		}
+	}
+}
+
+func TestLinuxNATUsesSameTableForInstallAndCleanup(t *testing.T) {
+	var deletes []string
+	var script string
+	manager, err := NewLinuxNATManagerWithRunner(func(_ context.Context, args []string, input string) error {
+		switch strings.Join(args, " ") {
+		case "-f -":
+			script = input
+		case "delete table inet tunnel_wg_nat":
+			deletes = append(deletes, args[3])
+		default:
+			t.Fatalf("unexpected nft arguments: %v", args)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	snapshot, err := manager.Apply(ctx, LinuxNATConfig{
+		WANInterface: "eth0", WireGuardInterface: "wg0", IPv4Network: "10.240.3.4/16",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := snapshot.Restore(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(deletes) != 2 || !strings.Contains(script, `add table inet tunnel_wg_nat`) ||
+		!strings.Contains(script, "ip saddr 10.240.0.0/16 masquerade") {
+		t.Fatalf("unexpected NAT install or cleanup: %q; deletes: %v", script, deletes)
 	}
 }

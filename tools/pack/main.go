@@ -13,6 +13,7 @@
 package main
 
 import (
+	_ "embed"
 	"flag"
 	"fmt"
 	"os"
@@ -22,6 +23,12 @@ import (
 
 	"tunnel/internal/util"
 )
+
+// WireGuard 数据面在 Windows 上由 wintun 包用
+// LOAD_LIBRARY_SEARCH_APPLICATION_DIR 加载 wintun.dll，必须与 exe 同目录。
+//
+//go:embed wintun.dll
+var wintunDLL []byte
 
 const (
 	clientApp = "TunnelClient"
@@ -37,9 +44,13 @@ func main() {
 	out := flag.String("out", "dist", "产物输出目录")
 	target := flag.String("target", "all", "打包目标：all / client / server")
 	arch := flag.String("arch", "both", "macOS 架构：arm64 / amd64 / both")
+	windowsOnly := flag.Bool("windows-only", false, "只打包 Windows 客户端（要求 -target client）")
 	version := flag.String("version", "1.0.0", "写入 Info.plist 的版本号")
 	root := flag.String("root", "", "项目根目录，默认自动探测")
 	flag.Parse()
+	if *windowsOnly && *target != "client" {
+		fail("-windows-only 要求 -target client")
+	}
 
 	projectRoot, err := findRoot(*root)
 	if err != nil {
@@ -60,7 +71,7 @@ func main() {
 	}
 
 	if *target == "all" || *target == "client" {
-		packClient(projectRoot, outDir, *arch, *version)
+		packClient(projectRoot, outDir, *arch, *version, *windowsOnly)
 	}
 	if *target == "all" || *target == "server" {
 		packServer(projectRoot, outDir)
@@ -70,7 +81,7 @@ func main() {
 }
 
 // packClient 打包客户端桌面产物。
-func packClient(projectRoot, outDir, arch, version string) {
+func packClient(projectRoot, outDir, arch, version string, windowsOnly bool) {
 	// 桌面产物必须默认进桌面模式：-H=windowsgui 没有控制台窗口，
 	// 双击若走非桌面分支就只是静默跑在后台，用户看起来像「点了没反应」。
 	const desktopDefault = "-X main.defaultDesktop=true"
@@ -82,6 +93,17 @@ func packClient(projectRoot, outDir, arch, version string) {
 		fail("构建 Windows 客户端失败: %v", err)
 	}
 	report(exePath)
+
+	// WireGuard 客户端创建 Wintun 虚拟网卡需要同目录的 wintun.dll，
+	// 缺失时报 "Error loading wintun.dll DLL: The specified module could not be found."
+	dllPath := filepath.Join(outDir, "wintun.dll")
+	if err := os.WriteFile(dllPath, wintunDLL, 0o644); err != nil {
+		fail("写入 wintun.dll 失败: %v", err)
+	}
+	report(dllPath)
+	if windowsOnly {
+		return
+	}
 
 	arches := []string{"arm64", "amd64"}
 	switch arch {
@@ -109,7 +131,7 @@ func packClient(projectRoot, outDir, arch, version string) {
 		report(out)
 	}
 
-	fmt.Println("  Windows  双击 exe 即可，首次运行会在同目录生成 client.json")
+	fmt.Println("  Windows  双击 exe 即可（WireGuard 需管理员权限创建虚拟网卡；wintun.dll 已附带，勿与 exe 分开）")
 	fmt.Println("  macOS    拷到 Mac 后双击（首次可能需右键→打开，未签名会被 Gatekeeper 拦截）")
 	fmt.Println("           从 Windows 传输请用 zip/tar，Compress-Archive 会丢掉可执行权限")
 	fmt.Println("  Linux    chmod +x 后运行；面板地址在启动横幅里（无头场景加 -desktop 会拉浏览器）")

@@ -253,10 +253,12 @@ func main() {
 
 	banner(cfg, panelURL)
 
+	exitCode := 0
 	select {
 	case err := <-errCh:
 		if err != nil {
 			log.Errorf("服务端运行出错: %v", err)
+			exitCode = 1
 		}
 	case sig := <-sigCh:
 		log.Infof("收到信号 %v，正在关闭…", sig)
@@ -264,6 +266,9 @@ func main() {
 
 	srv.Close()
 	_ = httpSrv.Close()
+	if exitCode != 0 {
+		os.Exit(exitCode)
+	}
 }
 
 // banner 启动横幅，提示关键监听信息。panelURL 为空表示面板没起来。
