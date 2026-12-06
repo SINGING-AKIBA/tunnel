@@ -78,7 +78,7 @@ jobs:
           Write-Host 'WSL2 Linux kernel available'
           & wsl.exe -d $distro -u root --exec apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 update
           if ($LASTEXITCODE -ne 0) { throw 'Linux package index unavailable' }
-          & wsl.exe -d $distro -u root --exec apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 install -y iproute2 nftables wireguard-tools python3
+          & wsl.exe -d $distro -u root --exec apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 install -y iproute2 nftables wireguard-tools python3 dnsmasq-base
           if ($LASTEXITCODE -ne 0) { throw 'Linux networking dependencies unavailable' }
       - name: Run real Linux server, proxy flow and device lifecycle
         timeout-minutes: 5
@@ -246,8 +246,8 @@ jobs:
                   Write-Host $line
                   $line >> $env:GITHUB_STEP_SUMMARY
                 }
-                if ($line -match '^CI_FIXTURE_STAGE (initialized|udp_underlay_roundtrip|wireguard_interface_present|isolated_exit_listening|linux_forwarding_nat_and_udp_listener_ready|dashboard_ready|wireguard_network_cleanup_verified)$' -or
-                    $line -match '^CI_FIXTURE_FAILURE (stage=(prepare|route|initialize|udp_underlay|controlled_exit|start_server|wireguard_readiness|linux_network_readiness|dashboard_readiness|server_restart|serve) line=[0-9]+ rc=[0-9]+|server_exited_before_wireguard|udp_underlay_timeout|wireguard_udp_port_mismatch|dashboard_readiness_timeout|wireguard_network_cleanup)$') {
+                if ($line -match '^CI_FIXTURE_STAGE (initialized|udp_underlay_roundtrip|wireguard_interface_present|isolated_exit_listening|isolated_dns_ready|linux_forwarding_nat_and_udp_listener_ready|dashboard_ready|wireguard_network_cleanup_verified)$' -or
+                    $line -match '^CI_FIXTURE_FAILURE (stage=(prepare|route|initialize|udp_underlay|controlled_exit|dns_fixture|start_server|wireguard_readiness|linux_network_readiness|dashboard_readiness|server_restart|serve) line=[0-9]+ rc=[0-9]+|server_exited_before_wireguard|udp_underlay_timeout|wireguard_udp_port_mismatch|dashboard_readiness_timeout|wireguard_network_cleanup|dns_fixture_cleanup)$') {
                   Write-Host $line
                 }
               }

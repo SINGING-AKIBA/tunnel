@@ -215,7 +215,7 @@ async function run() {
 
     const target = 'http://198.18.77.2:18080/echo';
     const baseCurl = ['-q', '--silent', '--show-error', '--fail', '--connect-timeout', '3', '--max-time', '7'];
-    const curl = args => spawnSync('curl.exe', [...baseCurl, ...args, target], {
+    const curl = (args, url = target) => spawnSync('curl.exe', [...baseCurl, ...args, url], {
       encoding: 'utf8', timeout: 8500, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
     });
     begin('direct_negative_control');
@@ -290,6 +290,21 @@ async function run() {
     await verifyProxies();
     console.log('CI_VPN_STAGE core_proxies_verified');
 
+    for (const [name, proxy, flags] of protocols) {
+      begin('dns_' + name);
+      const hostname = name + '.tunnel-ci.test';
+      const payload = randomBytes(128).toString('hex');
+      const response = curl(['--noproxy', '', '--proxy', proxy, ...flags, '--data-binary', payload],
+        'http://' + hostname + ':18080/echo');
+      need(response.status === 0);
+      const echo = JSON.parse(response.stdout);
+      need(echo.payload === payload && echo.source === '198.18.77.1');
+      // Do not read or publish the raw resolver log. A matching A query
+      // must have reached the controlled resolver from the Linux SNAT IP.
+      wsl(distro, 'grep', '-Fq', 'query[A] ' + hostname + ' from 198.18.77.1', runDir + '/resolver.log');
+      console.log('CI_VPN_STAGE dns_' + name + '_resolved_over_tunnel');
+    }
+
     begin('server_stop');
     const preRestart = JSON.parse(await readFile(clientConf, 'utf8'));
     const beforeTime = Number(serverHandshake[1]);
@@ -323,15 +338,28 @@ async function run() {
       wsl(distro, 'test', '-f', runDir + '/server-stopped');
       return true;
     }, 12000);
-    await poll(stoppedProxies, 15000);
-    console.log('CI_VPN_STAGE offline_proxy_listeners_closed');
+    console.log('CI_VPN_STAGE linux_server_process_stopped');
+    // A transient server outage can leave local proxy listeners open for
+    // reconnect. What must stop is traffic; revocation below requires teardown.
+    for (const [, proxy, flags] of protocols) {
+      const offline = curl(['--noproxy', '', '--proxy', proxy, ...flags, '--max-time', '3',
+        '--data-binary', 'server-offline-probe']);
+      need(!offline.error && [7, 22, 28, 52, 56, 97].includes(offline.status));
+    }
+    console.log('CI_VPN_STAGE offline_proxy_traffic_blocked');
 
     begin('server_restart_reconnect');
     wsl(distro, 'touch', runDir + '/start-server');
     const resumed = await poll(async () => {
       const c = await json(client.request, clientBase + '/api/wireguard/status');
       if (!c?.hasHandshake || c.state !== 'connected' || c.publicKey !== device.PublicKey) return false;
-      return Number(serverPeer('latest-handshakes')?.[1]) > beforeTime && c;
+      if (Number(serverPeer('latest-handshakes')?.[1]) > beforeTime) return c;
+      // Real proxy traffic drives the retained WireGuard peer to establish a
+      // fresh session; do not rescan or manually reconnect the client.
+      const [, proxy, flags] = protocols[0];
+      curl(['--noproxy', '', '--proxy', proxy, ...flags, '--max-time', '2',
+        '--data-binary', 'recovery-probe']);
+      return false;
     }, 50000);
     const afterRestart = JSON.parse(await readFile(clientConf, 'utf8'));
     need(resumed.interface === adapter && afterRestart.wireguardDeviceToken === preRestart.wireguardDeviceToken &&

@@ -11,6 +11,8 @@ mkdir -m 700 "$run_dir"
 cd "$run_dir"
 pid=""
 exit_pid=""
+dns_pid=""
+dns_rules=0
 exit_netns=""
 initial_forwarding=""
 network_verified=0
@@ -110,6 +112,16 @@ cleanup() {
     else
       echo 'CI_FIXTURE_STAGE wireguard_network_cleanup_verified'
     fi
+  fi
+  if (( dns_rules )); then
+    if ! nft delete table inet tunnel_ci_dns; then
+      echo 'CI_FIXTURE_FAILURE dns_fixture_cleanup'
+      status=1
+    fi
+  fi
+  if [[ -n "$dns_pid" ]]; then
+    kill -TERM "$dns_pid" 2>/dev/null || true
+    wait "$dns_pid" || true
   fi
   if [[ -n "$exit_pid" ]]; then
     kill -TERM "$exit_pid" 2>/dev/null || true
@@ -231,6 +243,30 @@ with open("server.tmp", "x", encoding="utf-8") as f:
 os.replace("server.tmp", "server.json")
 PY_WAN
 printf 'CI_FIXTURE_STAGE isolated_exit_listening\n'
+stage=dns_fixture
+# Answer only the isolated test zone. Redirect *only* DNS packets already
+# carried by the fixture WireGuard interface; never change Windows DNS, /etc
+# resolvers, or any production traffic. The product NAT still supplies SNAT.
+ip netns exec "$exit_netns" dnsmasq --no-daemon --user=root --no-resolv --no-hosts \
+  --listen-address=198.18.77.2 --bind-interfaces --local=/tunnel-ci.test/ \
+  --address=/tunnel-ci.test/198.18.77.2 --log-queries \
+  --log-facility=- > resolver.log 2>&1 &
+dns_pid=$!
+for ((i=0; i<10; i++)); do
+  if ip netns exec "$exit_netns" ss -H -lun 'sport = :53' | grep -F '198.18.77.2:53' >/dev/null; then break; fi
+  kill -0 "$dns_pid"
+  sleep 1
+done
+ip netns exec "$exit_netns" ss -H -lun 'sport = :53' | grep -F '198.18.77.2:53' >/dev/null
+nft -f - <<'NFT_DNS'
+add table inet tunnel_ci_dns
+add chain inet tunnel_ci_dns redirect_dns { type nat hook prerouting priority dstnat; policy accept; }
+add rule inet tunnel_ci_dns redirect_dns iifname "wg-tunnel-srv" meta nfproto ipv4 udp dport 53 dnat ip to 198.18.77.2
+add rule inet tunnel_ci_dns redirect_dns iifname "wg-tunnel-srv" meta nfproto ipv4 tcp dport 53 dnat ip to 198.18.77.2
+NFT_DNS
+dns_rules=1
+printf 'CI_FIXTURE_STAGE isolated_dns_ready\n'
+
 start_server() {
   ./tunnel-server -c "$run_dir/server.json" >> server.log 2>&1 &
   pid=$!
