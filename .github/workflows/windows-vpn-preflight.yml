@@ -48,7 +48,7 @@ jobs:
             $archive = Join-Path $stage 'wintun.zip'
             Invoke-WebRequest -Uri "https://www.wintun.net/builds/wintun-$version.zip" -OutFile $archive
             if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $digest) { throw 'Wintun checksum mismatch' }
-            Expand-Archive -LiteralPath $archive -DestinationPath $stage
+            Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $stage 'wintun')
             Copy-Item (Join-Path $stage 'wintun/wintun/bin/amd64/wintun.dll') (Join-Path $stage 'wintun.dll')
             $test = Join-Path $stage 'wireguard.test.exe'
             go test -c -o $test ./internal/wireguard
