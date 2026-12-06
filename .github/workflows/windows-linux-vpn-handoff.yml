@@ -1,0 +1,114 @@
+name: Windows Linux VPN handoff probe
+
+on:
+  push:
+    branches:
+      - test/issue-77-windows-vpn-e2e
+    paths:
+      - '.github/workflows/windows-linux-vpn-handoff.yml'
+      - 'tools/ci/wsl-vpn-handoff.sh'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  handoff:
+    name: Linux Tunnel invitation to Windows (not E2E)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.mod
+      - name: Validate Linux fixture script
+        shell: bash
+        run: bash -n tools/ci/wsl-vpn-handoff.sh
+      - name: Start Linux server and consume live connection information
+        id: handoff
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $distro = 'Ubuntu'
+          $runDir = "/tmp/tunnel-ci-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $binary = Join-Path $env:RUNNER_TEMP 'tunnel-server-linux-amd64'
+          $job = $null
+          try {
+            # WSL2 is a feasibility probe, not an assumed hosted-runner feature.
+            $distros = @(& wsl.exe --list --quiet | ForEach-Object { ($_ -replace [char]0,'').Trim() })
+            if ($distros -notcontains $distro) {
+              & wsl.exe --set-default-version 2
+              if ($LASTEXITCODE -ne 0) { throw 'WSL2 setup unavailable' }
+              & wsl.exe --install --distribution $distro --no-launch --web-download
+              if ($LASTEXITCODE -ne 0) { throw 'WSL Ubuntu installation unavailable' }
+            }
+            $kernel = ((& wsl.exe -d $distro -u root --exec uname -r) -join '').Trim()
+            if ($LASTEXITCODE -ne 0 -or $kernel -notmatch 'WSL2') { throw 'Real WSL2 Linux kernel unavailable' }
+            Write-Host 'WSL2 Linux kernel available'
+            & wsl.exe -d $distro -u root --exec apt-get update
+            if ($LASTEXITCODE -ne 0) { throw 'Linux package index unavailable' }
+            & wsl.exe -d $distro -u root --exec apt-get install -y iproute2 nftables wireguard-tools python3
+            if ($LASTEXITCODE -ne 0) { throw 'Linux networking dependencies unavailable' }
+            $env:GOOS = 'linux'
+            $env:GOARCH = 'amd64'
+            $env:CGO_ENABLED = '0'
+            go build -trimpath -o $binary ./cmd/tunnel-server
+            if ($LASTEXITCODE -ne 0) { throw 'Linux server build failed' }
+            $script = (Resolve-Path 'tools/ci/wsl-vpn-handoff.sh').Path
+            $linuxScript = ((& wsl.exe -d $distro -u root --exec wslpath -a -u $script) -join '').Trim()
+            if ($LASTEXITCODE -ne 0) { throw 'Linux script path translation failed' }
+            $linuxBinary = ((& wsl.exe -d $distro -u root --exec wslpath -a -u $binary) -join '').Trim()
+            if ($LASTEXITCODE -ne 0) { throw 'Linux binary path translation failed' }
+            $job = Start-Job -ArgumentList $distro,$linuxScript,$linuxBinary,$runDir -ScriptBlock {
+              param($d,$s,$b,$p)
+              & wsl.exe -d $d -u root --exec bash $s $b $p
+              if ($LASTEXITCODE -ne 0) { throw 'Linux server fixture exited unsuccessfully' }
+            }
+            $ready = $false
+            for ($i = 0; $i -lt 60; $i++) {
+              if ($job.State -in @('Failed','Completed','Stopped')) { throw 'Linux server fixture exited before readiness' }
+              & wsl.exe -d $distro -u root --exec test -s "$runDir/endpoint.json"
+              if ($LASTEXITCODE -eq 0) { $ready = $true; break }
+              Start-Sleep -Seconds 1
+            }
+            if (-not $ready) { throw 'Linux server invitation readiness timed out' }
+            $metadata = ((& wsl.exe -d $distro -u root --exec cat "$runDir/endpoint.json") -join '') | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { throw 'Endpoint transfer failed' }
+            $invitation = ((& wsl.exe -d $distro -u root --exec cat "$runDir/invitation.secret") -join '').Trim()
+            if ($LASTEXITCODE -ne 0 -or $invitation -notmatch '^wg1\.[^.]+\.[^.]+$') { throw 'Invitation transfer failed' }
+            # Do not use job/step outputs, artifacts or logs for the invitation.
+            $ip = [System.Net.IPAddress]::Parse($metadata.serverAddr)
+            $port = [int]$metadata.serverPort
+            $udp = [System.Net.IPEndPoint]::Parse($metadata.wireguardEndpoint)
+            if ($ip.AddressFamily -ne 'InterNetwork' -or $port -le 0 -or $port -gt 65535 -or $udp.Address -ne $ip) {
+              throw 'Invalid live server endpoint metadata'
+            }
+            Write-Host "Linux returned TCP endpoint: ${ip}:$port; UDP endpoint: $udp"
+            $tcp = [System.Net.Sockets.TcpClient]::new()
+            try {
+              $connect = $tcp.ConnectAsync($ip, $port)
+              if (-not $connect.Wait(5000) -or -not $tcp.Connected) { throw 'Windows cannot reach Linux control port' }
+            } finally { $tcp.Dispose() }
+            Write-Host 'Windows received actual invitation in memory and reached Linux TCP control port'
+            Write-Host 'NOT tested: QR image, device registration, UDP handshake, proxy traffic'
+            "server_addr=$ip" >> $env:GITHUB_OUTPUT
+            "control_port=$port" >> $env:GITHUB_OUTPUT
+            "wireguard_endpoint=$udp" >> $env:GITHUB_OUTPUT
+          } finally {
+            $invitation = $null
+            if ($null -ne $job) {
+              # Only the isolated hosted-runner distro is touched.
+              & wsl.exe --terminate $distro
+              Stop-Job $job -ErrorAction SilentlyContinue
+              Remove-Job $job -Force -ErrorAction SilentlyContinue
+              & wsl.exe -d $distro -u root --exec rm -rf -- $runDir
+              & wsl.exe --terminate $distro
+            }
+            Remove-Item -LiteralPath $binary -Force -ErrorAction SilentlyContinue
+            Remove-Item Env:GOOS,Env:GOARCH,Env:CGO_ENABLED -ErrorAction SilentlyContinue
+          }
