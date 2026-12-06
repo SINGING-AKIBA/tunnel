@@ -77,7 +77,7 @@ jobs:
         timeout-minutes: 5
         run: |
           sudo apt-get update
-          sudo apt-get install -y wireguard-tools iproute2 iputils-ping
+          sudo apt-get install -y wireguard-tools iproute2 iputils-ping nftables
           sudo env PATH="$PATH" TUNNEL_REQUIRE_WIREGUARD=1 go test ./test/integration -run '^TestWireGuardHandshakeThroughUDPTunnel$' -count=1 -v
 
       - name: Verify Linux WireGuard VPN backend
