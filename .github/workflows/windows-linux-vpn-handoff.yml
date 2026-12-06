@@ -24,7 +24,7 @@ jobs:
   handoff:
     name: Real Windows QR onboarding, WireGuard and application proxy
     runs-on: windows-latest
-    timeout-minutes: 13
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -80,8 +80,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Linux package index unavailable' }
           & wsl.exe -d $distro -u root --exec apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 install -y iproute2 nftables wireguard-tools python3
           if ($LASTEXITCODE -ne 0) { throw 'Linux networking dependencies unavailable' }
-      - name: Run real Linux server and Windows proxy flow
-        timeout-minutes: 3
+      - name: Run real Linux server, proxy flow and device lifecycle
+        timeout-minutes: 5
         id: handoff
         shell: pwsh
         run: |
@@ -180,20 +180,50 @@ jobs:
             Write-Host 'CI_VPN_BUDGET browser verification starts (75 seconds maximum)'
             $browserTest = Start-Process -FilePath $node -ArgumentList $nodeArgs -PassThru -NoNewWindow `
               -RedirectStandardOutput $output -RedirectStandardError $stderr
-            $ended = $browserTest.WaitForExit(75000)
+            $watch = [System.Diagnostics.Stopwatch]::StartNew()
+            $deadline = 75000
+            $seen = 0
+            $lifecycle = $false
+            $allow = '^CI_VPN_(STAGE [a-z0-9_]+( linux_snat_verified byte_deltas=[0-9,]+)?|FAILURE stage=[a-z0-9_]+|DIAGNOSTIC [a-z0-9_,]+=[a-z0-9_,]+)$'
+            do {
+              # The fast proxy result is printed immediately; only the later
+              # credential/cleanup checks have a separate, bounded budget.
+              $lines = @(Get-Content -LiteralPath $output -ErrorAction SilentlyContinue)
+              for (; $seen -lt $lines.Count; $seen++) {
+                $line = $lines[$seen]
+                if ($line -notmatch $allow) { continue }
+                Write-Host $line
+                $line >> $env:GITHUB_STEP_SUMMARY
+                if ($line -ceq 'CI_VPN_STAGE core_proxies_verified' -and -not $lifecycle) {
+                  $lifecycle = $true
+                  $deadline = $watch.ElapsedMilliseconds + 110000
+                  Write-Host 'CI_VPN_BUDGET separate restart and revocation checks (110 seconds maximum)'
+                }
+              }
+              if ($browserTest.HasExited) { break }
+              Start-Sleep -Milliseconds 400
+            } while ($watch.ElapsedMilliseconds -lt $deadline)
+            $ended = $browserTest.HasExited
             if (-not $ended) {
               & taskkill.exe /PID $browserTest.Id /T /F 2>$null | Out-Null
             }
-            # Only fixed stage names and numeric/enum evidence reach the CI log.
-            Get-Content -LiteralPath $output,$stderr -ErrorAction SilentlyContinue | ForEach-Object {
-              if ($_ -match '^CI_VPN_STAGE [a-z0-9_]+( linux_snat_verified byte_deltas=[0-9,]+)?$' -or
-                  $_ -match '^CI_VPN_FAILURE stage=[a-z0-9_]+$' -or
-                  $_ -match '^CI_VPN_DIAGNOSTIC [a-z0-9_,]+=[a-z0-9_,]+$') {
+            $finalLines = @(Get-Content -LiteralPath $output -ErrorAction SilentlyContinue)
+            for (; $seen -lt $finalLines.Count; $seen++) {
+              if ($finalLines[$seen] -match $allow) {
+                Write-Host $finalLines[$seen]
+                $finalLines[$seen] >> $env:GITHUB_STEP_SUMMARY
+              }
+            }
+            Get-Content -LiteralPath $stderr -ErrorAction SilentlyContinue | ForEach-Object {
+              if ($_ -match $allow) {
                 Write-Host $_
                 $_ >> $env:GITHUB_STEP_SUMMARY
               }
             }
-            if (-not $ended) { throw 'Windows QR/handshake/proxy harness exceeded 75 seconds; inspect last stage' }
+            if (-not $ended) {
+              if ($lifecycle) { throw 'Restart or revocation exceeded its 110-second budget' }
+              throw 'Windows QR/handshake/proxy harness exceeded 75 seconds; inspect last stage'
+            }
             if ($browserTest.ExitCode -ne 0) { throw 'Windows QR, handshake or proxy acceptance failed' }
             $clientProcess.WaitForExit(15000) | Out-Null
             if (-not $clientProcess.HasExited) { throw 'Windows client did not exit after dashboard quit' }
@@ -216,8 +246,8 @@ jobs:
                   Write-Host $line
                   $line >> $env:GITHUB_STEP_SUMMARY
                 }
-                if ($line -match '^CI_FIXTURE_STAGE (initialized|udp_underlay_roundtrip|wireguard_interface_present|isolated_exit_listening|linux_forwarding_nat_and_udp_listener_ready|dashboard_ready)$' -or
-                    $line -match '^CI_FIXTURE_FAILURE (stage=(prepare|route|initialize|udp_underlay|controlled_exit|start_server|wireguard_readiness|linux_network_readiness|dashboard_readiness|serve) line=[0-9]+ rc=[0-9]+|server_exited_before_wireguard|udp_underlay_timeout|wireguard_udp_port_mismatch|dashboard_readiness_timeout)$') {
+                if ($line -match '^CI_FIXTURE_STAGE (initialized|udp_underlay_roundtrip|wireguard_interface_present|isolated_exit_listening|linux_forwarding_nat_and_udp_listener_ready|dashboard_ready|wireguard_network_cleanup_verified)$' -or
+                    $line -match '^CI_FIXTURE_FAILURE (stage=(prepare|route|initialize|udp_underlay|controlled_exit|start_server|wireguard_readiness|linux_network_readiness|dashboard_readiness|server_restart|serve) line=[0-9]+ rc=[0-9]+|server_exited_before_wireguard|udp_underlay_timeout|wireguard_udp_port_mismatch|dashboard_readiness_timeout|wireguard_network_cleanup)$') {
                   Write-Host $line
                 }
               }

@@ -12,6 +12,8 @@ cd "$run_dir"
 pid=""
 exit_pid=""
 exit_netns=""
+initial_forwarding=""
+network_verified=0
 # Keep diagnostic evidence in the Actions job log, not credential-bearing files.
 # Emit only fixed categories and OS error names; never forward raw log text.
 emit_diagnostics() {
@@ -95,7 +97,19 @@ cleanup() {
   trap - EXIT
   if [[ -n "$pid" ]]; then
     kill -TERM "$pid" 2>/dev/null || true
-    wait "$pid" || true
+    wait "$pid" || status=1
+  fi
+  if (( network_verified )); then
+    local tables
+    if ! tables="$(nft list tables)" ||
+       grep -Fxq 'table inet tunnel_wg_nat' <<<"$tables" ||
+       ip link show dev wg-tunnel-srv >/dev/null 2>&1 ||
+       [[ "$(sysctl -n net.ipv4.ip_forward)" != "$initial_forwarding" ]]; then
+      echo 'CI_FIXTURE_FAILURE wireguard_network_cleanup'
+      status=1
+    else
+      echo 'CI_FIXTURE_STAGE wireguard_network_cleanup_verified'
+    fi
   fi
   if [[ -n "$exit_pid" ]]; then
     kill -TERM "$exit_pid" 2>/dev/null || true
@@ -217,9 +231,18 @@ with open("server.tmp", "x", encoding="utf-8") as f:
 os.replace("server.tmp", "server.json")
 PY_WAN
 printf 'CI_FIXTURE_STAGE isolated_exit_listening\n'
+start_server() {
+  ./tunnel-server -c "$run_dir/server.json" >> server.log 2>&1 &
+  pid=$!
+}
+stop_server() {
+  kill -TERM "$pid"
+  wait "$pid"
+  pid=""
+}
 stage=start_server
-./tunnel-server -c "$run_dir/server.json" > server.log 2>&1 &
-pid=$!
+initial_forwarding="$(sysctl -n net.ipv4.ip_forward)"
+start_server
 stage=wireguard_readiness
 for ((i=0; i<30; i++)); do
   if ! kill -0 "$pid" 2>/dev/null; then
@@ -247,6 +270,7 @@ listen = subprocess.check_output(["wg", "show", "wg-tunnel-srv", "listen-port"],
 if int(listen) != expected:
     raise SystemExit("CI_FIXTURE_FAILURE wireguard_udp_port_mismatch")
 PY_PORT
+network_verified=1
 printf 'CI_FIXTURE_STAGE linux_forwarding_nat_and_udp_listener_ready\n'
 stage=dashboard_readiness
 # Transfer only the isolated management login into the Windows test process.
@@ -284,5 +308,14 @@ printf 'CI_FIXTURE_STAGE dashboard_ready\n'
 stage=serve
 while [[ ! -f shutdown ]]; do
   kill -0 "$pid"
+  if [[ -f stop-server && ! -f server-stopped ]]; then
+    stage=server_restart
+    stop_server
+    touch server-stopped
+    until [[ -f start-server || -f shutdown ]]; do sleep 1; done
+    if [[ -f shutdown ]]; then break; fi
+    start_server
+    stage=serve
+  fi
   sleep 1
 done

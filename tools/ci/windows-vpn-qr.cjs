@@ -2,6 +2,7 @@
 'use strict';
 const { execFileSync, spawnSync } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
+const net = require('node:net');
 const { readFile, stat } = require('node:fs/promises');
 const { join } = require('node:path');
 const { setTimeout: sleep } = require('node:timers/promises');
@@ -229,60 +230,136 @@ async function run() {
       need(row?.length === 3);
       return { rx: Number(row[1]), tx: Number(row[2]) };
     };
-    const failures = [];
-    for (const [name, proxy, flags] of [
+    const protocols = [
       ['socks5', 'socks5h://127.0.0.1:10808', []],
       ['http_connect', 'http://127.0.0.1:10809', ['--proxytunnel']],
-    ]) {
-      begin(name);
-      let step = 'initial_counters';
-      try {
-        const oldServer = counters();
-        const oldClient = await json(client.request, clientBase + '/api/wireguard/status');
-        need(oldClient?.hasHandshake);
-        const payload = randomBytes(2048).toString('hex');
-        step = 'curl_request';
-        const response = curl(['--noproxy', '', '--proxy', proxy, ...flags, '--data-binary', payload]);
-        const code = Number.isInteger(response.status) ? response.status : (response.error?.code === 'ETIMEDOUT' ? 124 : 125);
-        if (code !== 0) {
-          const stderr = String(response.stderr || '');
-          const socksReply = Number(stderr.match(/SOCKS5 connection[^\n]*\(([1-8])\)/i)?.[1] || 0);
-          const proxyHTTP = Number(stderr.match(/CONNECT tunnel failed, response ([1-5]\d\d)/i)?.[1] || 0);
-          let delta = [-1, -1];
-          try {
-            const next = counters();
-            delta = [Math.max(0, next.rx - oldServer.rx), Math.max(0, next.tx - oldServer.tx)];
-          } catch (_) {}
-          console.log('CI_VPN_DIAGNOSTIC ' + name + '_curl,socks_reply,http_status,server_rx,server_tx=' +
-            [code, socksReply, proxyHTTP, ...delta.map(n => n < 0 ? 'unknown' : n)].join(','));
-          throw new Error('proxy request failed');
+    ];
+    async function verifyProxies() {
+      const failures = [];
+      for (const [name, proxy, flags] of protocols) {
+        begin(name);
+        let step = 'initial_counters';
+        try {
+          const oldServer = counters();
+          const oldClient = await json(client.request, clientBase + '/api/wireguard/status');
+          need(oldClient?.hasHandshake);
+          const payload = randomBytes(2048).toString('hex');
+          step = 'curl_request';
+          const response = curl(['--noproxy', '', '--proxy', proxy, ...flags, '--data-binary', payload]);
+          const code = Number.isInteger(response.status) ? response.status : (response.error?.code === 'ETIMEDOUT' ? 124 : 125);
+          if (code !== 0) {
+            const stderr = String(response.stderr || '');
+            const socksReply = Number(stderr.match(/SOCKS5 connection[^\n]*\(([1-8])\)/i)?.[1] || 0);
+            const proxyHTTP = Number(stderr.match(/CONNECT tunnel failed, response ([1-5]\d\d)/i)?.[1] || 0);
+            let delta = [-1, -1];
+            try {
+              const next = counters();
+              delta = [Math.max(0, next.rx - oldServer.rx), Math.max(0, next.tx - oldServer.tx)];
+            } catch (_) {}
+            console.log('CI_VPN_DIAGNOSTIC ' + name + '_curl,socks_reply,http_status,server_rx,server_tx=' +
+              [code, socksReply, proxyHTTP, ...delta.map(n => n < 0 ? 'unknown' : n)].join(','));
+            throw new Error('proxy request failed');
+          }
+          step = 'echo_payload_and_linux_source';
+          const echo = JSON.parse(response.stdout);
+          if (echo.payload !== payload || echo.source !== '198.18.77.1') {
+            console.log('CI_VPN_DIAGNOSTIC ' + name + '_payload_matches,linux_source_matches=' +
+              [Number(echo.payload === payload), Number(echo.source === '198.18.77.1')].join(','));
+            throw new Error('unexpected echo');
+          }
+          step = 'transfer_counters';
+          const delta = await poll(async () => {
+            const s = counters();
+            const c = await json(client.request, clientBase + '/api/wireguard/status');
+            if (!c?.hasHandshake) return null;
+            const diff = [s.rx-oldServer.rx, s.tx-oldServer.tx,
+              c.receiveBytes-oldClient.receiveBytes, c.transmitBytes-oldClient.transmitBytes];
+            return diff.every(d => d >= payload.length) ? diff : null;
+          }, 6000);
+          console.log('CI_VPN_STAGE ' + name + ' linux_snat_verified byte_deltas=' + delta.join(','));
+        } catch (_) {
+          failures.push(name + '_' + step);
+          console.error('CI_VPN_FAILURE stage=' + name + '_' + step);
         }
-        step = 'echo_payload_and_linux_source';
-        const echo = JSON.parse(response.stdout);
-        if (echo.payload !== payload || echo.source !== '198.18.77.1') {
-          console.log('CI_VPN_DIAGNOSTIC ' + name + '_payload_matches,linux_source_matches=' +
-            [Number(echo.payload === payload), Number(echo.source === '198.18.77.1')].join(','));
-          throw new Error('unexpected echo');
-        }
-        step = 'transfer_counters';
-        const delta = await poll(async () => {
-          const s = counters();
-          const c = await json(client.request, clientBase + '/api/wireguard/status');
-          if (!c?.hasHandshake) return null;
-          const diff = [s.rx-oldServer.rx, s.tx-oldServer.tx,
-            c.receiveBytes-oldClient.receiveBytes, c.transmitBytes-oldClient.transmitBytes];
-          return diff.every(d => d >= payload.length) ? diff : null;
-        }, 6000);
-        console.log('CI_VPN_STAGE ' + name + ' linux_snat_verified byte_deltas=' + delta.join(','));
-      } catch (_) {
-        failures.push(name + '_' + step);
-        console.error('CI_VPN_FAILURE stage=' + name + '_' + step);
+      }
+      if (failures.length !== 0) {
+        stage = 'application_proxy_acceptance';
+        throw new Error('one or more required proxy checks failed');
       }
     }
-    if (failures.length !== 0) {
-      stage = 'application_proxy_acceptance';
-      throw new Error('one or more required proxy checks failed');
-    }
+    await verifyProxies();
+    console.log('CI_VPN_STAGE core_proxies_verified');
+
+    begin('server_stop');
+    const preRestart = JSON.parse(await readFile(clientConf, 'utf8'));
+    const beforeTime = Number(serverHandshake[1]);
+    const listening = port => new Promise(resolve => {
+      const socket = net.createConnection({ host: '127.0.0.1', port });
+      const finish = result => { socket.destroy(); resolve(result); };
+      socket.once('connect', () => finish(true));
+      socket.once('error', () => finish(false));
+      socket.setTimeout(500, () => finish(null));
+    });
+    const stoppedProxies = async () => {
+      const status = await json(client.request, clientBase + '/api/wireguard/status');
+      if (!status || status.state === 'connected') return false;
+      const listeners = await Promise.all([10808, 10809].map(listening));
+      return listeners.every(value => value === false);
+    };
+
+    const adapter = clientState.interface;
+    need(typeof adapter === 'string' && /^[a-zA-Z0-9 _-]{1,64}$/.test(adapter));
+    const windowsNetwork = command => execFileSync('powershell.exe',
+      ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command], {
+        encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 6000, windowsHide: true,
+      }).trim();
+    const interfaceIndex = () => Number(windowsNetwork(
+      "(Get-NetAdapter -IncludeHidden -Name '" + adapter + "' -ErrorAction Stop).ifIndex"));
+    const beforeIndex = interfaceIndex();
+    need(Number.isSafeInteger(beforeIndex) && beforeIndex > 0);
+
+    wsl(distro, 'touch', runDir + '/stop-server');
+    await poll(() => {
+      wsl(distro, 'test', '-f', runDir + '/server-stopped');
+      return true;
+    }, 12000);
+    await poll(stoppedProxies, 15000);
+    console.log('CI_VPN_STAGE offline_proxy_listeners_closed');
+
+    begin('server_restart_reconnect');
+    wsl(distro, 'touch', runDir + '/start-server');
+    const resumed = await poll(async () => {
+      const c = await json(client.request, clientBase + '/api/wireguard/status');
+      if (!c?.hasHandshake || c.state !== 'connected' || c.publicKey !== device.PublicKey) return false;
+      return Number(serverPeer('latest-handshakes')?.[1]) > beforeTime && c;
+    }, 50000);
+    const afterRestart = JSON.parse(await readFile(clientConf, 'utf8'));
+    need(resumed.interface === adapter && afterRestart.wireguardDeviceToken === preRestart.wireguardDeviceToken &&
+      afterRestart.wireguardDeviceId === preRestart.wireguardDeviceId && !afterRestart.wireguardEnrollmentToken);
+    const resumedIndex = interfaceIndex();
+    need(Number.isSafeInteger(resumedIndex) && resumedIndex > 0);
+    await verifyProxies();
+    console.log('CI_VPN_STAGE automatic_reconnect_with_existing_device_credential');
+
+    begin('revocation');
+    await login(server, serverBase, panel);
+    const response = await server.request.delete(serverBase + '/api/wireguard/devices/' + encodeURIComponent(deviceId),
+      { timeout: 5000 });
+    need(response.status() === 204);
+    await poll(stoppedProxies, 15000);
+    const remainingPeers = wsl(distro, 'wg', 'show', 'wg-tunnel-srv', 'peers').trim().split(/\s+/);
+    need(!remainingPeers.includes(device.PublicKey));
+    const devices = await json(server.request, serverBase + '/api/wireguard/devices');
+    need(devices?.some(x => x.ID === deviceId && x.RevokedAt));
+    console.log('CI_VPN_STAGE device_revoked_peer_removed_proxy_listeners_closed');
+
+    begin('windows_network_cleanup');
+    await poll(() => windowsNetwork(
+      "$adapter = Get-NetAdapter -Name '" + adapter + "' -IncludeHidden -ErrorAction SilentlyContinue; " +
+      "$routes = @(Get-NetRoute -InterfaceIndex " + [...new Set([beforeIndex, resumedIndex])].join(',') +
+      " -ErrorAction SilentlyContinue); " +
+      "if (-not $adapter -and $routes.Count -eq 0) { 'clean' }") === 'clean', 12000);
+    console.log('CI_VPN_STAGE windows_wintun_adapter_and_routes_removed');
 
   } finally {
     if (server && inviteId && !consumed) {
