@@ -109,28 +109,8 @@ jobs:
               $messages = @(Receive-Job $job -ErrorAction SilentlyContinue 2>&1)
               foreach ($message in $messages) {
                 $line = ([string]$message).Trim()
-                if ($line -match '^CI_FIXTURE_STAGE (initialized|wireguard_interface_present|dashboard_authenticated|invitation_ready) the isolated hosted-runner distro is touched.
-              & wsl.exe --terminate $distro
-              Stop-Job $job -ErrorAction SilentlyContinue
-              Remove-Job $job -Force -ErrorAction SilentlyContinue
-              & wsl.exe -d $distro -u root --exec rm -rf -- $runDir
-              & wsl.exe --terminate $distro
-            }
-            Remove-Item -LiteralPath $binary,$normalizedScript -Force -ErrorAction SilentlyContinue
-            Remove-Item Env:GOOS,Env:GOARCH,Env:CGO_ENABLED -ErrorAction SilentlyContinue
-          }
- -or
-                    $line -match '^CI_FIXTURE_FAILURE (stage=(prepare|route|initialize|start_server|wireguard_readiness|invitation_api|serve) line=[0-9]+ rc=[0-9]+|server_exited_before_wireguard|login_http_status=[0-9]+|dashboard_readiness_timeout|invitation_http_status=[0-9]+|invitation_transport|unexpected_invitation_response) the isolated hosted-runner distro is touched.
-              & wsl.exe --terminate $distro
-              Stop-Job $job -ErrorAction SilentlyContinue
-              Remove-Job $job -Force -ErrorAction SilentlyContinue
-              & wsl.exe -d $distro -u root --exec rm -rf -- $runDir
-              & wsl.exe --terminate $distro
-            }
-            Remove-Item -LiteralPath $binary -Force -ErrorAction SilentlyContinue
-            Remove-Item Env:GOOS,Env:GOARCH,Env:CGO_ENABLED -ErrorAction SilentlyContinue
-          }
-) {
+                if ($line -match '^CI_FIXTURE_STAGE (initialized|wireguard_interface_present|dashboard_authenticated|invitation_ready)$' -or
+                    $line -match '^CI_FIXTURE_FAILURE (stage=(prepare|route|initialize|start_server|wireguard_readiness|invitation_api|serve) line=[0-9]+ rc=[0-9]+|server_exited_before_wireguard|login_http_status=[0-9]+|dashboard_readiness_timeout|invitation_http_status=[0-9]+|invitation_transport|unexpected_invitation_response)$') {
                   Write-Host $line
                 }
               }
@@ -141,6 +121,6 @@ jobs:
               & wsl.exe -d $distro -u root --exec rm -rf -- $runDir
               & wsl.exe --terminate $distro
             }
-            Remove-Item -LiteralPath $binary -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $binary,$normalizedScript -Force -ErrorAction SilentlyContinue
             Remove-Item Env:GOOS,Env:GOARCH,Env:CGO_ENABLED -ErrorAction SilentlyContinue
           }
