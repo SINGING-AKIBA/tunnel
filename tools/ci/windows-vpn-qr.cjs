@@ -258,6 +258,11 @@ async function run() {
             } catch (_) {}
             console.log('CI_VPN_DIAGNOSTIC ' + name + '_curl,socks_reply,http_status,server_rx,server_tx=' +
               [code, socksReply, proxyHTTP, ...delta.map(n => n < 0 ? 'unknown' : n)].join(','));
+            try {
+              const events = wsl(distro, 'cat', runDir + '/exit.events').trim().split('\n');
+              console.log('CI_VPN_DIAGNOSTIC exit_headers,exit_payloads,exit_replies=' +
+                ['headers', 'payload', 'reply'].map(label => events.filter(event => event.trim() === label).length).join(','));
+            } catch (_) {}
             throw new Error('proxy request failed');
           }
           step = 'echo_payload_and_linux_source';
@@ -366,6 +371,15 @@ async function run() {
       afterRestart.wireguardDeviceId === preRestart.wireguardDeviceId && !afterRestart.wireguardEnrollmentToken);
     const resumedIndex = interfaceIndex();
     need(Number.isSafeInteger(resumedIndex) && resumedIndex > 0);
+    begin('restarted_origin_health');
+    const health = JSON.parse(wsl(distro, 'python3', '-c',
+      'import urllib.request as u; ' +
+      'c=u.build_opener(u.ProxyHandler({})); ' +
+      'print(c.open(u.Request("http://198.18.77.2:18080/health", data=b"fixture-health"), timeout=3).read().decode())'));
+    need(health.payload === 'fixture-health' && health.source === '198.18.77.1');
+    need(wsl(distro, 'sysctl', '-n', 'net.ipv4.ip_forward').trim() === '1');
+    need(wsl(distro, 'nft', 'list', 'table', 'inet', 'tunnel_wg_nat').includes('masquerade'));
+    console.log('CI_VPN_STAGE restarted_origin_and_forwarding_healthy');
     await verifyProxies();
     console.log('CI_VPN_STAGE automatic_reconnect_with_existing_device_credential');
 

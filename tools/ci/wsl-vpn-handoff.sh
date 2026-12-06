@@ -202,25 +202,37 @@ ip -n "$exit_netns" link set tunnel-target up
 # pool or Windows. It must see the Linux WAN source after translation.
 ip netns exec "$exit_netns" python3 - > exit.log 2>&1 <<'PY_EXIT' &
 import json
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 class Echo(BaseHTTPRequestHandler):
+    timeout = 4
+
+    def event(self, name):
+        if self.path == "/echo":
+            with open("exit.events", "a", encoding="ascii") as f:
+                f.write(name + "\n")
+
     def do_POST(self):
         size = int(self.headers.get("Content-Length", "0"))
-        if self.path != "/echo" or not 0 < size <= 8192:
+        if self.path not in ("/echo", "/health") or not 0 < size <= 8192:
             self.send_error(400)
             return
+        self.event("headers")
         data = self.rfile.read(size).decode("ascii")
+        if len(data) != size:
+            return
+        self.event("payload")
         body = json.dumps({"payload": data, "source": self.client_address[0]}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+        self.event("reply")
     def log_message(self, *args):
         pass
 
-with HTTPServer(("198.18.77.2", 18080), Echo) as server:
+with ThreadingHTTPServer(("198.18.77.2", 18080), Echo) as server:
     with open("exit.ready", "x", encoding="utf-8"):
         pass
     server.serve_forever()
