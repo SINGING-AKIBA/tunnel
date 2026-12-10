@@ -47,11 +47,10 @@ jobs:
         run: |
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
             changed="$(git diff --diff-filter=ACMRT --name-only "$BASE_SHA"...HEAD -- '*.go')"
+          elif [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]]; then
+            changed="$(git diff --diff-filter=ACMRT --name-only "$(git merge-base origin/dev HEAD)" HEAD -- '*.go')"
           else
             changed="$(git diff --diff-filter=ACMRT --name-only "$BASE_SHA" HEAD -- '*.go')"
-            if [[ "$BASE_SHA" =~ ^0+$ ]]; then
-              changed="$(git diff --diff-filter=ACMRT --name-only "$(git merge-base origin/dev HEAD)" HEAD -- '*.go')"
-            fi
           fi
           if [[ -z "$changed" ]]; then
             echo "本次变更没有 Go 源文件"
