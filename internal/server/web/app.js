@@ -311,8 +311,31 @@
     return device[upper] !== undefined ? device[upper] : (device[lower] !== undefined ? device[lower] : '');
   }
 
+  async function loadWireGuardDiagnostics() {
+    const body = document.getElementById('wireguardDiagnosticsBody');
+    if (!body) return;
+    body.textContent = '正在检查服务端配置…';
+    try {
+      const report = await A.api('/api/wireguard/diagnostics');
+      const list = document.createElement('ul');
+      const labels = { ok: '通过', warning: '需检查', unknown: '未核实', skipped: '跳过' };
+      for (const check of report.checks || []) {
+        const entry = document.createElement('li');
+        entry.textContent = (labels[check.state] || '未核实') + '：' + check.message;
+        list.appendChild(entry);
+      }
+      const stamp = document.createElement('div');
+      stamp.className = 'field__hint';
+      stamp.textContent = '检查时间：' + new Date(report.checkedAt).toLocaleString();
+      body.replaceChildren(list, stamp);
+    } catch (err) {
+      if (!handleAuthError(err)) body.textContent = '无法读取服务端诊断；请确认已更新服务端并刷新。';
+    }
+  }
+
   async function loadWireGuard() {
     if (!wireguardBody) return;
+    void loadWireGuardDiagnostics();
     if (wireguardFirst) {
       wireguardBody.innerHTML = '<div class="table-wrap">' + A.skeletonRows(3) + '</div>';
       if (wireguardEnrollmentsBody) wireguardEnrollmentsBody.innerHTML = '<div style="padding:var(--space-4)">' + A.skeletonRows(2) + '</div>';

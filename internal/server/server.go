@@ -60,13 +60,16 @@ type Server struct {
 	wireguardNetwork         *wireguard.LinuxNetworkManager
 	wireguardNetworkErr      error
 	wireguardNetworkSnapshot wireguard.NetworkSnapshot
-	wireGuardAuthLimiter     wireGuardAuthLimiter
-	wireguardStateMu         sync.Mutex
-	wireguardLastState       wireguard.State
-	controlTLSOnce           sync.Once
-	controlTLSConfig         *tls.Config
-	controlTLSFingerprint    string
-	controlTLSErr            error
+
+	wireGuardAuthLimiter  wireGuardAuthLimiter
+	wireguardStateMu      sync.Mutex
+	wireguardLastState    wireguard.State
+	controlTLSOnce        sync.Once
+	controlTLSConfig      *tls.Config
+	controlTLSFingerprint string
+	controlTLSErr         error
+
+	wireguardDiagnosticsCache wireGuardDiagnosticsCache
 
 	bindListener net.Listener
 	vhostHTTP    net.Listener // HTTP 域名路由监听
@@ -412,6 +415,9 @@ func (s *Server) Run() error {
 
 	go s.acceptLoop(ln)
 	s.startWireGuardStatsPoll()
+	if wireGuardConfigured(cfg) {
+		go s.logWireGuardDiagnostics()
+	}
 
 	<-s.closeCh
 	return nil

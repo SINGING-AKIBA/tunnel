@@ -1,0 +1,234 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"net/netip"
+	"os"
+	"os/exec"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"tunnel/internal/config"
+	"tunnel/internal/log"
+)
+
+type wireGuardCheck struct {
+	ID      string `json:"id"`
+	State   string `json:"state"`
+	Message string `json:"message"`
+}
+
+type wireGuardDiagnostics struct {
+	CheckedAt time.Time        `json:"checkedAt"`
+	Checks    []wireGuardCheck `json:"checks"`
+}
+
+type wireGuardDiagnosticsCache struct {
+	mu     sync.Mutex
+	report wireGuardDiagnostics
+}
+
+type wireGuardDiagnosticProbe struct {
+	platform string
+	readFile func(string) ([]byte, error)
+	run      func(context.Context, string, ...string) ([]byte, error)
+}
+
+func (s *Server) wireGuardDiagnostics() wireGuardDiagnostics {
+	cache := &s.wireguardDiagnosticsCache
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if time.Since(cache.report.CheckedAt) < 15*time.Second {
+		return cache.report
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	cache.report = inspectWireGuardHost(ctx, s.store.Get(), wireGuardDiagnosticProbe{
+		platform: runtime.GOOS, readFile: os.ReadFile,
+		run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			step, cancel := context.WithTimeout(ctx, time.Second)
+			defer cancel()
+			return exec.CommandContext(step, name, args...).Output()
+		},
+	})
+	return cache.report
+}
+
+func (s *Server) logWireGuardDiagnostics() {
+	for _, check := range s.wireGuardDiagnostics().Checks {
+		if check.State == "warning" {
+			log.Warnf("WireGuard 网络诊断 [%s]：%s", check.ID, check.Message)
+		}
+	}
+}
+
+func inspectWireGuardHost(ctx context.Context, cfg config.ServerConfig, probe wireGuardDiagnosticProbe) wireGuardDiagnostics {
+	report := wireGuardDiagnostics{CheckedAt: time.Now().UTC(), Checks: []wireGuardCheck{}}
+	add := func(id, state, message string) {
+		report.Checks = append(report.Checks, wireGuardCheck{id, state, message})
+	}
+	if !wireGuardConfigured(cfg) {
+		add("configuration", "skipped", "未启用 WireGuard。")
+		return report
+	}
+	if probe.platform != "linux" {
+		add("platform", "skipped", "此检查适用于 Linux 服务端。")
+		return report
+	}
+	wg := strings.TrimSpace(cfg.WireGuardInterface)
+	wan := strings.TrimSpace(cfg.WireGuardWANInterface)
+	for _, iface := range []struct{ id, name, label string }{
+		{"wireguard_interface", wg, "WireGuard 网卡"},
+		{"wan_interface", wan, "公网出口网卡"},
+	} {
+		switch {
+		case iface.name == "":
+			add(iface.id, "warning", iface.label+"未配置。")
+		default:
+			out, err := probe.run(ctx, "ip", "-j", "link", "show", "dev", iface.name)
+			var links []struct {
+				IfName string   `json:"ifname"`
+				Flags  []string `json:"flags"`
+			}
+			if err != nil || json.Unmarshal(out, &links) != nil || len(links) != 1 || links[0].IfName != iface.name {
+				add(iface.id, "unknown", iface.label+"无法核实；请检查网卡名称及 ip 命令是否可用。")
+			} else if !hasDiagnosticToken(links[0].Flags, "UP") {
+				add(iface.id, "warning", iface.label+"存在，但未启用。")
+			} else {
+				add(iface.id, "ok", iface.label+"已启用。")
+			}
+		}
+	}
+	if cfg.WireGuardListenPort > 0 && cfg.WireGuardListenPort <= 65535 {
+		output, err := probe.run(ctx, "ss", "-H", "-lun", "sport = :"+strconv.Itoa(cfg.WireGuardListenPort))
+		switch {
+		case err != nil:
+			add("udp_listener", "unknown", "无法读取 UDP 监听；请检查 ss 工具。")
+		case strings.TrimSpace(string(output)) == "":
+			add("udp_listener", "warning", "未发现配置的 WireGuard UDP 端口在监听。")
+		default:
+			add("udp_listener", "ok", "观察到配置的 UDP 端口在监听；公网安全组和客户端握手仍需实测。")
+		}
+	} else {
+		add("udp_listener", "unknown", "未配置有效的固定 UDP 端口，无法按配置核实监听。")
+	}
+	checkForwarding := func(id, path, family string) {
+		out, err := probe.readFile(path)
+		switch {
+		case err != nil:
+			add(id, "unknown", "无法读取 "+family+" 转发开关。")
+		case strings.TrimSpace(string(out)) != "1":
+			add(id, "warning", family+" 转发未启用，来自隧道的流量无法正常转发。")
+		default:
+			add(id, "ok", family+" 转发已启用。")
+		}
+	}
+	checkForwarding("ipv4_forwarding", "/proc/sys/net/ipv4/ip_forward", "IPv4")
+	if cfg.WireGuardEnableIPv6 {
+		checkForwarding("ipv6_forwarding", "/proc/sys/net/ipv6/conf/all/forwarding", "IPv6")
+	}
+
+	pool, poolErr := netip.ParsePrefix(strings.TrimSpace(cfg.WireGuardIPv4Pool))
+	if poolErr != nil || !pool.Addr().Is4() || wg == "" || wan == "" {
+		add("egress_route", "unknown", "缺少有效的 IPv4 地址池或网卡配置，无法检查转发路由。")
+	} else {
+		source := pool.Masked().Addr()
+		if pool.Contains(source.Next()) {
+			source = source.Next()
+		}
+		out, err := probe.run(ctx, "ip", "-j", "-4", "route", "get", "1.1.1.1", "from", source.String(), "iif", wg)
+		var routes []struct {
+			Dev string `json:"dev"`
+		}
+		if err != nil || json.Unmarshal(out, &routes) != nil || len(routes) != 1 || routes[0].Dev == "" {
+			add("egress_route", "unknown", "无法确认隧道 IPv4 出口路由，请检查策略路由和网关。")
+		} else if routes[0].Dev != wan {
+			add("egress_route", "warning", "隧道 IPv4 的路由出口与配置的 WAN 网卡不一致。")
+		} else {
+			add("egress_route", "ok", "隧道 IPv4 的路由出口与配置一致；这项检查不会向公网发包。")
+		}
+	}
+
+	if cfg.WireGuardEnableNAT {
+		out, err := probe.run(ctx, "nft", "list", "table", "inet", "tunnel_wg_nat")
+		switch {
+		case err != nil:
+			add("tunnel_nat", "unknown", "无法读取 Tunnel NAT 规则表；请检查规则是否存在、nft 工具及权限。")
+		case poolErr != nil || !pool.Addr().Is4() || wan == "":
+			add("tunnel_nat", "unknown", "缺少有效的 IPv4 地址池或 WAN 网卡，无法核实 NAT。")
+		case !hasTunnelMasquerade(string(out), wan, pool.Masked().String()):
+			add("tunnel_nat", "warning", "未找到匹配 WireGuard IPv4 地址池和 WAN 网卡的 Tunnel NAT 规则。")
+		default:
+			add("tunnel_nat", "ok", "找到匹配 IPv4 地址池和 WAN 网卡的 NAT 规则；实际命中需由客户端流量确认。")
+		}
+	} else {
+		add("tunnel_nat", "skipped", "Tunnel 未启用托管 NAT；若需公网出口，应由现有网络提供 NAT 或回程路由。")
+	}
+
+	nft, nftErr := probe.run(ctx, "nft", "-j", "list", "ruleset")
+	iptables, iptablesErr := probe.run(ctx, "iptables", "-S", "FORWARD")
+	// 默认丢弃是风险信号，不等于已判定丢包；自定义链可能有精确的放行。
+	if (nftErr == nil && hasForwardDropPolicy(nft)) ||
+		(iptablesErr == nil && hasDiagnosticLine(string(iptables), "-P FORWARD DROP")) {
+		add("forward_firewall", "warning", "发现 FORWARD 默认丢弃策略（Docker 等可能设置此策略）；请确认已仅放行 WireGuard 到 WAN 的指定流量和回程，不要全局关闭防火墙。")
+	} else {
+		add("forward_firewall", "unknown", "未能确认实际转发许可；自定义防火墙链和云安全组仍需结合客户端请求验证。")
+	}
+	add("client_end_to_end", "unknown", "服务端自检不代表公网代理可用。Windows MTU、DNS、握手和两种代理的真实 HTTPS 需从客户端实测。")
+	return report
+}
+
+func hasDiagnosticToken(tokens []string, want string) bool {
+	for _, token := range tokens {
+		if token == want {
+			return true
+		}
+	}
+	return false
+}
+
+func hasDiagnosticLine(output, want string) bool {
+	for _, line := range strings.Split(output, "\n") {
+		if strings.Join(strings.Fields(line), " ") == want {
+			return true
+		}
+	}
+	return false
+}
+
+func hasTunnelMasquerade(output, wan, pool string) bool {
+	for _, line := range strings.Split(output, "\n") {
+		tokens := strings.Fields(line)
+		if len(tokens) >= 6 && tokens[0] == "oifname" && strings.Trim(tokens[1], "\"") == wan &&
+			strings.Join(tokens[2:5], " ") == "ip saddr "+pool && tokens[len(tokens)-1] == "masquerade" {
+			return true
+		}
+	}
+	return false
+}
+
+func hasForwardDropPolicy(output []byte) bool {
+	var rules struct {
+		Entries []struct {
+			Chain *struct {
+				Hook   string `json:"hook"`
+				Policy string `json:"policy"`
+				Family string `json:"family"`
+			} `json:"chain"`
+		} `json:"nftables"`
+	}
+	if json.Unmarshal(output, &rules) != nil {
+		return false
+	}
+	for _, entry := range rules.Entries {
+		c := entry.Chain
+		if c != nil && c.Hook == "forward" && c.Policy == "drop" && (c.Family == "ip" || c.Family == "inet") {
+			return true
+		}
+	}
+	return false
+}
