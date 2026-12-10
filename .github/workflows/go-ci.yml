@@ -73,6 +73,16 @@ jobs:
       - name: Run unit and integration tests
         run: go test ./...
 
+      - name: Verify WireGuard application-port firewall lifecycle
+        timeout-minutes: 5
+        run: |
+          if ! command -v iptables-restore >/dev/null || ! command -v iptables >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y iptables
+          fi
+          command -v unshare
+          sudo env PATH="$PATH" TUNNEL_FIREWALL_NETNS_TEST=1 go test ./internal/server -run '^TestWireGuardEgressLinuxNamespace$' -count=1 -v
+
       - name: Verify real WireGuard handshake through UDP tunnel
         timeout-minutes: 5
         run: |
