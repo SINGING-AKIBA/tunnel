@@ -17,6 +17,15 @@ import (
 // 服务端配置
 // ============================================================
 
+// WireGuardEgressPolicy 保存管理员明确批准的应用协议端口与网络范围。
+type WireGuardEgressPolicy struct {
+	TCP       string `json:"tcp"`
+	UDP       string `json:"udp"`
+	WireGuard string `json:"wireguard"`
+	WAN       string `json:"wan"`
+	Pool      string `json:"pool"`
+}
+
 // ServerConfig 服务端运行参数。
 type ServerConfig struct {
 	BindAddr           string `json:"bindAddr"`      // 客户端连接监听地址，默认 0.0.0.0
@@ -48,20 +57,21 @@ type ServerConfig struct {
 	VhostHTTPSPort int `json:"vhostHttpsPort"`
 
 	// WireGuard 控制面状态与地址池。空地址池表示不启用对应地址族。
-	WireGuardStatePath        string `json:"wireguardStatePath,omitempty"`
-	WireGuardIPv4Pool         string `json:"wireguardIPv4Pool,omitempty"`
-	WireGuardIPv6Pool         string `json:"wireguardIPv6Pool,omitempty"`
-	WireGuardInterface        string `json:"wireguardInterface,omitempty"`
-	WireGuardPrivateKeyPath   string `json:"wireguardPrivateKeyPath,omitempty"`
-	WireGuardListenPort       int    `json:"wireguardListenPort,omitempty"`
-	WireGuardEndpoint         string `json:"wireguardEndpoint,omitempty"`
-	WireGuardIPv4Address      string `json:"wireguardIPv4Address,omitempty"`
-	WireGuardIPv6Address      string `json:"wireguardIPv6Address,omitempty"`
-	WireGuardWANInterface     string `json:"wireguardWANInterface,omitempty"`
-	WireGuardEnableForwarding bool   `json:"wireguardEnableForwarding,omitempty"`
-	WireGuardEnableNAT        bool   `json:"wireguardEnableNAT,omitempty"`
-	WireGuardEnableIPv6       bool   `json:"wireguardEnableIPv6,omitempty"`
-	WireGuardRequireApproval  bool   `json:"wireguardRequireApproval,omitempty"`
+	WireGuardStatePath        string                `json:"wireguardStatePath,omitempty"`
+	WireGuardIPv4Pool         string                `json:"wireguardIPv4Pool,omitempty"`
+	WireGuardIPv6Pool         string                `json:"wireguardIPv6Pool,omitempty"`
+	WireGuardInterface        string                `json:"wireguardInterface,omitempty"`
+	WireGuardPrivateKeyPath   string                `json:"wireguardPrivateKeyPath,omitempty"`
+	WireGuardListenPort       int                   `json:"wireguardListenPort,omitempty"`
+	WireGuardEndpoint         string                `json:"wireguardEndpoint,omitempty"`
+	WireGuardIPv4Address      string                `json:"wireguardIPv4Address,omitempty"`
+	WireGuardIPv6Address      string                `json:"wireguardIPv6Address,omitempty"`
+	WireGuardWANInterface     string                `json:"wireguardWANInterface,omitempty"`
+	WireGuardEnableForwarding bool                  `json:"wireguardEnableForwarding,omitempty"`
+	WireGuardEnableNAT        bool                  `json:"wireguardEnableNAT,omitempty"`
+	WireGuardEnableIPv6       bool                  `json:"wireguardEnableIPv6,omitempty"`
+	WireGuardEgress           WireGuardEgressPolicy `json:"wireguardEgress,omitzero"`
+	WireGuardRequireApproval  bool                  `json:"wireguardRequireApproval,omitempty"`
 }
 
 // DefaultServerConfig 返回带默认值的服务端配置。
