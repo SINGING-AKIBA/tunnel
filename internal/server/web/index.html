@@ -166,6 +166,24 @@
       <div class="card">
         <div class="card__head">
           <div>
+            <div class="card__title">应用端口放行</div>
+            <div class="card__sub">仅限授权 WireGuard 设备访问公网 IPv4；只修改 Tunnel 托管规则，不修改防火墙默认策略。</div>
+          </div>
+        </div>
+        <form id="wgEgressForm">
+          <div class="form-grid">
+            <label class="field"><span class="field__label">TCP 端口</span><input class="input input--mono" name="tcp" placeholder="例如 80,443" maxlength="120"></label>
+            <label class="field"><span class="field__label">UDP 端口</span><input class="input input--mono" name="udp" placeholder="例如 443" maxlength="120"></label>
+          </div>
+          <p class="field__hint" id="wgEgressStatus" aria-live="polite">正在读取放行设置。DNS、客户端 MTU 和应用协议能力不由此修改。</p>
+          <button type="submit" class="btn btn--primary" disabled>预览并放行</button>
+          <button type="button" class="btn btn--secondary" id="wgEgressRevoke" disabled>撤销托管放行</button>
+        </form>
+      </div>
+
+      <div class="card">
+        <div class="card__head">
+          <div>
             <div class="card__title">创建客户端连接</div>
             <div class="card__sub">用户 ID 和设备 ID 自动生成；WireGuard 密钥由客户端本地生成，私钥不会上传。</div>
           </div>

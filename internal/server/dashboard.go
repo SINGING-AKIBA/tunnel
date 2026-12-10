@@ -104,6 +104,7 @@ func (d *Dashboard) routes() {
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, d.server.wireGuardDiagnostics())
 	}))
+	d.mux.HandleFunc("/api/wireguard/egress-ports", d.auth(d.server.handleWireGuardEgress))
 	d.mux.HandleFunc("/api/stats", d.auth(d.handleStats))
 	d.mux.HandleFunc("/api/clients", d.auth(d.handleClients))
 	d.mux.HandleFunc("/api/proxies", d.auth(d.handleProxies))

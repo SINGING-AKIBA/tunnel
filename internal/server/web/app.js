@@ -333,9 +333,73 @@
     }
   }
 
+  async function loadWireGuardEgress() {
+    const form = document.getElementById('wgEgressForm');
+    if (!form || form.dataset.loaded) return;
+    const status = document.getElementById('wgEgressStatus');
+    try {
+      const data = await A.api('/api/wireguard/egress-ports');
+      form.dataset.loaded = '1';
+      form.elements.tcp.value = data.policy.tcp;
+      form.elements.udp.value = data.policy.udp;
+      form.querySelector('[type=submit]').disabled = !data.linux;
+      document.getElementById('wgEgressRevoke').disabled = !data.linux || !data.policy.wireguard;
+      status.textContent = !data.linux ? '仅 Linux 服务端支持此操作。' :
+        (data.policy.wireguard ? (data.lastApplied ? '策略已保存，本次服务运行中已应用。是否实际连通请从客户端验证。' :
+          '策略已保存，但本次服务运行中未确认应用。') : '尚未配置任何应用端口。');
+    } catch (err) {
+      if (!handleAuthError(err)) status.textContent = '读取放行设置失败：' + err.message;
+    }
+  }
+
+  async function submitWireGuardEgress(revoke) {
+    const form = document.getElementById('wgEgressForm');
+    const status = document.getElementById('wgEgressStatus');
+    const apply = form.querySelector('[type=submit]');
+    const cancel = document.getElementById('wgEgressRevoke');
+    const recovery = cancel.disabled;
+    apply.disabled = cancel.disabled = true;
+    let changed = false;
+    const call = (body) => A.api('/api/wireguard/egress-ports', {
+      method: 'POST', headers: { 'X-Tunnel-Firewall-Action': '1' }, body: body,
+    });
+    try {
+      const ports = { tcp: form.elements.tcp.value, udp: form.elements.udp.value };
+      const plan = await call(Object.assign({ action: revoke ? 'preview-revoke' : 'preview' }, ports));
+      const p = plan.policy;
+      const label = revoke ? '撤销 Tunnel 托管放行' : '应用以下公网出站放行';
+      const summary = [label, p.wireguard + ' → ' + p.wan, 'WireGuard 地址池：' + p.pool,
+        'TCP：' + (p.tcp || '无'), 'UDP：' + (p.udp || '无'),
+        '不改默认防火墙策略，不由此放行私网或 DNS。'].join('\n');
+      if (!window.confirm(summary)) return;
+      const body = { action: revoke ? 'revoke' : 'apply', tcp: p.tcp, udp: p.udp, confirmation: plan.confirmation };
+      await call(body);
+      changed = true;
+      delete form.dataset.loaded;
+      await loadWireGuardEgress();
+    } catch (err) {
+      if (!handleAuthError(err)) status.textContent = '未完成操作：' + err.message;
+    } finally {
+      if (!changed || !form.dataset.loaded) {
+        apply.disabled = !form.dataset.loaded;
+        cancel.disabled = recovery || !form.dataset.loaded;
+      }
+    }
+  }
+
+  const egressForm = document.getElementById('wgEgressForm');
+  if (egressForm) {
+    egressForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      void submitWireGuardEgress(false);
+    });
+    document.getElementById('wgEgressRevoke').addEventListener('click', () => void submitWireGuardEgress(true));
+  }
+
   async function loadWireGuard() {
     if (!wireguardBody) return;
     void loadWireGuardDiagnostics();
+    void loadWireGuardEgress();
     if (wireguardFirst) {
       wireguardBody.innerHTML = '<div class="table-wrap">' + A.skeletonRows(3) + '</div>';
       if (wireguardEnrollmentsBody) wireguardEnrollmentsBody.innerHTML = '<div style="padding:var(--space-4)">' + A.skeletonRows(2) + '</div>';

@@ -69,6 +69,7 @@ type Server struct {
 	controlTLSFingerprint string
 	controlTLSErr         error
 
+	egress                    egressState
 	wireguardDiagnosticsCache wireGuardDiagnosticsCache
 
 	bindListener net.Listener
@@ -413,6 +414,7 @@ func (s *Server) Run() error {
 		}
 	}
 
+	s.reconcileWireGuardEgress(false)
 	go s.acceptLoop(ln)
 	s.startWireGuardStatsPoll()
 	if wireGuardConfigured(cfg) {
@@ -1008,6 +1010,7 @@ func (s *Server) Close() {
 		_ = s.vhostHTTPS.Close()
 	}
 	s.ctlHub.CloseAll()
+	s.reconcileWireGuardEgress(true)
 	if s.wireguardNetworkSnapshot != nil {
 		if err := s.wireguardNetworkSnapshot.Restore(context.Background()); err != nil {
 			log.Warnf("恢复 Linux 网络配置失败: %v", err)
