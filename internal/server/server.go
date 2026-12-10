@@ -60,13 +60,17 @@ type Server struct {
 	wireguardNetwork         *wireguard.LinuxNetworkManager
 	wireguardNetworkErr      error
 	wireguardNetworkSnapshot wireguard.NetworkSnapshot
-	wireGuardAuthLimiter     wireGuardAuthLimiter
-	wireguardStateMu         sync.Mutex
-	wireguardLastState       wireguard.State
-	controlTLSOnce           sync.Once
-	controlTLSConfig         *tls.Config
-	controlTLSFingerprint    string
-	controlTLSErr            error
+
+	wireGuardAuthLimiter  wireGuardAuthLimiter
+	wireguardStateMu      sync.Mutex
+	wireguardLastState    wireguard.State
+	controlTLSOnce        sync.Once
+	controlTLSConfig      *tls.Config
+	controlTLSFingerprint string
+	controlTLSErr         error
+
+	egress                    egressState
+	wireguardDiagnosticsCache wireGuardDiagnosticsCache
 
 	bindListener net.Listener
 	vhostHTTP    net.Listener // HTTP 域名路由监听
@@ -410,8 +414,12 @@ func (s *Server) Run() error {
 		}
 	}
 
+	s.reconcileWireGuardEgress(false)
 	go s.acceptLoop(ln)
 	s.startWireGuardStatsPoll()
+	if wireGuardConfigured(cfg) {
+		go s.logWireGuardDiagnostics()
+	}
 
 	<-s.closeCh
 	return nil
@@ -1002,6 +1010,7 @@ func (s *Server) Close() {
 		_ = s.vhostHTTPS.Close()
 	}
 	s.ctlHub.CloseAll()
+	s.reconcileWireGuardEgress(true)
 	if s.wireguardNetworkSnapshot != nil {
 		if err := s.wireguardNetworkSnapshot.Restore(context.Background()); err != nil {
 			log.Warnf("恢复 Linux 网络配置失败: %v", err)

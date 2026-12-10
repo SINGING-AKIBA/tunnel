@@ -47,11 +47,10 @@ jobs:
         run: |
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
             changed="$(git diff --diff-filter=ACMRT --name-only "$BASE_SHA"...HEAD -- '*.go')"
+          elif [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]]; then
+            changed="$(git diff --diff-filter=ACMRT --name-only "$(git merge-base origin/dev HEAD)" HEAD -- '*.go')"
           else
             changed="$(git diff --diff-filter=ACMRT --name-only "$BASE_SHA" HEAD -- '*.go')"
-            if [[ "$BASE_SHA" =~ ^0+$ ]]; then
-              changed="$(git diff --diff-filter=ACMRT --name-only "$(git merge-base origin/dev HEAD)" HEAD -- '*.go')"
-            fi
           fi
           if [[ -z "$changed" ]]; then
             echo "本次变更没有 Go 源文件"
@@ -72,6 +71,16 @@ jobs:
 
       - name: Run unit and integration tests
         run: go test ./...
+
+      - name: Verify WireGuard application-port firewall lifecycle
+        timeout-minutes: 5
+        run: |
+          if ! command -v iptables-restore >/dev/null || ! command -v iptables >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y iptables
+          fi
+          command -v unshare
+          sudo env PATH="$PATH" TUNNEL_FIREWALL_NETNS_TEST=1 go test ./internal/server -run '^TestWireGuardEgressLinuxNamespace$' -count=1 -v
 
       - name: Verify real WireGuard handshake through UDP tunnel
         timeout-minutes: 5

@@ -1,0 +1,85 @@
+//go:build linux
+
+package server
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+)
+
+// 仅在独立网络命名空间验证真实规则，永不修改测试宿主的防火墙。
+func TestWireGuardEgressLinuxNamespace(t *testing.T) {
+	if os.Getenv("TUNNEL_FIREWALL_NETNS_TEST") != "1" {
+		t.Skip("设置 TUNNEL_FIREWALL_NETNS_TEST=1 后在有权限的隔离 Linux 中运行")
+	}
+	parent := os.Getenv("TUNNEL_EGRESS_PARENT_NETNS")
+	self, err := os.Readlink("/proc/self/ns/net")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithTimeout(context.Background(), 25*time.Second)
+	defer stop()
+	if parent == "" {
+		bin, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(ctx, "unshare", "--net", "--", bin, "-test.run=^TestWireGuardEgressLinuxNamespace$", "-test.v")
+		cmd.Env = append(os.Environ(), "TUNNEL_EGRESS_PARENT_NETNS="+self)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("隔离验证失败: %v\n%s", err, out)
+		}
+		t.Log(string(out))
+		return
+	}
+	if parent == self {
+		t.Fatal("没有进入独立网络命名空间，已取消")
+	}
+
+	iptables := func(args ...string) string {
+		t.Helper()
+		out, err := exec.CommandContext(ctx, "iptables", args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("iptables %v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	iptables("-P", "FORWARD", "DROP")
+	iptables("-N", "DOCKER-USER")
+	iptables("-A", "FORWARD", "-j", "DOCKER-USER")
+	iptables("-A", "DOCKER-USER", "-s", "10.240.1.99/32", "-j", "DROP")
+	iptables("-A", "DOCKER-USER", "-j", "RETURN")
+	baseline := iptables("-S")
+	p := testEgressPolicy(t)
+	update := func(remove bool) {
+		t.Helper()
+		layout, err := inspectEgressLayout(iptables("-S"), egressChain(p), remove)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = applyEgressScript(ctx, egressRestoreScript(p, layout, remove)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	update(false)
+	chains := iptables("-S")
+	if !strings.Contains(chains, "--dport 443") || !strings.Contains(chains, "--dport 27015") ||
+		!strings.Contains(chains, "-P FORWARD DROP") || !strings.Contains(chains, "-s 10.240.1.99/32 -j DROP") {
+		t.Fatalf("规则未按预期安装:\n%s", chains)
+	}
+	p.TCP = "9443"
+	update(false)
+	chains = iptables("-S")
+	if strings.Contains(chains, "--dport 443 ") || !strings.Contains(chains, "--dport 9443") {
+		t.Fatalf("规则未按预期替换:\n%s", chains)
+	}
+	update(true)
+	if got := iptables("-S"); got != baseline {
+		t.Fatalf("撤销后外部规则发生变化:\n%s", got)
+	}
+}
