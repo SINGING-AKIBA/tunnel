@@ -73,6 +73,7 @@ type Server struct {
 	wireguardDiagnosticsCache wireGuardDiagnosticsCache
 
 	bindListener net.Listener
+	mcp          mcpService
 	vhostHTTP    net.Listener // HTTP 域名路由监听
 	vhostHTTPS   net.Listener // HTTPS 域名路由监听（TLS 透传，按 SNI 路由）
 
@@ -390,6 +391,10 @@ func (s *Server) Run() error {
 		return fmt.Errorf("监听客户端端口 %s 失败: %w", addr, err)
 	}
 	s.bindListener = ln
+	if err := s.startMCP(cfg); err != nil {
+		// 独立入口配置异常时保持管理面板可用，以便直接修复。
+		log.Errorf("公网 MCP 未启动，请在服务端配置中修复: %v", err)
+	}
 	log.Infof("服务端已启动，客户端接入端口 %s", addr)
 
 	// HTTP 域名路由
@@ -619,6 +624,10 @@ func (s *Server) handleLogin(conn net.Conn, m *msg.Message) {
 
 	runID := util.RandomToken(8)
 	ctl := newControl(s, runID, conn, m, wireguardOnly)
+	if _, secure := conn.(*tls.Conn); secure && (hasGlobalToken || usesWireGuardCredential) && !enrollmentResp.WireGuardApprovalPending {
+		ctl.mcpAllowed = true
+		ctl.mcpDeviceID = enrollmentResp.WireGuardDeviceID
+	}
 
 	// 同一客户端（以 hostname+ip 标识）重复登录时，踢掉旧的
 	if old := s.ctlHub.GetByFingerprint(ctl.fingerprint()); old != nil && old.runID != runID {
@@ -651,6 +660,10 @@ func (s *Server) handleLogin(conn net.Conn, m *msg.Message) {
 	resp.WireGuardAddress6 = enrollmentResp.WireGuardAddress6
 	resp.WireGuardKeepaliveSeconds = enrollmentResp.WireGuardKeepaliveSeconds
 	resp.WireGuardDeviceToken = enrollmentResp.WireGuardDeviceToken
+	resp.WireGuardApprovalPending = enrollmentResp.WireGuardApprovalPending
+	if ctl.mcpAllowed {
+		resp.MCPURL = s.mcp.publicURL()
+	}
 	if err := msg.WriteMsg(conn, resp); err != nil {
 		log.Errorf("发送登录响应失败: %v", err)
 		s.ctlHub.Unregister(ctl)
@@ -1000,6 +1013,7 @@ func (s *Server) Close() {
 	s.closeMu.Unlock()
 
 	close(s.closeCh)
+	s.mcp.close()
 	if s.bindListener != nil {
 		_ = s.bindListener.Close()
 	}

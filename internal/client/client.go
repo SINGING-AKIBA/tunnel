@@ -5,6 +5,7 @@ package client
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"math/rand"
@@ -20,6 +21,7 @@ import (
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 	"tunnel/internal/config"
+	"tunnel/internal/diagnostics"
 	"tunnel/internal/log"
 	"tunnel/internal/msg"
 	"tunnel/internal/util"
@@ -48,9 +50,14 @@ type Client struct {
 	// 服务端据此区分「同一客户端重连」与「同主机上的不同客户端进程」。
 	instanceID string
 
-	conn   net.Conn // 控制连接
-	runID  string
-	server string // 服务端返回的标识
+	conn           net.Conn // 控制连接
+	runID          string
+	server         string // 服务端返回的标识
+	mcpURL         string // 仅由当前已校验证书的控制连接下发
+	writeMu        sync.Mutex
+	diagnostics    diagnostics.Session
+	diagnosticOpMu sync.Mutex
+	diagnosticBusy atomic.Bool
 
 	mu      sync.RWMutex
 	status  string
@@ -983,6 +990,9 @@ func (c *Client) login(conn net.Conn) error {
 	c.mu.Lock()
 	c.runID = resp.RunID
 	c.server = resp.Server
+	if _, secure := conn.(*tls.Conn); secure && !resp.WireGuardApprovalPending && strings.HasPrefix(resp.MCPURL, "https://") {
+		c.mcpURL = resp.MCPURL
+	}
 	c.mu.Unlock()
 	return nil
 }
@@ -1071,6 +1081,8 @@ func (c *Client) readLoop(conn net.Conn) error {
 			return err
 		}
 		switch m.Type {
+		case msg.TypeMCPConfig, msg.TypeMCPReady, msg.TypeMCPQuery:
+			c.handleMCP(conn, m)
 		case msg.TypeReqWorkConn:
 			workerCtx, ok := c.startWorker()
 			if !ok {
@@ -1123,10 +1135,8 @@ func (c *Client) handleReqWorkConn(ctx context.Context, reqID, proxyName string)
 		ctx = context.Background()
 	}
 	cfg := c.store.Get()
-	addr := net.JoinHostPort(cfg.ServerAddr, strconv.Itoa(cfg.ServerPort))
-
-	dialer := net.Dialer{Timeout: 15 * time.Second}
-	workConn, err := dialer.DialContext(ctx, "tcp", addr)
+	// 已绑定证书的客户端也必须保护工作连接首包中的全局令牌。
+	workConn, err := dialControl(ctx, cfg)
 	if err != nil {
 		log.Warnf("回连服务端建立工作连接失败: %v", err)
 		return
@@ -1301,10 +1311,17 @@ func (c *Client) addTraffic(proxyName string, conns uint64, in, out uint64) {
 
 // sendMsg 线程安全地写控制连接。
 func (c *Client) sendMsg(m *msg.Message) error {
+	return c.sendOn(nil, m)
+}
+
+// 诊断结果只允许写回发起请求的控制连接，重连后不重放。
+func (c *Client) sendOn(expected net.Conn, m *msg.Message) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
 	c.mu.RLock()
 	conn := c.conn
 	c.mu.RUnlock()
-	if conn == nil {
+	if conn == nil || (expected != nil && conn != expected) {
 		return errors.New("未连接服务端")
 	}
 	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
@@ -1353,6 +1370,7 @@ func (c *Client) endSession() {
 	}
 	c.mu.Lock()
 	c.conn = nil
+	c.mcpURL = ""
 	c.mu.Unlock()
 	c.sessionWg.Done()
 }

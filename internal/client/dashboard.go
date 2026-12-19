@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -75,6 +76,7 @@ func (d *Dashboard) routes() {
 	d.mux.HandleFunc("/api/logout", d.handleLogout)
 	d.mux.HandleFunc("/api/quit", d.auth(d.handleQuit))
 	d.mux.HandleFunc("/api/status", d.auth(d.handleStatus))
+	d.mux.HandleFunc("/api/diagnostics", d.auth(d.handleDiagnostics))
 	d.mux.HandleFunc("/api/wireguard/status", d.auth(d.handleWireGuardStatus))
 	d.mux.HandleFunc("/api/wireguard/capabilities", d.auth(d.handleWireGuardCapabilities))
 	d.mux.HandleFunc("/api/wireguard/connect", d.auth(d.handleWireGuardConnect))
@@ -634,37 +636,39 @@ func (d *Dashboard) handleReload(w http.ResponseWriter, r *http.Request) {
 }
 
 type clientSettingsInput struct {
-	ServerAddr                string   `json:"serverAddr"`
-	ServerPort                int      `json:"serverPort"`
-	Token                     string   `json:"token"`
-	DashboardPort             int      `json:"dashboardPort"`
-	DashboardUser             string   `json:"dashboardUser"`
-	DashboardPwd              string   `json:"dashboardPwd"`
-	LogLevel                  string   `json:"logLevel"`
-	WireGuardEnabled          bool     `json:"wireguardEnabled"`
-	WireGuardMode             string   `json:"wireguardMode"`
-	WireGuardProxySOCKS5Addr  string   `json:"wireguardProxySocks5Addr"`
-	WireGuardProxyHTTPAddr    string   `json:"wireguardProxyHttpAddr"`
-	WireGuardDNSServers       []string `json:"wireguardDnsServers"`
-	WireGuardKillSwitch       bool     `json:"wireguardKillSwitch"`
-	WireGuardIPv6Policy       string   `json:"wireguardIpv6Policy"`
-	WireGuardInterface        string   `json:"wireguardInterface"`
-	WireGuardPrivateKeyPath   string   `json:"wireguardPrivateKeyPath"`
-	WireGuardServerKey        string   `json:"wireguardServerKey"`
-	WireGuardEndpoint         string   `json:"wireguardEndpoint"`
-	WireGuardAllowedIPs       []string `json:"wireguardAllowedIps"`
-	WireGuardAddress4         string   `json:"wireguardAddress4"`
-	WireGuardAddress6         string   `json:"wireguardAddress6"`
-	WireGuardListenPort       int      `json:"wireguardListenPort"`
-	WireGuardKeepaliveSeconds int      `json:"wireguardKeepaliveSeconds"`
-	WireGuardEnrollmentToken  string   `json:"wireguardEnrollmentToken"`
-	WireGuardUserID           string   `json:"wireguardUserId"`
-	WireGuardDeviceID         string   `json:"wireguardDeviceId"`
-	WireGuardAutoConnect      bool     `json:"wireguardAutoConnect"`
+	WireGuardServerFingerprint string   `json:"wireguardServerFingerprint"`
+	ServerAddr                 string   `json:"serverAddr"`
+	ServerPort                 int      `json:"serverPort"`
+	Token                      string   `json:"token"`
+	DashboardPort              int      `json:"dashboardPort"`
+	DashboardUser              string   `json:"dashboardUser"`
+	DashboardPwd               string   `json:"dashboardPwd"`
+	LogLevel                   string   `json:"logLevel"`
+	WireGuardEnabled           bool     `json:"wireguardEnabled"`
+	WireGuardMode              string   `json:"wireguardMode"`
+	WireGuardProxySOCKS5Addr   string   `json:"wireguardProxySocks5Addr"`
+	WireGuardProxyHTTPAddr     string   `json:"wireguardProxyHttpAddr"`
+	WireGuardDNSServers        []string `json:"wireguardDnsServers"`
+	WireGuardKillSwitch        bool     `json:"wireguardKillSwitch"`
+	WireGuardIPv6Policy        string   `json:"wireguardIpv6Policy"`
+	WireGuardInterface         string   `json:"wireguardInterface"`
+	WireGuardPrivateKeyPath    string   `json:"wireguardPrivateKeyPath"`
+	WireGuardServerKey         string   `json:"wireguardServerKey"`
+	WireGuardEndpoint          string   `json:"wireguardEndpoint"`
+	WireGuardAllowedIPs        []string `json:"wireguardAllowedIps"`
+	WireGuardAddress4          string   `json:"wireguardAddress4"`
+	WireGuardAddress6          string   `json:"wireguardAddress6"`
+	WireGuardListenPort        int      `json:"wireguardListenPort"`
+	WireGuardKeepaliveSeconds  int      `json:"wireguardKeepaliveSeconds"`
+	WireGuardEnrollmentToken   string   `json:"wireguardEnrollmentToken"`
+	WireGuardUserID            string   `json:"wireguardUserId"`
+	WireGuardDeviceID          string   `json:"wireguardDeviceId"`
+	WireGuardAutoConnect       bool     `json:"wireguardAutoConnect"`
 }
 
 func clientConnectionSettingsChanged(before, after config.ClientConfig) bool {
-	if before.ServerAddr != after.ServerAddr ||
+	if before.WireGuardServerFingerprint != after.WireGuardServerFingerprint ||
+		before.ServerAddr != after.ServerAddr ||
 		before.ServerPort != after.ServerPort ||
 		before.Token != after.Token ||
 		before.WireGuardEnabled != after.WireGuardEnabled ||
@@ -717,6 +721,11 @@ func updateClientSettings(store *config.Store[config.ClientConfig], baseline, in
 		}
 		if incoming.Token != baseline.Token && incoming.Token != "********" && incoming.Token != "" {
 			cfg.Token = incoming.Token
+		}
+		// 仅传统令牌客户端允许手工绑定，不覆盖并发完成注册的设备指纹。
+		if incoming.WireGuardServerFingerprint != "" && incoming.WireGuardServerFingerprint != baseline.WireGuardServerFingerprint &&
+			cfg.WireGuardDeviceToken == "" && cfg.WireGuardEnrollmentToken == "" {
+			cfg.WireGuardServerFingerprint = incoming.WireGuardServerFingerprint
 		}
 		if incoming.DashboardPort != baseline.DashboardPort {
 			cfg.DashboardPort = incoming.DashboardPort
@@ -832,7 +841,8 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		current := d.client.Config()
 		baseline := clientSettingsInput{
-			ServerAddr: current.ServerAddr, ServerPort: current.ServerPort,
+			WireGuardServerFingerprint: current.WireGuardServerFingerprint,
+			ServerAddr:                 current.ServerAddr, ServerPort: current.ServerPort,
 			Token: current.Token, DashboardPort: current.DashboardPort,
 			DashboardUser: current.DashboardUser, DashboardPwd: current.DashboardPwd,
 			LogLevel:                  current.LogLevel,
@@ -861,6 +871,15 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "配置解析失败: " + err.Error()})
 			return
 		}
+		if pin := strings.ToLower(strings.TrimSpace(incoming.WireGuardServerFingerprint)); pin != "" && pin != baseline.WireGuardServerFingerprint {
+			if _, err := hex.DecodeString(pin); len(pin) != 64 || err != nil || current.WireGuardDeviceToken != "" || current.WireGuardEnrollmentToken != "" {
+				writeJSON(w, 400, map[string]string{"error": "控制证书指纹无效或已由邀请码绑定"})
+				return
+			}
+			incoming.WireGuardServerFingerprint = pin
+		} else {
+			incoming.WireGuardServerFingerprint = baseline.WireGuardServerFingerprint
+		}
 		if incoming.ServerPort <= 0 || incoming.ServerPort > 65535 {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "服务端端口非法"})
 			return
@@ -884,6 +903,7 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		needReconnect := clientConnectionSettingsChanged(before, after)
 		controlSettingsChanged := before.ServerAddr != after.ServerAddr ||
+			before.WireGuardServerFingerprint != after.WireGuardServerFingerprint ||
 			before.ServerPort != after.ServerPort || before.Token != after.Token
 		shouldDisconnectWireGuard := (before.WireGuardEnabled && !after.WireGuardEnabled) ||
 			(before.WireGuardAutoConnect && !after.WireGuardAutoConnect)
