@@ -26,7 +26,22 @@ const (
 	TypePong         = "pong"
 	TypeCloseClient  = "closeClient"
 	TypeLog          = "log"
+	TypeMCPConfig    = "mcpConfig"
+	TypeMCPGrant     = "mcpGrant"
+	TypeMCPReady     = "mcpReady"
+	TypeMCPRevoke    = "mcpRevoke"
+	TypeMCPQuery     = "mcpQuery"
+	TypeMCPResult    = "mcpResult"
 )
+
+// MCP 只允许已有的只读查询。Grant 是临时凭据的摘要，不传递明文凭据。
+type MCP struct {
+	Grant     string `json:"grant"`
+	RequestID string `json:"requestId,omitempty"`
+	Task      string `json:"task,omitempty"`
+	Output    string `json:"output,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+}
 
 const ErrorCodeWireGuardServerNotReady = "wireguard_server_not_ready"
 
@@ -114,6 +129,8 @@ type Message struct {
 	// LoginResp
 	RunID  string `json:"runId,omitempty"`
 	Server string `json:"server,omitempty"`
+	MCPURL string `json:"mcpURL,omitempty"`
+	MCP    *MCP   `json:"mcp,omitempty"`
 
 	// WireGuard 自动注册响应；私钥永远不通过控制连接返回。
 	WireGuardServerKey        string   `json:"wireguardServerKey,omitempty"`

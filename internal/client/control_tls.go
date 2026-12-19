@@ -22,6 +22,8 @@ var ErrControlTLSIdentityMismatch = errors.New("control TLS identity does not ma
 // authentication. Legacy reverse-tunnel clients with the shared server token
 // continue to use the existing plain control protocol until migrated.
 func dialControl(ctx context.Context, cfg config.ClientConfig) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	address := net.JoinHostPort(cfg.ServerAddr, fmt.Sprint(cfg.ServerPort))
 	dialer := net.Dialer{Timeout: 15 * time.Second}
 	raw, err := dialer.DialContext(ctx, "tcp", address)
