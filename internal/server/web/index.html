@@ -355,10 +355,72 @@
       <div class="topbar">
         <div>
           <div class="topbar__title">服务端配置</div>
-          <div class="topbar__sub">修改后保存即时生效；端口类变更需重启服务</div>
+          <div class="topbar__sub">公网 MCP 可独立生效。基础监听端口变更需重启服务。</div>
         </div>
       </div>
+      <form id="mcpForm" class="card" style="margin-bottom:var(--space-4)">
+        <div class="card__head">
+          <div>
+            <div class="row">
+              <label class="card__title" for="mcpEnabled">公网 MCP</label>
+              <span id="mcpState" class="badge badge--neutral" aria-live="polite">读取中</span>
+            </div>
+            <div class="card__sub" id="mcpSummary">通过 HTTPS 连接 AI 工具。每台电脑仍需在客户端单独授权。</div>
+          </div>
+          <input class="switch" type="checkbox" id="mcpEnabled" role="switch" disabled>
+        </div>
+        <fieldset id="mcpFields" class="hidden" style="border:0;margin:0;padding:0;min-width:0" disabled>
+          <div class="form-grid">
+            <div class="field">
+              <label class="field__label" for="mcpMode">HTTPS 接入方式</label>
+              <select class="select" id="mcpMode">
+                <option value="direct">服务端直接提供 HTTPS</option>
+                <option value="proxy">本机 Nginx 反向代理</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="field__label" for="mcpURL">公网 MCP 地址</label>
+              <div class="input-group">
+                <input class="input input--mono" style="min-width:0" type="text" inputmode="url" required id="mcpURL" placeholder="https://mcp.example.com/mcp" autocomplete="off" spellcheck="false" aria-describedby="mcpURLHint">
+                <button type="button" class="btn btn--secondary btn--sm" id="mcpCopyURL">复制地址</button>
+              </div>
+              <div class="field__hint" id="mcpURLHint">填写 AI 访问的公网域名，可带端口。保存时自动补全 https:// 和 /mcp。</div>
+            </div>
+          </div>
+          <div id="mcpDirect" class="form-grid">
+            <div class="field">
+              <label class="field__label" for="mcpCert">服务器证书链路径</label>
+              <input class="input input--mono" id="mcpCert" required placeholder="/etc/tunnel/mcp/fullchain.pem" autocomplete="off">
+              <div class="field__hint">使用覆盖公网域名的 PEM 证书。换证后可再次保存以重新加载。</div>
+            </div>
+            <div class="field">
+              <label class="field__label" for="mcpKey">服务器私钥路径</label>
+              <input class="input input--mono" id="mcpKey" required placeholder="/etc/tunnel/mcp/privkey.pem" autocomplete="off">
+              <div class="field__hint">仅填写服务器上的文件路径，请勿粘贴私钥内容。</div>
+            </div>
+          </div>
+          <div id="mcpProxy" class="field hidden">
+            <label class="field__label" for="mcpPort">本机反代端口</label>
+            <input class="input input--mono" id="mcpPort" type="number" required min="1" max="65535" value="7461" disabled>
+            <div class="field__hint" id="mcpProxyHint"></div>
+          </div>
+        </fieldset>
+        <div class="field hidden" id="mcpPinRow">
+          <label class="field__label" for="mcpPin">控制连接 TLS 指纹（SHA-256）</label>
+          <div class="input-group">
+            <input class="input input--mono" style="min-width:0" id="mcpPin" readonly>
+            <button type="button" class="btn btn--secondary btn--sm" id="mcpCopyPin">复制指纹</button>
+          </div>
+          <div class="field__hint">供传统令牌客户端验证服务端身份。WireGuard 邀请注册的设备已自动绑定。</div>
+        </div>
+        <div id="mcpFeedback" role="status" class="hidden" style="margin-bottom:var(--space-3)"></div>
+        <div class="row">
+          <button class="btn btn--primary" type="submit" id="mcpSave" disabled>保存并应用 MCP</button>
+          <button class="btn btn--secondary" type="button" id="mcpReload">重新载入</button>
+        </div>
+      </form>
       <div class="card">
+        <div class="card__head"><div class="card__title">基础配置</div></div>
         <form id="configForm" novalidate>
           <div class="form-grid">
             <div class="field">

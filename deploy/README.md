@@ -7,6 +7,8 @@ WireGuard 数据面使用官方 WireGuard Go 库、平台 TUN 驱动和 Linux ne
 - 服务端 `tunnel-server`：部署在有公网 IP 的机器上，只开**一个**监听端口（默认 7000）承接所有客户端。
 - 客户端 `tunnel-client`：部署在内网机器上，把内网服务映射到服务端的公网端口。
 
+可选的[公网 HTTPS MCP 诊断](../docs/user-guide/ai-diagnostics.md)使用独立的 `/mcp` 入口，默认关闭。在管理面板打开「服务端配置 → 公网 MCP」，填写公网地址，选择服务端直接提供 HTTPS 或[本机 Nginx 反向代理](nginx-tunnel-mcp.conf)，点击「保存并应用 MCP」即可生效。目标电脑只运行 Tunnel 客户端，在「AI 诊断」中授权。
+
 ```
 访客 ──> 服务端公网端口 ──> 工作连接 ──> 客户端 ──> 内网服务 (127.0.0.1:8080)
 ```

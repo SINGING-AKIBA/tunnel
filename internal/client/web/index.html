@@ -34,6 +34,9 @@
       </button>
 
       <div class="nav__group">管理</div>
+      <button class="nav__item" data-view="diagnostics">
+        <span data-icon="terminal"></span>AI 诊断<span id="diagLive" class="badge badge--success hidden">已授权</span>
+      </button>
       <button class="nav__item" data-view="config">
         <span data-icon="settings"></span>客户端配置
       </button>
@@ -272,6 +275,12 @@
               <div class="field__hint">服务端启用 token 校验时必填；保持 ******** 表示不修改</div>
             </div>
             <div class="field">
+              <label class="field__label" for="cfgControlPin">控制连接 TLS 指纹</label>
+              <input class="input input--mono" id="cfgControlPin" autocomplete="off" placeholder="服务端提供的 SHA-256 指纹">
+              <div class="field__hint">公网 MCP 需要验证服务端身份。WireGuard 注册设备由邀请码自动绑定。</div>
+              <div class="field__error"><span></span></div>
+            </div>
+            <div class="field">
               <label class="field__label" for="cfgDashboardPort">面板端口</label>
               <input class="input input--mono" id="cfgDashboardPort" type="number" min="1" max="65535" placeholder="7400">
               <div class="field__hint">本地 Web 面板端口，修改后需重启客户端</div>
@@ -304,6 +313,69 @@
             <button class="btn btn--secondary" type="button" id="reloadConfigBtn"><span data-icon="refresh"></span>重新载入</button>
           </div>
         </form>
+      </div>
+    </section>
+
+    <section class="view hidden" data-view-panel="diagnostics">
+      <div class="topbar">
+        <div>
+          <div class="topbar__title">AI 诊断</div>
+          <div class="topbar__sub">仅允许读取系统信息、磁盘空间和进程名称。无法执行自定义命令或修改文件。</div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card__head">
+          <div>
+            <div class="card__title" id="diagState" aria-live="polite">正在读取授权状态…</div>
+            <div class="card__sub" id="diagDetail"></div>
+          </div>
+          <button type="button" class="btn btn--danger hidden" id="diagStop">立即撤销</button>
+        </div>
+        <div id="diagEndpoint" class="field hidden" style="margin-bottom:var(--space-4)">
+          <label class="field__label" for="diagURL">公网 MCP 地址</label>
+          <div class="row">
+            <input class="input input--mono" style="flex:1;min-width:0" id="diagURL" readonly>
+            <button type="button" class="btn btn--secondary" id="diagCopyURL">复制地址</button>
+          </div>
+        </div>
+        <form id="diagForm" class="hidden">
+          <div class="field">
+            <label class="field__label" for="diagMode">接入方式</label>
+            <select class="select" id="diagMode">
+              <option value="startPublic">公网 HTTPS · AI 直接连接</option>
+              <option value="start">本机命令行 · tunnel-mcp</option>
+            </select>
+            <div class="field__hint" id="diagHint" aria-live="polite"></div>
+          </div>
+          <div class="field hidden" id="diagLocal">
+            <label class="field__label" for="diagPort">本机诊断端口</label>
+            <input id="diagPort" class="input input--mono" type="number" min="1024" max="65535" value="17441" required>
+            <div class="field__hint">仅监听 127.0.0.1。</div>
+          </div>
+          <div class="field">
+            <label class="field__label" for="diagPassword">确认本机面板密码</label>
+            <input id="diagPassword" class="input" type="password" autocomplete="off" required>
+          </div>
+          <button type="submit" class="btn btn--primary" id="diagStart" style="margin-top:var(--space-4)">授权 1 小时</button>
+        </form>
+        <div id="diagRemote" class="hidden">
+          <div class="card__title">连接 AI 工具</div>
+          <p class="card__sub">选择 Streamable HTTP，填入上方地址，将临时令牌粘贴到 Bearer Token 字段。离开本页后需重新授权才能获取令牌。</p>
+          <button type="button" class="btn btn--primary" id="diagCopyToken" style="margin-top:var(--space-4)">复制临时令牌</button>
+        </div>
+        <div id="diagPair" class="hidden">
+          <p class="card__sub">将配对文件保存在本机，供 tunnel-mcp 使用。离开本页后无法再次下载。</p>
+          <button type="button" class="btn btn--primary" id="diagDownload" style="margin-top:var(--space-4)">下载 tunnel-mcp.json</button>
+        </div>
+        <div id="diagError" role="alert" style="color:var(--color-error)"></div>
+      </div>
+      <div class="card" style="margin-top:var(--space-4)">
+        <div class="card__head">
+          <div class="card__title">最近调用</div>
+          <button class="btn btn--secondary btn--sm" data-refresh="diagnostics">刷新</button>
+        </div>
+        <div class="card__sub">本次客户端运行期间保留最近 50 条记录，不保存诊断结果。</div>
+        <pre id="diagHistory" style="font-family:var(--font-family-mono);white-space:pre-wrap;overflow-wrap:anywhere"></pre>
       </div>
     </section>
 

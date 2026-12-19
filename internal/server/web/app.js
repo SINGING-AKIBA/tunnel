@@ -40,7 +40,10 @@
     if (name === 'clients') loadClients();
     if (name === 'proxies') loadProxies();
     if (name === 'wireguard') loadWireGuard();
-    if (name === 'config') loadConfig();
+    if (name === 'config') {
+      loadConfig();
+      loadMCP();
+    }
     if (name === 'logs') loadLogs();
   }
   navItems.forEach((n) => n.addEventListener('click', () => switchView(n.dataset.view)));
@@ -827,6 +830,99 @@
   /* ============================================================
      配置
      ============================================================ */
+  const mcp = (id) => document.getElementById('mcp' + id);
+  let mcpBaseline = null;
+  let mcpLiveURL = '';
+  let mcpBusy = false;
+
+  function syncMCPFields() {
+    const enabled = mcp('Enabled').checked;
+    const proxy = mcp('Mode').value === 'proxy';
+    mcp('Enabled').disabled = mcpBusy || !mcpBaseline;
+    mcp('Fields').classList.toggle('hidden', !enabled);
+    mcp('Fields').disabled = !enabled || mcpBusy;
+    mcp('Direct').classList.toggle('hidden', proxy);
+    mcp('Cert').disabled = mcp('Key').disabled = proxy;
+    mcp('Proxy').classList.toggle('hidden', !proxy);
+    mcp('Port').disabled = !proxy;
+    mcp('ProxyHint').textContent = '仅供 Nginx 转发使用。将 /mcp 转发到 http://127.0.0.1:' +
+      (mcp('Port').value || '端口') + '/mcp，保留 Host 和 Authorization，并设置 X-Forwarded-Proto 为 https。';
+    mcp('Reload').disabled = mcpBusy;
+    mcp('CopyURL').disabled = mcpBusy || !mcpLiveURL || mcp('URL').value.trim() !== mcpLiveURL;
+    const configured = mcpBaseline && Object.values(mcpBaseline).some(Boolean);
+    mcp('Save').disabled = mcpBusy || !mcpBaseline || (!enabled && !configured);
+    mcp('Save').textContent = mcpBusy ? '处理中…' : (!enabled && mcpBaseline?.mcpPublicURL ? '关闭公网 MCP' : '保存并应用 MCP');
+  }
+
+  function mcpFeedback(title, message) {
+    mcp('Feedback').innerHTML = title ? A.inlineError(title, message) : '';
+    mcp('Feedback').classList.toggle('hidden', !title);
+  }
+
+  function renderMCP(status) {
+    const c = status.config;
+    mcpBaseline = c;
+    mcpLiveURL = status.listening ? c.mcpPublicURL : '';
+    mcp('Enabled').checked = !!c.mcpPublicURL;
+    mcp('Mode').value = c.mcpProxyPort ? 'proxy' : 'direct';
+    mcp('URL').value = c.mcpPublicURL;
+    mcp('Cert').value = c.mcpTLSCertPath;
+    mcp('Key').value = c.mcpTLSKeyPath;
+    mcp('Port').value = c.mcpProxyPort || 7461;
+    mcp('Pin').value = status.controlFingerprint || '';
+    mcp('PinRow').classList.toggle('hidden', !status.controlFingerprint);
+    mcp('State').textContent = status.failure ? '启动失败' : (status.listening ? '监听中' : '已关闭');
+    mcp('State').className = 'badge badge--' + (status.failure ? 'error' : (status.listening ? 'success' : 'neutral'));
+    mcp('Summary').textContent = status.listening
+      ? '当前监听 ' + status.listening + '。请在客户端「AI 诊断」中授权后，从外网验证连接。'
+      : '通过 HTTPS 连接 AI 工具。每台电脑仍需在客户端单独授权。';
+    mcpFeedback(status.failure ? '公网入口未启动' : '', status.failure);
+  }
+
+  async function loadMCP(payload) {
+    if (mcpBusy) return;
+    mcpBusy = true;
+    syncMCPFields();
+    try {
+      const status = await A.api('/api/mcp/config', payload ? { method: 'POST', body: payload } : {});
+      renderMCP(status);
+      if (payload) A.toast(status.listening ? '公网 MCP 配置已生效' : '公网 MCP 已关闭', 'success');
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      if (!mcpBaseline) mcp('State').textContent = '读取失败';
+      mcpFeedback(payload ? '配置未应用' : '读取失败', err.message);
+    } finally {
+      mcpBusy = false;
+      syncMCPFields();
+    }
+  }
+
+  mcp('Enabled').addEventListener('change', syncMCPFields);
+  mcp('Mode').addEventListener('change', syncMCPFields);
+  mcp('URL').addEventListener('input', syncMCPFields);
+  mcp('Port').addEventListener('input', syncMCPFields);
+  mcp('CopyURL').addEventListener('click', () => A.copyText(mcpLiveURL));
+  mcp('CopyPin').addEventListener('click', () => A.copyText(mcp('Pin').value));
+  mcp('Reload').addEventListener('click', () => loadMCP());
+  mcp('Form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (!mcpBaseline || mcpBusy) return;
+    const enabled = mcp('Enabled').checked;
+    const proxy = mcp('Mode').value === 'proxy';
+    const config = enabled ? {
+      mcpPublicURL: mcp('URL').value.trim(),
+      mcpProxyPort: proxy ? Number(mcp('Port').value) : 0,
+      mcpTLSCertPath: proxy ? '' : mcp('Cert').value.trim(),
+      mcpTLSKeyPath: proxy ? '' : mcp('Key').value.trim(),
+    } : {};
+    if (mcpBaseline.mcpPublicURL && mcpBaseline.mcpPublicURL !== config.mcpPublicURL) {
+      const prompt = enabled ? '如果补全后的地址与原地址不同，客户端需要重新授权。确定保存吗？'
+        : '关闭后将撤销现有公网授权并清除入口设置。服务器上的证书文件会保留。确定关闭吗？';
+      if (!window.confirm(prompt)) return;
+    }
+    loadMCP({ enabled, baseline: mcpBaseline, config });
+  });
+
   const configForm = document.getElementById('configForm');
   const configMsg = document.getElementById('configMsg');
   let configLoaded = false;

@@ -110,6 +110,7 @@ func (d *Dashboard) routes() {
 	d.mux.HandleFunc("/api/proxies", d.auth(d.handleProxies))
 	d.mux.HandleFunc("/api/logs", d.auth(d.handleLogs))
 	d.mux.HandleFunc("/api/config", d.auth(d.handleConfig))
+	d.mux.HandleFunc("/api/mcp/config", d.auth(d.handleMCPConfig))
 	d.mux.HandleFunc("/api/kick", d.auth(d.handleKick))
 }
 

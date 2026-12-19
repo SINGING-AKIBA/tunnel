@@ -22,6 +22,11 @@ type Control struct {
 	conn          net.Conn
 	info          *msg.Message // 登录信息（hostname/os/arch/version）
 	wireguardOnly bool
+	mcpAllowed    bool
+	mcpChanged    chan struct{}
+	mcpDeviceID   string
+	mcpMu         sync.Mutex
+	mcpGrant      *publicGrant
 
 	loginTime time.Time
 	lastPong  atomic.Int64
@@ -41,6 +46,7 @@ func newControl(s *Server, runID string, conn net.Conn, login *msg.Message, wire
 		conn:          conn,
 		info:          login,
 		wireguardOnly: wireguardOnly,
+		mcpChanged:    make(chan struct{}, 1),
 		loginTime:     time.Now(),
 		proxies:       make(map[string]*Proxy),
 		closed:        make(chan struct{}),
@@ -101,6 +107,11 @@ func (c *Control) heartbeat() {
 		select {
 		case <-c.closed:
 			return
+		case <-c.mcpChanged:
+			if err := c.SendMsg(&msg.Message{Type: msg.TypeMCPConfig, MCPURL: c.server.mcp.publicURL()}); err != nil {
+				c.Close()
+				return
+			}
 		case <-ticker.C:
 			last := time.Unix(c.lastPong.Load(), 0)
 			if time.Since(last) > 90*time.Second {
@@ -118,6 +129,10 @@ func (c *Control) heartbeat() {
 
 // handleMsg 处理客户端发来的控制消息。
 func (c *Control) handleMsg(m *msg.Message) error {
+	switch m.Type {
+	case msg.TypeMCPGrant, msg.TypeMCPRevoke, msg.TypeMCPResult:
+		return c.handleMCP(m)
+	}
 	if c.wireguardOnly {
 		switch m.Type {
 		case msg.TypePong:
@@ -482,6 +497,7 @@ func (c *Control) Close() {
 	c.closeOnce.Do(func() {
 		close(c.closed)
 		_ = c.conn.Close()
+		c.revokeMCP("")
 
 		c.proxyMu.Lock()
 		proxies := make([]*Proxy, 0, len(c.proxies))

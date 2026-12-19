@@ -35,12 +35,106 @@
     if (name === 'proxies') loadProxies();
     if (name === 'wireguard') loadWireGuard();
     if (name === 'config') loadConfig();
+    if (name === 'diagnostics') refreshDiagnostics();
+    else clearPairing();
     if (name === 'logs') loadLogs();
   }
   navItems.forEach((n) => n.addEventListener('click', () => switchView(n.dataset.view)));
   document.querySelectorAll('[data-refresh]').forEach((b) => {
     b.addEventListener('click', () => switchView(b.dataset.refresh));
   });
+
+  const diag = (suffix) => document.getElementById('diag' + suffix);
+  let pairing = null;
+  let diagRequest = 0;
+  let diagBusy = false;
+  let diagState = {};
+
+  function clearPairing() {
+    pairing = null;
+    diag('Password').value = '';
+    diag('Pair').classList.add('hidden');
+    diag('Remote').classList.add('hidden');
+  }
+
+  function renderDiagnosticMode() {
+    const remote = diag('Mode').value === 'startPublic';
+    const active = !!diagState.address;
+    diag('Local').classList.toggle('hidden', remote);
+    diag('Port').disabled = remote;
+    diag('Mode').disabled = diagBusy;
+    diag('Start').disabled = diagBusy || (remote && !diagState.mcpURL);
+    diag('Stop').disabled = diagBusy;
+    diag('URL').value = diagState.mcpURL || '';
+    diag('Endpoint').classList.toggle('hidden', !diagState.mcpURL || !(active ? diagState.public : remote));
+    diag('Hint').textContent = remote
+      ? (diagState.unavailable || '持有临时令牌的 AI 可通过服务端读取本机诊断信息。控制连接断开时授权自动失效。')
+      : '下载本机配对文件后，可用 tunnel-mcp 调用只读命令。';
+  }
+
+  async function refreshDiagnostics(action) {
+    if (diagBusy) return;
+    const request = ++diagRequest;
+    diagBusy = !!action;
+    const opts = action ? { method: 'POST', body: { action } } : {};
+    if (action === 'start' || action === 'startPublic') {
+      if (action === 'start') opts.body.port = Number(diag('Port').value);
+      opts.body.password = diag('Password').value;
+      diag('Password').value = '';
+    }
+    if (action) renderDiagnosticMode();
+    try {
+      const data = await A.api('/api/diagnostics', opts);
+      if (request !== diagRequest) return;
+      const state = data.status || data;
+      diagState = state;
+      const active = !!state.address;
+      if ((data.device || data.bearer) && currentView === 'diagnostics') {
+        pairing = { device: data.device, bearer: data.bearer, expires: state.expires };
+      }
+      if (pairing && (!active || pairing.expires !== state.expires)) clearPairing();
+      diag('Live').classList.toggle('hidden', !active);
+      diag('Stop').classList.toggle('hidden', !active);
+      diag('Form').classList.toggle('hidden', active);
+      diag('Pair').classList.toggle('hidden', !pairing?.device);
+      diag('Remote').classList.toggle('hidden', !pairing?.bearer);
+      const expires = new Date(state.expires);
+      const minutes = Math.max(0, Math.ceil((expires - Date.now()) / 60000));
+      diag('State').textContent = active ? (state.public ? '公网' : '本机') + '已授权 · 剩余 ' + minutes + ' 分钟' : '未授权';
+      diag('Detail').textContent = active
+        ? (state.public ? '' : state.address + ' · ') + expires.toLocaleTimeString() + ' 自动关闭' + (pairing ? '' : '。需要新凭据时，请先撤销再授权。')
+        : '授权仅对这台电脑生效，可随时撤销。';
+      diag('History').textContent = (state.events || []).reverse().map((e) =>
+        new Date(e.time).toLocaleTimeString() + '  ' + e.task + '  ' + e.status
+      ).join('\n') || '暂无调用记录';
+      if (action) diag('Error').textContent = '';
+    } catch (err) {
+      if (request === diagRequest && !handleAuthError(err)) diag('Error').textContent = err.message;
+    } finally {
+      if (request === diagRequest) {
+        diagBusy = false;
+        renderDiagnosticMode();
+      }
+    }
+  }
+
+  diag('Mode').addEventListener('change', renderDiagnosticMode);
+  diag('CopyURL').addEventListener('click', () => A.copyText(diag('URL').value));
+  diag('CopyToken').addEventListener('click', () => {
+    if (pairing?.bearer && Date.parse(pairing.expires) > Date.now()) A.copyText(pairing.bearer);
+    else clearPairing();
+  });
+  diag('Form').addEventListener('submit', (e) => { e.preventDefault(); refreshDiagnostics(diag('Mode').value); });
+  diag('Stop').addEventListener('click', () => refreshDiagnostics('stop'));
+  diag('Download').addEventListener('click', () => {
+    if (!pairing?.device) return;
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([JSON.stringify({ local: pairing.device }, null, 2)], { type: 'application/json' }));
+    link.download = 'tunnel-mcp.json';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  });
+  window.addEventListener('pagehide', clearPairing);
 
   function handleAuthError(err) {
     if (err && err.code === 401) {
@@ -533,6 +627,8 @@
       document.getElementById('cfgServerAddr').value = c.serverAddr || '';
       document.getElementById('cfgServerPort').value = c.serverPort || '';
       document.getElementById('cfgToken').value = c.token || '';
+      document.getElementById('cfgControlPin').value = c.wireguardServerFingerprint || '';
+      document.getElementById('cfgControlPin').readOnly = !!(c.wireguardDeviceTokenPresent || c.wireguardEnrollmentToken);
       document.getElementById('cfgQuickServerAddr').value = c.serverAddr || '';
       document.getElementById('cfgQuickServerPort').value = c.serverPort || '';
       applyClientPermissions(c);
@@ -579,14 +675,18 @@
   configForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     configMsg.classList.add('hidden');
-    ['cfgServerAddr', 'cfgServerPort', 'cfgDashboardPort'].forEach((id) => setCfgError(id, ''));
+    ['cfgServerAddr', 'cfgServerPort', 'cfgDashboardPort', 'cfgControlPin'].forEach((id) => setCfgError(id, ''));
 
     const serverAddr = document.getElementById('cfgServerAddr').value.trim();
     const serverPort = +document.getElementById('cfgServerPort').value;
     const dashPort = +document.getElementById('cfgDashboardPort').value;
+    const pin = document.getElementById('cfgControlPin').value.trim().toLowerCase();
 
     let bad = false;
     if (!serverAddr) { setCfgError('cfgServerAddr', '请填写服务端地址'); bad = true; }
+    if ((pin || configBaseline?.wireguardServerFingerprint) && !/^[0-9a-f]{64}$/.test(pin)) {
+      setCfgError('cfgControlPin', '请输入 64 位十六进制指纹，已绑定的指纹不能清空'); bad = true;
+    }
     if (!(serverPort >= 1 && serverPort <= 65535)) { setCfgError('cfgServerPort', '请输入 1-65535 之间的端口'); bad = true; }
     if (!(dashPort >= 1 && dashPort <= 65535)) { setCfgError('cfgDashboardPort', '请输入 1-65535 之间的端口'); bad = true; }
     if (bad) return;
@@ -597,6 +697,7 @@
       serverAddr,
       serverPort,
       token: document.getElementById('cfgToken').value,
+      wireguardServerFingerprint: pin,
       dashboardPort: dashPort,
       dashboardUser: document.getElementById('cfgDashboardUser').value.trim(),
       dashboardPwd: document.getElementById('cfgDashboardPwd').value,
@@ -1076,6 +1177,7 @@
 
   setInterval(() => {
     if (document.hidden || !navigator.onLine) return;
+    if (currentView === 'diagnostics' || !diag('Live').classList.contains('hidden')) refreshDiagnostics();
     if (currentView === 'overview') loadOverview();
     else if (currentView === 'proxies') loadProxies();
     else if (currentView === 'wireguard') loadWireGuard();
@@ -1085,4 +1187,5 @@
   window.addEventListener('online', () => setTimeout(() => switchView(currentView), 400));
 
   switchView('overview');
+  refreshDiagnostics();
 })();
