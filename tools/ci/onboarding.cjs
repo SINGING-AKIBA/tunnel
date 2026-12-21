@@ -1,0 +1,302 @@
+// 由 TestClientOnboardingBrowser 提供一次性隔离环境。日志不输出表单和 URL。
+'use strict';
+const { chromium } = require('playwright-core');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
+const fixture = JSON.parse(readFileSync(0, 'utf8'));
+let stage = '启动浏览器';
+const errors = [];
+const demoInvite = 'wg1.' + 'a'.repeat(64) + '.' + 'B'.repeat(43);
+const check = (ok, what) => { if (!ok) throw new Error(what); };
+const step = (text) => {
+  stage = text;
+  console.log(text);
+};
+
+async function screenshot(page, name) {
+  if (process.env.TUNNEL_PREVIEW_DIR) {
+    await page.locator('.toast').first().waitFor({ state: 'detached' });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.screenshot({ path: join(process.env.TUNNEL_PREVIEW_DIR, name + '.png'), fullPage: false });
+  }
+}
+
+async function checkLayout(page, width, height, dark, name) {
+  await page.setViewportSize({ width, height });
+  await page.emulateMedia({ colorScheme: dark ? 'dark' : 'light', reducedMotion: 'reduce' });
+  await page.evaluate((dark) => { document.documentElement.dataset.theme = dark ? 'dark' : 'light'; }, dark);
+  await screenshot(page, name);
+  const overflow = await page.evaluate(() => {
+    if (document.documentElement.scrollWidth <= window.innerWidth) return '';
+    return Array.from(document.querySelectorAll('body *')).filter((node) =>
+      node.getBoundingClientRect().right > window.innerWidth && !node.closest('.table-wrap')
+    ).map((node) => node.id || node.tagName).slice(0, 10).join(',') || 'body';
+  });
+  check(!overflow, name + ' 页面横向溢出 ' + overflow);
+}
+
+// 只模拟平台和 VPN 接口。二维码由服务端面板的生成器绘制，客户端实际读取图片。
+// 单独的 Go 测试覆盖真实的注册、审批、设备认证和拒绝反向隧道的控制协议。
+async function checkVPN(page, png) {
+  let cfg = { serverAddr: '127.0.0.1', serverPort: 7000, dashboardPort: 7400, proxies: [] };
+  const status = { status: 'disconnected', needsSetup: true, version: 'test' };
+  const vpn = { state: 'disconnected', mode: 'app-proxy', hasHandshake: false,
+    proxySocks5: '127.0.0.1:19808', proxyHttp: '127.0.0.1:19809' };
+  let caps = { platform: 'linux', supportedModes: ['app-proxy', 'global'] };
+  const submissions = [];
+  const visible = (selector) => page.locator(selector).waitFor({ state: 'visible' });
+  const click = (selector) => page.locator(selector).click();
+  const hidden = async (s) => check(await page.locator(s).isHidden(), s + ' 不应显示');
+  const refresh = () => click('[data-refresh="wireguard"]');
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'mediaDevices', { value: undefined, configurable: true });
+  });
+  await page.route('**/api/**', async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname;
+    const send = (json) => route.fulfill({ json });
+    if (path === '/api/status') return send(status);
+    if (path === '/api/wireguard/status') return send(vpn);
+    if (path === '/api/wireguard/capabilities') return send(caps);
+    if (path === '/api/proxy/list') return send({ proxies: [] });
+    if (path === '/api/config') {
+      if (req.method() === 'GET') return send(cfg);
+      cfg = req.postDataJSON().config;
+      submissions.push(cfg);
+      status.needsSetup = false;
+      if (submissions.length === 1) {
+        Object.assign(status, { status: 'retrying', lastError: 'invalid wireguard enrollment token' });
+      } else if (submissions.length === 2) {
+        cfg = { ...cfg, wireguardEnrollmentToken: '', wireguardOnly: true, wireguardDeviceTokenPresent: true };
+        Object.assign(status, { enrolled: true, wireguardOnly: true, lastError: '' });
+        vpn.state = 'pending';
+      } else {
+        Object.assign(vpn, { mode: cfg.wireguardMode, state: 'connected', hasHandshake: true });
+      }
+      return send({ reconnecting: true });
+    }
+    if (path === '/api/wireguard/disconnect') {
+      cfg = { ...cfg, wireguardAutoConnect: false };
+      Object.assign(vpn, { state: 'disconnected', hasHandshake: false });
+      return send(vpn);
+    }
+    if (path === '/api/diagnostics') return send({});
+    return route.abort();
+  });
+  step('模拟 VPN 状态，验证错误地址、无效邀请码与重新扫码');
+  await page.reload();
+  await visible('[data-sync-label]:has-text("等待设置")');
+  await click('.choice[data-go="wireguard"]');
+  const host = page.locator('#cfgQuickServerAddr');
+  const invite = page.locator('#cfgWireGuardEnrollmentToken');
+  await host.fill('http://vpn.example.test:7300');
+  await click('#connectWireGuardBtn');
+  await visible('#vpnFormIssue:has-text("域名")');
+  await host.fill('vpn.example.test');
+  await page.locator('#cfgQuickServerPort').fill('7300');
+  await invite.fill('invalid');
+  await click('#connectWireGuardBtn');
+  await visible('#vpnFormIssue:has-text("wg1.")');
+  check(submissions.length === 0, '无效设置被提交');
+  await invite.fill(demoInvite.slice(0, -1) + 'C');
+  await click('#connectWireGuardBtn');
+  await visible('#wireguardConnectHint:has-text("已过期")');
+  await hidden('#proxyAddresses');
+  await click('#scanWireGuardQRBtn');
+  const [chooser] = await Promise.all([page.waitForEvent('filechooser'), click('#wireguardQRImageBtn')]);
+  await chooser.setFiles({ name: 'invitation.png', mimeType: 'image/png', buffer: png });
+  await page.locator('#wireguardQRScanner').waitFor({ state: 'hidden' });
+  check(await invite.inputValue() === demoInvite, '扫码结果与示例邀请码不一致');
+  await click('#connectWireGuardBtn');
+  await visible('#wireguardConnectHint:has-text("等待管理员批准")');
+  await hidden('#cancelEnrollment');
+  check(submissions[1]?.wireguardEnrollmentToken === demoInvite &&
+    submissions[1].serverAddr === 'vpn.example.test' && submissions[1].serverPort === 7300 &&
+    submissions[1].wireguardMode === 'app-proxy' && submissions[1].wireguardAutoConnect, 'VPN 设置不完整');
+  await hidden('#proxyAddresses');
+  step('验证仅代理设备不能发布，握手前不显示可复制地址');
+  await click('[data-view="proxies"]');
+  await visible('#shareLocked:has-text("仅获准")');
+  for (const s of ['#shareSetup', '#quickShare', '#addProxyBtn', '#shareList']) await hidden(s);
+  status.status = 'online';
+  vpn.state = 'connected';
+  await click('[data-view="wireguard"]');
+  await visible('#wireguardConnectHint:has-text("等待 VPN 握手")');
+  await hidden('#proxyAddresses');
+  check(!await page.locator('#wireguardStatusBody tr:has-text("SOCKS5")').count(), '握手前详情披露了未就绪的地址');
+  vpn.hasHandshake = true;
+  vpn.lastHandshake = '2026-12-19T00:00:00Z';
+  await refresh();
+  await visible('#proxyAddresses');
+  await hidden('#vpnInviteFields');
+  await checkLayout(page, 1366, 820, false, 'vpn-ready');
+  await checkLayout(page, 375, 812, true, 'vpn-ready-mobile');
+  for (const [id, value] of [['socksAddress', vpn.proxySocks5], ['httpAddress', vpn.proxyHttp]]) {
+    await click('[data-copy-field="' + id + '"]');
+    check(await page.evaluate(() => window.lastCopy) === value, '代理地址不是实际返回的监听地址');
+  }
+  step('验证手动断开、已注册设备免扫码重连、Linux 模式和 Windows 提权提示');
+  await click('#disconnectWireGuardBtn');
+  await visible('#wireguardConnectHint:has-text("代理已断开")');
+  await hidden('#proxyAddresses');
+  await page.locator('#cfgWireGuardMode').selectOption('global');
+  await click('#connectWireGuardBtn');
+  await visible('#vpnNextHint:has-text("全局代理已开启")');
+  check(submissions[2].wireguardMode === 'global' && !submissions[2].wireguardEnrollmentToken,
+    '重连时未保留全局代理选项，或错误复用邀请码');
+  await hidden('#proxyAddresses');
+  await click('#disconnectWireGuardBtn');
+  await visible('#wireguardConnectHint:has-text("代理已断开")');
+  caps = { platform: 'windows', supportedModes: ['app-proxy'], needsElevation: true };
+  await page.reload();
+  await click('.choice[data-go="wireguard"]');
+  await visible('#vpnPlatform:has-text("run-client-as-admin.cmd")');
+  check(await page.locator('#connectWireGuardBtn').isDisabled() &&
+    await page.locator('#cfgWireGuardModeGlobal').isDisabled(), '未提权或无全局模式时仍可操作');
+}
+
+async function run() {
+  const channel = process.env.TUNNEL_BROWSER_CHANNEL || (process.platform === 'win32' ? 'msedge' : undefined);
+  const browser = await chromium.launch({ channel, headless: true });
+  try {
+    const context = await browser.newContext({ viewport: { width: 1366, height: 820 }, reducedMotion: 'reduce' });
+    context.setDefaultTimeout(12000);
+    context.on('page', (page) => page.on('pageerror', (e) => errors.push(e.name)));
+    const user = await context.newPage();
+    await user.addInitScript(() => Object.defineProperty(navigator, 'clipboard', {
+      configurable: true, value: { writeText: async (value) => { window.lastCopy = value; } },
+    }));
+    const visible = (selector) => user.locator(selector).waitFor({ state: 'visible' });
+    const click = (selector) => user.locator(selector).click();
+    const fill = (selector, value) => user.locator(selector).fill(String(value));
+    const home = () => click('.guided:visible [data-go="home"]');
+    step('首次启动进入双入口，校验桌面、窄屏和深色模式');
+    await user.goto(fixture.launch);
+    await visible('#homeTitle');
+    await visible('[data-sync-label]:has-text("等待设置")');
+    check(!user.url().includes('#'), '片段未清除');
+    check(await user.locator('.choice').count() === 2, '入口数量不符');
+    await checkLayout(user, 1366, 820, false, 'home');
+    await checkLayout(user, 320, 620, false, 'home-small');
+    await checkLayout(user, 375, 812, false, 'home-mobile');
+    await click('#moreMenu');
+    await visible('#quitBtn');
+    await user.keyboard.press('Escape');
+    await checkLayout(user, 812, 375, true, 'home-wide');
+    await checkLayout(user, 1024, 768, true, 'home-dark');
+    await click('.choice[data-go="wireguard"]');
+    await visible('#wireguardForm');
+    check(await user.locator('#cfgQuickServerPort').inputValue() === '7000', '控制端口无默认值');
+    check(await user.locator('#cfgQuickServerAddr').inputValue() === '', '首次启动不应显示默认回环服务器');
+    await checkLayout(user, 375, 812, true, 'vpn-mobile');
+    await checkLayout(user, 1366, 820, false, 'vpn');
+    await home();
+
+    step('管理员在未启用 MCP 时读取控制指纹');
+    const admin = await context.newPage();
+    await admin.goto(fixture.server);
+    await admin.locator('#pwd').fill(fixture.admin);
+    await admin.locator('#loginBtn').click();
+    await admin.locator('[data-view="config"]').click();
+    await admin.locator('#loadControlPin').click();
+    await admin.locator('#mcpPin').waitFor();
+    const pin = await admin.locator('#mcpPin').inputValue();
+    check(/^[0-9a-f]{64}$/.test(pin), '没有有效指纹');
+    check(!await admin.locator('#mcpEnabled').isChecked(), '不应开启 MCP');
+    const png = await admin.evaluate((text) => {
+      const node = document.createElement('div');
+      new QRCode(node, { text, width: 320, height: 320, correctLevel: QRCode.CorrectLevel.M });
+      return node.querySelector('canvas').toDataURL().split(',')[1];
+    }, demoInvite);
+    await admin.close();
+
+    step('真实控制连接报告服务端未启用 VPN，放弃未完成的邀请后可改选分享');
+    // 只模拟是否已提权。临时服务端未配置 VPN，注册阶段即会拒绝，不会创建网卡。
+    const capsRoute = '**/api/wireguard/capabilities';
+    await user.route(capsRoute, (route) => route.fulfill({ json: { platform: 'windows', supportedModes: ['app-proxy'] } }));
+    await user.reload();
+    await visible('[data-sync-label]:has-text("等待设置")');
+    await click('.choice[data-go="wireguard"]');
+    await fill('#cfgQuickServerAddr', '127.0.0.1');
+    await fill('#cfgQuickServerPort', fixture.controlPort);
+    await fill('#cfgWireGuardEnrollmentToken', 'wg1.' + pin + '.' + 'A'.repeat(43));
+    await click('#connectWireGuardBtn');
+    await visible('#wireguardConnectHint:has-text("还没有准备好 VPN")');
+    await click('[data-view="proxies"]');
+    await visible('#shareLocked:has-text("注册还没有完成")');
+    await click('#backToInvite');
+    user.once('dialog', (dialog) => dialog.accept());
+    await click('#cancelEnrollment');
+    await visible('#homeTitle');
+    await visible('[data-sync-label]:has-text("等待设置")');
+    await user.unroute(capsRoute);
+
+    step('配置分享权限及 TLS，确认未提交无效表单');
+    await click('[data-go="proxies"]');
+    await visible('#shareSetup');
+    check(!await user.locator('#shareHost').inputValue() && !await user.locator('#sharePin').inputValue(),
+      '未配置发布权限时不应沿用已取消的 VPN 地址或指纹');
+    check(await user.locator('#addProxyBtn').isHidden(), '新设备不应跳过首次设置');
+    await checkLayout(user, 375, 812, false, 'share-mobile');
+    await checkLayout(user, 1366, 820, false, 'share-setup');
+    await click('#saveShareServer');
+    await visible('#shareSetupError:has-text("域名")');
+    await fill('#shareHost', '127.0.0.1');
+    await fill('#sharePort', fixture.controlPort);
+    await fill('#shareToken', fixture.token);
+    await fill('#sharePin', pin);
+    await click('#saveShareServer');
+    await visible('#quickShare');
+    await click('#addProxyBtn');
+    await visible('#proxyModal.is-open');
+    check(await user.locator('#pTemplate option').count() >= 22, '高级模板缺失');
+    await user.keyboard.press('Escape');
+    await fill('#shareLocal', fixture.localPort);
+    await click('#publishBtn');
+    await visible('#shareError:has-text("确认")');
+    await user.locator('#shareConfirm').check();
+    await checkLayout(user, 1366, 820, false, 'share-confirm');
+    step('自动分配并访问经真实隧道转发的网页');
+    await click('#publishBtn');
+    await visible('#shareLink');
+    const address = await user.locator('#shareAddress').textContent();
+    const target = new URL(address);
+    check(target.hostname === '127.0.0.1' && +target.port >= 41001 && +target.port <= 42000, '未返回实际端口');
+    await click('[data-copy-field="shareAddress"]');
+    check(await user.evaluate(() => window.lastCopy) === address, '复制的地址不匹配');
+    const result = await fetch(address, { signal: AbortSignal.timeout(5500) });
+    check(await result.text() === 'tunnel-local-preview', '访客未收到本机网页内容');
+    await checkLayout(user, 375, 812, true, 'share-result-mobile');
+    check(await user.locator('#proxiesBody .table-wrap').evaluate((el) => el.scrollWidth <= el.clientWidth),
+      '窄屏映射列表需要横向滚动');
+    check(await user.locator('#proxiesBody .switch').evaluate((el) => el.offsetWidth >= 44), '启用控件过小');
+    await checkLayout(user, 1366, 820, false, 'share-result');
+    step('停止分享后确认原端口关闭，检查高级页面与重新登录');
+    await click('#stopShare');
+    await visible('#shareOutcome:has-text("停止分享")');
+    await delay(300);
+    const open = await fetch(address, { signal: AbortSignal.timeout(1500) }).then(() => true, () => false);
+    check(!open, '停止后仍能访问已分享的端口');
+    for (const view of ['diagnostics', 'config', 'logs', 'overview', 'home']) {
+      await click('[data-view="' + view + '"]');
+      await visible('[data-view-panel="' + view + '"]');
+    }
+    await click('#logoutBtn');
+    await visible('#accessPath');
+    await checkLayout(user, 375, 812, false, 'login-mobile');
+    await checkLayout(user, 1366, 820, false, 'login');
+    await fill('#pwd', fixture.password);
+    await click('#loginBtn');
+    await visible('#homeTitle');
+    await checkVPN(user, Buffer.from(png, 'base64'));
+    check(errors.length === 0, '面板发生 JavaScript 异常 ' + errors.join(','));
+  } finally {
+    await browser.close();
+  }
+}
+run().catch((err) => {
+  const reason = String(err.message).split('\n')[0].replace(/https?:\/\/\S+/g, '[地址]');
+  console.error(stage, err.name, reason, errors);
+  process.exitCode = 1;
+});

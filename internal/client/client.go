@@ -733,7 +733,7 @@ func (c *Client) RunID() string {
 func (c *Client) setStatus(s string, err string) {
 	c.mu.Lock()
 	c.status = s
-	if err != "" {
+	if err != "" || s != StatusRetrying {
 		c.lastErr = err
 	}
 	c.mu.Unlock()
@@ -755,13 +755,39 @@ func (c *Client) NotifyReload() {
 	}
 }
 
+// RunDesktop 让未配置的新桌面客户端等用户选好用途，避免不停重试默认回环地址。
+// 已配置的客户端和无头服务仍按原来的方式自动连接。
+func (c *Client) RunDesktop() {
+	c.run(true)
+}
+
+func needsSetup(cfg config.ClientConfig) bool {
+	return cfg.ServerAddr == "127.0.0.1" && cfg.ServerPort == 7000 &&
+		cfg.Token == "" && len(cfg.Proxies) == 0 && !cfg.WireGuardEnabled &&
+		cfg.WireGuardEnrollmentToken == "" && cfg.WireGuardDeviceToken == "" &&
+		cfg.WireGuardServerFingerprint == ""
+}
+
 // Run 主循环：连接 → 登录 → 上报隧道 → 维持心跳，断线自动重连。
 func (c *Client) Run() {
+	c.run(false)
+}
+
+func (c *Client) run(desktop bool) {
 	for {
 		select {
 		case <-c.closeCh:
 			return
 		default:
+		}
+		if desktop && needsSetup(c.Config()) {
+			c.setStatus(StatusDisconnected, "")
+			select {
+			case <-c.closeCh:
+				return
+			case <-c.reloadCh:
+				continue
+			}
 		}
 
 		err := c.connectAndRun()
@@ -855,9 +881,10 @@ func (c *Client) connectAndRun() error {
 		return errors.New("client closed")
 	}
 	defer c.endSession()
+	defer conn.Close()
 
-	if err := c.login(conn); err != nil {
-		_ = conn.Close()
+	// 登录沿用拨号时验证过的配置，防止首次设置期间把新凭据发给旧连接。
+	if err := c.login(conn, cfg); err != nil {
 		return err
 	}
 
@@ -884,9 +911,19 @@ func (c *Client) connectAndRun() error {
 	return c.readLoop(conn)
 }
 
+func sameControlIdentity(a, b config.ClientConfig) bool {
+	return a.ServerAddr == b.ServerAddr && a.ServerPort == b.ServerPort && a.Token == b.Token &&
+		a.WireGuardServerFingerprint == b.WireGuardServerFingerprint &&
+		a.WireGuardEnrollmentToken == b.WireGuardEnrollmentToken && a.WireGuardDeviceToken == b.WireGuardDeviceToken &&
+		a.WireGuardUserID == b.WireGuardUserID && a.WireGuardDeviceID == b.WireGuardDeviceID &&
+		a.WireGuardPrivateKeyPath == b.WireGuardPrivateKeyPath
+}
+
 // login 发送登录包并校验响应。
-func (c *Client) login(conn net.Conn) error {
-	cfg := c.store.Get()
+func (c *Client) login(conn net.Conn, cfg config.ClientConfig) error {
+	if !sameControlIdentity(cfg, c.Config()) {
+		return errors.New("连接设置已更新，重新拨号")
+	}
 	host := hostname()
 	enrollmentToken := strings.TrimSpace(cfg.WireGuardEnrollmentToken)
 	serverFingerprint := strings.ToLower(strings.TrimSpace(cfg.WireGuardServerFingerprint))
@@ -940,6 +977,9 @@ func (c *Client) login(conn net.Conn) error {
 	if resp.Type != msg.TypeLoginResp {
 		return fmt.Errorf("意外的响应类型 %q", resp.Type)
 	}
+	if !sameControlIdentity(cfg, c.Config()) {
+		return errors.New("连接设置已更新，忽略旧服务器的登录响应")
+	}
 	if resp.Error != "" {
 		if strings.TrimSpace(cfg.WireGuardDeviceToken) != "" {
 			_ = c.store.Update(func(next *config.ClientConfig) {
@@ -956,9 +996,17 @@ func (c *Client) login(conn net.Conn) error {
 		return errors.New(resp.Error)
 	}
 	if resp.WireGuardServerKey != "" {
+		stale := false
 		if err := c.store.Update(func(next *config.ClientConfig) {
-			next.WireGuardEnabled = true
-			next.WireGuardAutoConnect = true
+			if !sameControlIdentity(cfg, *next) {
+				stale = true
+				return
+			}
+			// 只有首次注册默认开启。重新认证不能撤销用户主动断开的选择。
+			if enrollmentToken != "" {
+				next.WireGuardEnabled = true
+				next.WireGuardAutoConnect = true
+			}
 			next.WireGuardServerKey = resp.WireGuardServerKey
 			next.WireGuardEndpoint = resp.WireGuardEndpoint
 			next.WireGuardAllowedIPs = append([]string(nil), resp.WireGuardAllowedIPs...)
@@ -984,6 +1032,9 @@ func (c *Client) login(conn net.Conn) error {
 			next.WireGuardApprovalPending = resp.WireGuardApprovalPending
 		}); err != nil {
 			return fmt.Errorf("保存 WireGuard 自动配置失败: %w", err)
+		}
+		if stale {
+			return errors.New("设备注册信息已更换，忽略旧服务器的配置")
 		}
 	}
 
@@ -1038,14 +1089,39 @@ func (c *Client) setProxyStatus(p *msg.ProxyConf, online bool, errStr string) {
 	st.Type = p.Type
 	st.LocalAddr = fmt.Sprintf("%s:%d", p.LocalIP, p.LocalPort)
 	st.RemotePort = p.RemotePort
+	st.RemoteAddr = ""
+	st.Domain = ""
 	st.Enabled = p.Enabled
 	st.Online = online
 	st.Error = errStr
 	st.UpdatedAt = time.Now().UnixMilli()
 	if p.CustomDomain != "" {
 		st.Domain = p.CustomDomain
-	} else if p.SubDomain != "" {
-		st.Domain = p.SubDomain + ".*"
+	}
+}
+
+// 服务端在 NAT 后面时可能只知道自己的内网 IP。端口以分配结果为准，
+// 主机沿用客户端连接的地址。旧服务端不回传地址时仅可推导固定端口。
+func (st *ProxyStatus) applyAddress(host, assigned string) {
+	switch strings.ToLower(st.Type) {
+	case "http", "https":
+		if assigned != "" {
+			st.Domain = assigned
+		}
+		st.RemoteAddr = st.Domain
+	case "tcp", "udp":
+		_, port, err := net.SplitHostPort(strings.TrimPrefix(assigned, "udp://"))
+		if err == nil {
+			if n, err := strconv.Atoi(port); err == nil && n > 0 && n <= 65535 {
+				st.RemotePort = n
+			}
+		}
+		if st.RemotePort > 0 {
+			st.RemoteAddr = net.JoinHostPort(host, strconv.Itoa(st.RemotePort))
+			if strings.EqualFold(st.Type, "udp") {
+				st.RemoteAddr = "udp://" + st.RemoteAddr
+			}
+		}
 	}
 }
 
@@ -1069,6 +1145,7 @@ func (c *Client) ProxyStatuses() []ProxyStatus {
 
 // readLoop 读取服务端下行消息，阻塞直到连接断开。
 func (c *Client) readLoop(conn net.Conn) error {
+	host := c.Config().ServerAddr
 	for {
 		select {
 		case <-c.closeCh:
@@ -1099,8 +1176,10 @@ func (c *Client) readLoop(conn net.Conn) error {
 			if st, ok := c.proxies[m.ProxyName]; ok {
 				st.Online = online
 				st.Error = m.Error
-				if m.RemoteAddr != "" {
-					st.RemoteAddr = m.RemoteAddr
+				if online {
+					st.applyAddress(host, m.RemoteAddr)
+				} else {
+					st.RemoteAddr = ""
 				}
 				st.UpdatedAt = time.Now().UnixMilli()
 			}
@@ -1371,7 +1450,12 @@ func (c *Client) endSession() {
 	c.mu.Lock()
 	c.conn = nil
 	c.mcpURL = ""
+	c.runID = ""
 	c.mu.Unlock()
+	// 旧会话断开后，自动分配的端口可能已由别的客户端使用。
+	c.proxyMu.Lock()
+	clear(c.proxies)
+	c.proxyMu.Unlock()
 	c.sessionWg.Done()
 }
 

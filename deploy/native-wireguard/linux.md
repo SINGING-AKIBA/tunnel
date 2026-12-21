@@ -16,7 +16,7 @@ The default configuration and private key are stored under `~/.config/TunnelClie
 
 ## Ordinary WireGuard VPN user
 
-Start the desktop client with `tunnel-client -desktop`, open the local dashboard, and use “快速连接”. Enter only the server address, TCP control port and one-time device invitation. The client generates and stores its private key automatically. Ordinary WireGuard users must not receive or enter the server-wide reverse-tunnel access token.
+Start the desktop client with `tunnel-client -desktop`. Choose “让应用走代理” on the home page and enter the server address, TCP control port and one-time invitation. Once the handshake completes, configure the proxy in your application. The server-wide reverse-tunnel access token is reserved for trusted publishing devices. See `使用说明.txt` for both workflows.
 
 ## Run as a service (reverse-tunnel mode)
 

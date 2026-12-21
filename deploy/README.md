@@ -4,8 +4,8 @@ Tunnel 是 Go 实现的内网穿透与 WireGuard VPN 工具。核心控制面为
 WireGuard 数据面使用官方 WireGuard Go 库、平台 TUN 驱动和 Linux netlink/nftables 依赖。
 无需数据库或额外常驻运行时。
 
-- 服务端 `tunnel-server`：部署在有公网 IP 的机器上，只开**一个**监听端口（默认 7000）承接所有客户端。
-- 客户端 `tunnel-client`：部署在内网机器上，把内网服务映射到服务端的公网端口。
+- 服务端 `tunnel-server` 部署在有公网地址的机器上。控制和工作连接共用 TCP 接入端口（默认 7000）。外部访客使用的端口、域名入口、WireGuard UDP 和公网诊断 HTTPS 按实际用途另外放行。
+- 客户端 `tunnel-client` 运行在用户电脑上。首页提供「让应用走代理」和「分享本机服务」两个入口。用户操作见[客户端使用说明](../docs/user-guide/getting-started.md)。
 
 可选的[公网 HTTPS MCP 诊断](../docs/user-guide/ai-diagnostics.md)使用独立的 `/mcp` 入口，默认关闭。在管理面板打开「服务端配置 → 公网 MCP」，填写公网地址，选择服务端直接提供 HTTPS 或[本机 Nginx 反向代理](nginx-tunnel-mcp.conf)，点击「保存并应用 MCP」即可生效。目标电脑只运行 Tunnel 客户端，在「AI 诊断」中授权。
 
@@ -115,7 +115,7 @@ sudo -u tunnel ./tunnel-server -gen-config -c /opt/tunnel/server.json
 
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
-| `bindAddr` / `bindPort` | `0.0.0.0` / `7000` | 客户端接入端口。**所有隧道流量都复用这一个端口**，客户端回连也走它 |
+| `bindAddr` / `bindPort` | `0.0.0.0` / `7000` | 客户端的控制连接和反向隧道工作连接共用此 TCP 端口 |
 | `dashboardAddr` | `127.0.0.1` | 面板监听地址。与 `bindAddr` 刻意解耦，别改成 `0.0.0.0` |
 | `dashboardPort` | `7500` | 面板端口 |
 | `dashboardUser` / `dashboardPwd` | `admin` / 随机 | 面板登录凭据 |
@@ -172,11 +172,20 @@ journalctl -u tunnel-server -n 50 --no-pager
 
 如果原配置没有 `wireguardStatePath`，旧版本运行期间创建的邀请码/设备状态没有持久化，重启后需要重新生成邀请码。若原配置已有状态路径，命令会保留它。重启后确认日志没有 WireGuard 初始化错误，并确认云安全组及主机防火墙放行控制 TCP 端口和 `wireguardListenPort` 对应的 UDP 端口。已有邀请码绑定原控制 TLS 证书指纹；保留原 TLS 路径和状态文件时无需重新签发。
 
+### 为分享本机服务准备发布设备
+
+1. 在受信任的服务器上保管生成配置时的接入令牌。建议限制 `allowPorts` 为计划开放的端口范围，并与云安全组、系统防火墙和公网转发端口对应。
+2. 管理员登录服务端面板，点击「服务端配置 → 客户端接入 → 查看连接指纹」。首次查看可能在指定路径创建控制证书和私钥。保存好这对文件，升级时沿用。此操作无需配置公网 MCP。
+3. 在受信任的客户端选「分享本机服务」，填写可访问的主机、控制端口、接入令牌和 64 位连接指纹。现有发布客户端也可在「客户端配置」中核对指纹。全局令牌会保存在发布设备中，请勿提供给访客或普通 VPN 用户。
+4. 选择服务并确认发布。从不同网络验证地址后再交给访客。如果控制地址与访客入口不同，请使用实际公网主机名和访客端口。自动分配的端口在重连后可能改变，固定对外地址时请指定端口。
+
+建议同步升级客户端和服务端。新版服务端会向客户端返回实际分配的端口或完整域名。旧服务端没有回传时，客户端只能推断固定端口或已明确配置的域名。管理员可在「隧道映射」核对结果。
+
 ### 客户端自动注册 WireGuard
 
 服务端启动 WireGuard 数据面并配置 `wireguardEndpoint` 后，打开服务端面板的
-“WireGuard 设备”页面，在“创建客户端连接邀请码”中填写用户 ID、设备 ID 和有效期。
-普通用户只需填写服务端地址、TCP 控制端口和一次性邀请码，**不需要服务端全局接入令牌**。
+「WireGuard 设备」页面，在「创建客户端连接」中填写设备名称和有效期，点击「生成连接邀请」。用户和设备 ID 自动生成，也可在高级选项指定已有用户。
+请提供服务端地址、TCP 控制端口和一次性邀请码或二维码。普通用户打开「让应用走代理」按提示连接。详细步骤见[WireGuard 快速指南](../docs/user-guide/wireguard-quick-start.md)。
 邀请码已绑定用户与设备，并携带服务端 TLS 证书指纹；客户端先校验 TLS 身份，再提交邀请码和本机公钥。
 服务端原子消费邀请码、创建设备并签发设备级凭证（服务端只保存哈希）；客户端保存凭证、清除邀请码，
 并自动接收服务端公钥、UDP endpoint、带 CIDR 前缀的隧道地址及服务端网关路由。后续重连使用设备级凭证，
@@ -311,11 +320,10 @@ stream {
 ### Windows（普通用户 + UAC）
 
 使用原生 WireGuard 发布包 `dist/tunnel-windows-amd64.zip`，完整解压到用户可写目录。
-双击 `run-client-as-admin.cmd`，在 Windows UAC 对话框中允许创建 VPN 网卡。
+只分享服务时双击 `tunnel-client.exe`。使用 VPN 时先退出已有实例，双击 `run-client-as-admin.cmd`，在 Windows UAC 对话框中允许创建 VPN 网卡。
 
-压缩包已包含经过 SHA-256 校验的 Wintun 0.14.1 `wintun.dll)，不需要用户单独下载 DLL。
-客户端配置、日志和私钥保存在当前用户的 `%APPDATA%\\TunnelClient\\`；快速连接只需填写服务端地址、
-控制端口和一次性邀请码。邀请码已绑定服务端 TLS 指纹；桌面进程不显示控制台，排障日志位于该用户数据目录。
+原生打包脚本校验 Wintun 0.14.1 压缩包后将 `wintun.dll` 放在 EXE 同目录。
+客户端配置、日志和私钥默认保存在当前用户的 `%APPDATA%\TunnelClient\`。登录页需要的本机账号、密码和实际面板 URL 可在该目录的 `dashboard-access.txt` 查看，请勿转发。首次从默认桌面配置自动打开浏览器时支持一次性本机登录。
 
 再次启动会检测已有实例并打开现有面板。不要只复制 EXE；必须保留同目录的 `wintun.dll`。
 
@@ -431,6 +439,7 @@ UDP 会话按访客源地址隔离，单隧道最多 4096 个活动会话，空�
 
 | 模板 | 底层传输 | 默认端口 | 说明 |
 | --- | --- | ---: | --- |
+| 本机网页（HTTP） | TCP | 8080 | 可直接按主机和端口访问，使用网页自身的访问控制 |
 | SSH / SFTP | TCP | 22 | SSH 与 SFTP 共用 TCP |
 | FTP / FTPS 被动模式 | TCP 端口组 | 21 + 被动范围 | 21 只是控制连接；必须配置被动端口组，详见下节 |
 | MySQL | TCP | 3306 | 数据库协议由内网 MySQL 服务处理 |
@@ -497,7 +506,7 @@ FTP 服务端应限制被动端口范围，不要把整个高位端口段无差�
 
 应用协议模板（SSH、数据库、DNS、NTP、WireGuard 等）只预设传输类型和默认端口，
 Tunnel 不解析这些应用协议。DNS 的 UDP 53 与 TCP 53 是两条独立隧道；
-Syslog UDP 514 与 TCP Syslog 同理。WireGuard 使用 UDP 模板，不代表 Tunnel 实现 VPN 协议栈。
+Syslog UDP 514 与 TCP Syslog 同理。WireGuard 的 UDP 模板仅转发已有服务的报文。使用内置 VPN 时请走「让应用走代理」的设备注册流程。
 
 
 

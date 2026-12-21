@@ -2,9 +2,11 @@ package server
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -15,6 +17,9 @@ import (
 // newDashTest 构造一个只用于面板 API 测试的 Dashboard（不启动监听）。
 func newDashTest(t *testing.T, cfg config.ServerConfig) (*Dashboard, *config.Store[config.ServerConfig]) {
 	t.Helper()
+	if cfg.WireGuardStatePath == "wireguard-state.json" {
+		cfg.WireGuardStatePath = filepath.Join(t.TempDir(), "wireguard-state.json")
+	}
 	store, err := config.NewStore(filepath.Join(t.TempDir(), "server.json"), config.DefaultServerConfig)
 	if err != nil {
 		t.Fatalf("创建配置存储失败: %v", err)
@@ -23,6 +28,53 @@ func newDashTest(t *testing.T, cfg config.ServerConfig) (*Dashboard, *config.Sto
 		t.Fatalf("写入初始配置失败: %v", err)
 	}
 	return NewDashboard(New(store)), store
+}
+
+func TestControlFingerprintRequiresAdminAndSameOrigin(t *testing.T) {
+	cfg := config.DefaultServerConfig()
+	dir := t.TempDir()
+	cfg.ControlTLSCertPath = filepath.Join(dir, "control-cert.pem")
+	cfg.ControlTLSKeyPath = filepath.Join(dir, "control-key.pem")
+	d, _ := newDashTest(t, cfg)
+	d.sessions["admin"] = time.Now().Add(time.Hour)
+	const origin = "https://panel.example.test"
+	for _, tc := range []struct {
+		method string
+		from   string
+		auth   bool
+		want   int
+	}{
+		{http.MethodPost, origin, false, http.StatusUnauthorized},
+		{http.MethodGet, origin, true, http.StatusMethodNotAllowed},
+		{http.MethodPost, "https://other.example.test", true, http.StatusForbidden},
+		{http.MethodPost, origin, true, http.StatusOK},
+	} {
+		req := httptest.NewRequest(tc.method, origin+"/api/control/fingerprint", nil)
+		req.Header.Set("Origin", tc.from)
+		if tc.auth {
+			req.AddCookie(&http.Cookie{Name: "tunnel_srv_sess", Value: "admin"})
+		}
+		rec := httptest.NewRecorder()
+		d.mux.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Fatalf("请求 %+v 返回 %d", tc, rec.Code)
+		}
+		if tc.want != http.StatusOK {
+			if _, err := os.Stat(cfg.ControlTLSKeyPath); !os.IsNotExist(err) {
+				t.Fatal("拒绝请求时不应创建控制证书")
+			}
+			continue
+		}
+		var body map[string]string
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		pin := body["controlFingerprint"]
+		if _, err := hex.DecodeString(pin); err != nil || len(pin) != 64 || pin != d.server.ControlTLSFingerprint() ||
+			len(body) != 1 || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("应只返回有效的控制指纹并禁止缓存")
+		}
+	}
 }
 
 // postConfig 以已登录会话提交配置，返回响应。

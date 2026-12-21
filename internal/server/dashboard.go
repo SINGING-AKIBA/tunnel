@@ -110,6 +110,25 @@ func (d *Dashboard) routes() {
 	d.mux.HandleFunc("/api/proxies", d.auth(d.handleProxies))
 	d.mux.HandleFunc("/api/logs", d.auth(d.handleLogs))
 	d.mux.HandleFunc("/api/config", d.auth(d.handleConfig))
+	// 首次查看可能创建控制证书，只有管理员显式请求时才执行。
+	d.mux.HandleFunc("/api/control/fingerprint", d.auth(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "仅支持 POST"})
+			return
+		}
+		if err := http.NewCrossOriginProtection().Check(r); err != nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "请从受信任的服务端面板操作"})
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		pin := d.server.ControlTLSFingerprint()
+		if pin == "" {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "无法读取控制证书，请检查证书、私钥路径及文件权限并重启服务"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"controlFingerprint": pin})
+	}))
 	d.mux.HandleFunc("/api/mcp/config", d.auth(d.handleMCPConfig))
 	d.mux.HandleFunc("/api/kick", d.auth(d.handleKick))
 }

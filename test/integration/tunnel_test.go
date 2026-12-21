@@ -297,6 +297,14 @@ func TestAutoPortAllocation(t *testing.T) {
 		t.Fatalf("自动分配端口 %d 不在 allowPorts 范围 40000-41000 内", allocated)
 	}
 	t.Logf("服务端自动分配远端端口 = %d", allocated)
+	status := cli.ProxyStatuses()
+	wantAddr := net.JoinHostPort("127.0.0.1", fmt.Sprint(allocated))
+	if len(status) != 1 || status[0].RemoteAddr != wantAddr || status[0].RemotePort != allocated {
+		t.Fatalf("客户端未收到实际访问地址 %s: %+v", wantAddr, status)
+	}
+	if cli.Config().Proxies[0].RemotePort != 0 {
+		t.Fatal("运行时端口不应覆盖用户的自动分配设置")
+	}
 
 	got, err := echoThrough(allocated, "auto-port-ok")
 	if err != nil {

@@ -7,9 +7,9 @@ The macOS client uses the native utun interface and platform route APIs. Creatin
 1. Extract the complete `tunnel-darwin-arm64.tar.gz` package.
 2. Run `bash ./run-client-macos.command`. macOS displays an administrator authorization prompt.
 3. The launcher starts the client and opens `http://127.0.0.1:7400` in the signed-in user's browser.
-4. Enter only the server address, TCP control port and one-time device invitation in “快速连接”. Ordinary WireGuard users do not need the server-wide reverse-tunnel access token.
+4. Sign in with the local dashboard credentials. Choose “让应用走代理” and enter the server address, TCP control port and one-time invitation. After the handshake, set the proxy in your application. See `使用说明.txt` for both workflows.
 
-The launcher stores runtime data in `/Library/Application Support/TunnelClient/`. The signed-in user can read `dashboard-access.txt` there to obtain the local dashboard login.
+The launcher stores runtime data in `~/Library/Application Support/TunnelClient/`. The signed-in user can read `dashboard-access.txt` there to obtain the local dashboard login.
 
 ## Security limitation
 
