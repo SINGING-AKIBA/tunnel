@@ -1,7 +1,9 @@
 package client
 
 import (
+	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -9,10 +11,203 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"tunnel/internal/config"
 	"tunnel/internal/msg"
+	"tunnel/internal/wireguard"
 )
+
+func TestDisconnectVPNKeepsActiveShare(t *testing.T) {
+	c := newWireGuardTestClient(t)
+	injectFakeWireGuardSession(c)
+	c.newWireGuardBackend = func(string) (wireguard.ClientBackend, error) {
+		return &fakeWireGuardBackend{}, nil
+	}
+	conn, peer := net.Pipe()
+	defer peer.Close()
+	defer conn.Close()
+	if !c.beginSession(conn) {
+		t.Fatal("控制会话未启动")
+	}
+	defer c.endSession()
+	c.setStatus(StatusOnline, "")
+	c.setProxyStatus(&msg.ProxyConf{Name: "demo", Type: "tcp", RemotePort: 44000, Enabled: true}, true, "")
+	if err := c.ConnectWireGuard(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	NewDashboard(c).handleWireGuardDisconnect(rec, httptest.NewRequest(http.MethodPost, "/api/wireguard/disconnect", nil))
+	if rec.Code != http.StatusOK || c.Config().WireGuardAutoConnect {
+		t.Fatal("断开 VPN 应持久关闭自动连接")
+	}
+	if got := c.ProxyStatuses(); len(got) != 1 || !got[0].Online || c.Status() != StatusOnline || len(c.reloadCh) != 0 {
+		t.Fatal("断开 VPN 不应重载控制连接或关闭服务分享")
+	}
+	if err := peer.SetReadDeadline(time.Now().Add(20 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.Read(make([]byte, 1)); err == nil || !os.IsTimeout(err) {
+		t.Fatal("断开 VPN 后控制连接应保持打开")
+	}
+}
+
+func TestDesktopLaunchRequiresLocalOriginAndSingleUse(t *testing.T) {
+	d := NewDashboard(newClientForLifecycleTest(t))
+	addr := &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 7401}
+	const origin = "http://127.0.0.1:7401"
+	if _, err := d.FirstLaunchURL(&net.TCPAddr{IP: net.IPv4zero, Port: 7401}); err == nil {
+		t.Fatal("不应为外部地址签发首次启动链接")
+	}
+	issue := func() string {
+		t.Helper()
+		url, err := d.FirstLaunchURL(addr)
+		if err != nil || !strings.HasPrefix(url, origin+"/#launch=") {
+			t.Fatalf("首次启动链接生成失败: %v", err)
+		}
+		return strings.TrimPrefix(url, origin+"/#launch=")
+	}
+	login := func(ticket, from, remote string, want int) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, origin+"/api/login", strings.NewReader(`{"launch":"`+ticket+`"}`))
+		req.RemoteAddr = remote
+		req.Header.Set("Origin", from)
+		rec := httptest.NewRecorder()
+		d.Handler().ServeHTTP(rec, req)
+		if rec.Code != want || strings.Contains(rec.Body.String(), ticket) {
+			t.Fatalf("首次登录返回 %d，期望 %d，响应不能包含口令", rec.Code, want)
+		}
+		if want == http.StatusOK {
+			cookies := rec.Result().Cookies()
+			if len(cookies) != 1 || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode {
+				t.Fatal("未建立受保护的本机会话")
+			}
+			req.AddCookie(cookies[0])
+			if !d.authorized(req) {
+				t.Fatal("首次登录未建立会话")
+			}
+		} else if len(rec.Result().Cookies()) != 0 {
+			t.Fatal("验证失败时签发了会话")
+		}
+	}
+	const local = "127.0.0.1:55555"
+	ticket := issue()
+	login(ticket, "http://127.0.0.1:7400", local, 401)
+	login(ticket, origin, "192.0.2.1:80", 401)
+	login("invalid", origin, local, 401)
+	login(ticket, origin, local, 200)
+	login(ticket, origin, local, 401)
+	ticket = issue()
+	d.launchExpires = time.Now().Add(-time.Second)
+	login(ticket, origin, local, 401)
+	ticket = issue()
+	if err := d.client.store.Update(func(cfg *config.ClientConfig) {
+		cfg.DashboardUser = "admin"
+		cfg.DashboardPwd = "temporary"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	d.handleLogin(rec, httptest.NewRequest(http.MethodPost, origin+"/api/login",
+		strings.NewReader(`{"user":"admin","pwd":"temporary"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatal("普通面板密码登录失败")
+	}
+	login(ticket, origin, local, 401)
+}
+
+func TestEnrollmentProtectsPublishingIdentity(t *testing.T) {
+	t.Setenv("TUNNEL_HOME", t.TempDir())
+	cli := newClientForLifecycleTest(t)
+	d := NewDashboard(cli)
+	pin := strings.Repeat("a", 64)
+	if err := cli.store.Update(func(cfg *config.ClientConfig) {
+		cfg.Token = "publisher"
+		cfg.ServerAddr = "publish.example.test"
+		cfg.WireGuardServerFingerprint = pin
+		cfg.Proxies = []*msg.ProxyConf{{Name: "site", LocalPort: 8080, Enabled: true}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	read := func() clientSettingsInput {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		d.handleConfig(rec, httptest.NewRequest(http.MethodGet, "/api/config", nil))
+		var cfg clientSettingsInput
+		if err := json.Unmarshal(rec.Body.Bytes(), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(rec.Body.String(), "wg1.") || cfg.Token != "********" || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("面板不应回传邀请码或发布令牌明文")
+		}
+		return cfg
+	}
+	write := func(old, next clientSettingsInput, want int) {
+		t.Helper()
+		data, err := json.Marshal(map[string]any{"baseline": old, "config": next})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		d.handleConfig(rec, httptest.NewRequest(http.MethodPost, "/api/config", strings.NewReader(string(data))))
+		if rec.Code != want {
+			t.Fatalf("面板配置保存返回 %d，预期 %d", rec.Code, want)
+		}
+	}
+	before := read()
+	next := before
+	next.WireGuardEnrollmentToken = "not-an-invitation"
+	write(before, next, http.StatusBadRequest)
+	next.WireGuardEnrollmentToken = "wg1." + strings.Repeat("b", 64) + "." + strings.Repeat("B", 43)
+	write(before, next, http.StatusBadRequest)
+	next.WireGuardEnrollmentToken = "wg1." + pin + "." + strings.Repeat("A", 43)
+	next.ServerAddr = "other.example.test"
+	write(before, next, http.StatusBadRequest)
+	if !sameControlIdentity(cli.Config(), config.ClientConfig{
+		ServerAddr: before.ServerAddr, ServerPort: before.ServerPort, Token: "publisher",
+		WireGuardPrivateKeyPath: before.WireGuardPrivateKeyPath, WireGuardServerFingerprint: pin,
+	}) {
+		t.Fatal("无效的配置变更影响了现有身份")
+	}
+	next.ServerAddr = before.ServerAddr
+	write(before, next, http.StatusOK)
+	masked := read()
+	if masked.WireGuardEnrollmentToken != "********" {
+		t.Fatal("待消费的邀请码应脱敏")
+	}
+	edited := masked
+	edited.LogLevel = "warn"
+	write(masked, edited, http.StatusOK)
+	got := cli.Config()
+	if got.WireGuardEnrollmentToken != next.WireGuardEnrollmentToken ||
+		got.WireGuardServerFingerprint != pin || got.Token != "publisher" ||
+		len(got.Proxies) != 1 || !got.Proxies[0].Enabled {
+		t.Fatal("编辑面板配置时应保留邀请、身份和有效映射")
+	}
+	cancel := func() int {
+		rec := httptest.NewRecorder()
+		d.handleCancelEnrollment(rec, httptest.NewRequest(http.MethodPost, "/api/wireguard/cancel-enrollment", nil))
+		return rec.Code
+	}
+	if cancel() != http.StatusOK {
+		t.Fatal("应能放弃未完成的邀请")
+	}
+	got = cli.Config()
+	if got.WireGuardEnrollmentToken != "" || got.WireGuardServerFingerprint != pin ||
+		got.Token != "publisher" || got.ServerAddr != before.ServerAddr || len(got.Proxies) != 1 || !got.Proxies[0].Enabled {
+		t.Fatal("取消邀请后应保留原发布身份和映射")
+	}
+	if err := cli.store.Update(func(cfg *config.ClientConfig) {
+		cfg.WireGuardDeviceToken = "registered"
+		cfg.WireGuardApprovalPending = true
+		cfg.WireGuardAutoConnect = true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if cancel() != http.StatusConflict || !cli.Config().WireGuardAutoConnect || cli.Config().WireGuardDeviceToken != "registered" {
+		t.Fatal("不能用过时的取消请求清除已注册、待审批的设备")
+	}
+}
 
 func TestProxyTemplatesEndpointReturnsCatalog(t *testing.T) {
 	dashboard := NewDashboard(newClientForLifecycleTest(t))
@@ -29,8 +224,8 @@ func TestProxyTemplatesEndpointReturnsCatalog(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatalf("解析协议模板响应失败: %v", err)
 	}
-	if len(response.Templates) < 21 {
-		t.Fatalf("协议模板目录不完整: got=%d want>=21", len(response.Templates))
+	if len(response.Templates) < 22 {
+		t.Fatalf("协议模板目录不完整: got=%d want>=22", len(response.Templates))
 	}
 	byID := make(map[string]msg.ProxyTemplate, len(response.Templates))
 	for _, template := range response.Templates {
@@ -40,6 +235,7 @@ func TestProxyTemplatesEndpointReturnsCatalog(t *testing.T) {
 		transport string
 		port      int
 	}{
+		"web-http":       {"tcp", 8080},
 		"ssh":            {"tcp", 22},
 		"ftp-control":    {"tcp", 21},
 		"mysql":          {"tcp", 3306},

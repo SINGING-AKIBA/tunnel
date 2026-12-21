@@ -358,6 +358,21 @@
           <div class="topbar__sub">公网 MCP 可独立生效。基础监听端口变更需重启服务。</div>
         </div>
       </div>
+      <div class="card" style="margin-bottom:var(--space-4)">
+        <div class="card__head">
+          <div class="card__title">客户端接入</div>
+          <button type="button" class="btn btn--secondary btn--sm" id="loadControlPin">查看连接指纹</button>
+        </div>
+        <p class="field__hint" id="controlHelp" role="status">为分享服务的客户端核对服务器身份。首次查看可能生成控制证书，无需开启公网 MCP。使用应用代理的用户请到「WireGuard 设备」生成邀请。</p>
+        <div class="field hidden" id="mcpPinRow" style="margin:var(--space-3) 0 0">
+          <label class="field__label" for="mcpPin">控制连接 TLS 指纹（SHA-256）</label>
+          <div class="input-group">
+            <input class="input input--mono" style="min-width:0" id="mcpPin" readonly>
+            <button type="button" class="btn btn--secondary btn--sm" id="mcpCopyPin">复制指纹</button>
+          </div>
+          <div class="field__hint">请通过可信渠道提供指纹。接入令牌只交给有权发布服务的维护者，不要发给访客。</div>
+        </div>
+      </div>
       <form id="mcpForm" class="card" style="margin-bottom:var(--space-4)">
         <div class="card__head">
           <div>
@@ -405,14 +420,6 @@
             <div class="field__hint" id="mcpProxyHint"></div>
           </div>
         </fieldset>
-        <div class="field hidden" id="mcpPinRow">
-          <label class="field__label" for="mcpPin">控制连接 TLS 指纹（SHA-256）</label>
-          <div class="input-group">
-            <input class="input input--mono" style="min-width:0" id="mcpPin" readonly>
-            <button type="button" class="btn btn--secondary btn--sm" id="mcpCopyPin">复制指纹</button>
-          </div>
-          <div class="field__hint">供传统令牌客户端验证服务端身份。WireGuard 邀请注册的设备已自动绑定。</div>
-        </div>
         <div id="mcpFeedback" role="status" class="hidden" style="margin-bottom:var(--space-3)"></div>
         <div class="row">
           <button class="btn btn--primary" type="submit" id="mcpSave" disabled>保存并应用 MCP</button>
@@ -431,7 +438,7 @@
             <div class="field">
               <label class="field__label" for="cfgBindPort">客户端接入端口<span class="req">*</span></label>
               <input class="input input--mono" id="cfgBindPort" type="number" min="1" max="65535" placeholder="7000">
-              <div class="field__hint">所有隧道流量复用的唯一接入端口</div>
+              <div class="field__hint">控制连接与反向隧道工作连接共用此 TCP 端口。访客端口和 VPN 的 UDP 端口需单独放行。</div>
               <div class="field__error"><span></span></div>
             </div>
             <div class="field">
@@ -452,7 +459,7 @@
             <div class="field">
               <label class="field__label" for="cfgToken">客户端接入令牌</label>
               <input class="input input--mono" id="cfgToken" placeholder="留空表示不校验">
-              <div class="field__hint">客户端需配置相同 token 才能接入；保持 ******** 表示不修改</div>
+              <div class="field__hint">分享服务的受信任设备使用此令牌。普通 VPN 设备请用邀请码。保留 ******** 表示不修改。</div>
             </div>
             <div class="field">
               <label class="field__label"><input type="checkbox" id="cfgWireGuardRequireApproval"> 新 WireGuard 设备需要管理员批准</label>

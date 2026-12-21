@@ -66,6 +66,9 @@ func httpVHostFixture(t *testing.T, innerPort int) int {
 
 	waitStatus(t, cli, client.StatusOnline, 10*time.Second)
 	waitProxyOnline(t, cli, "web", 10*time.Second)
+	if statuses := cli.ProxyStatuses(); len(statuses) != 1 || statuses[0].Domain != "app.test.local" {
+		t.Fatalf("客户端未收到完整访问域名: %+v", statuses)
+	}
 	return vhostPort
 }
 

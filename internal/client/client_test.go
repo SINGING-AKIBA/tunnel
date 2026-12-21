@@ -217,7 +217,7 @@ func TestLoginAutoEnrollmentSavesWireGuardConfig(t *testing.T) {
 			WireGuardApprovalPending:  true,
 		})
 	}()
-	if err := cli.login(clientConn); err != nil {
+	if err := cli.login(clientConn, cli.Config()); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-serverDone; err != nil {
@@ -235,6 +235,41 @@ func TestLoginAutoEnrollmentSavesWireGuardConfig(t *testing.T) {
 }
 
 func TestLoginReauthenticatesWithScopedDeviceCredential(t *testing.T) {
+	for _, auto := range []bool{true, false} {
+		t.Run(fmt.Sprintf("auto=%t", auto), func(t *testing.T) {
+			testDeviceReauthentication(t, auto)
+		})
+	}
+}
+
+func TestLoginRejectsChangedServerAfterDial(t *testing.T) {
+	c := newClientForLifecycleTest(t)
+	dialed := c.Config()
+	if err := c.store.Update(func(cfg *config.ClientConfig) {
+		cfg.ServerAddr = "changed.example.test"
+		cfg.Token = "new-token"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	conn, peer := net.Pipe()
+	defer conn.Close()
+	defer peer.Close()
+	received := make(chan int, 1)
+	go func() {
+		n, _ := peer.Read(make([]byte, 4096))
+		received <- n
+		_ = peer.Close()
+	}()
+	if err := c.login(conn, dialed); err == nil {
+		t.Fatal("旧控制连接不应继续登录")
+	}
+	_ = conn.Close()
+	if <-received != 0 {
+		t.Fatal("拨号期间切换服务器时，不得向旧连接发送凭据")
+	}
+}
+
+func testDeviceReauthentication(t *testing.T, auto bool) {
 	cli := newClientForLifecycleTest(t)
 	keyPath := filepath.Join(t.TempDir(), "client.key")
 	if err := cli.store.Set(config.ClientConfig{
@@ -242,7 +277,7 @@ func TestLoginReauthenticatesWithScopedDeviceCredential(t *testing.T) {
 		WireGuardPrivateKeyPath: keyPath,
 		WireGuardDeviceToken:    "persisted-device-credential",
 		WireGuardEnabled:        true,
-		WireGuardAutoConnect:    true,
+		WireGuardAutoConnect:    auto,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +304,7 @@ func TestLoginReauthenticatesWithScopedDeviceCredential(t *testing.T) {
 			WireGuardKeepaliveSeconds: 25, WireGuardOnly: true,
 		})
 	}()
-	if err := cli.login(clientConn); err != nil {
+	if err := cli.login(clientConn, cli.Config()); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-serverDone; err != nil {
@@ -278,6 +313,30 @@ func TestLoginReauthenticatesWithScopedDeviceCredential(t *testing.T) {
 	got := cli.Config()
 	if got.WireGuardDeviceToken != "persisted-device-credential" || !got.WireGuardOnly {
 		t.Fatalf("device reauthentication state not preserved: %+v", got)
+	}
+	if got.WireGuardAutoConnect != auto {
+		t.Fatal("设备重新认证不应覆盖用户手动断开 VPN 的选择")
+	}
+}
+
+func TestProxyStatusUsesAssignedPortAndConfiguredHost(t *testing.T) {
+	for _, tc := range []struct {
+		kind, assigned string
+		port           int
+		want           string
+	}{
+		{"tcp", "10.0.0.1:41234", 0, "[2001:db8::1]:41234"},
+		{"udp", "udp://[::]:42424", 0, "udp://[2001:db8::1]:42424"},
+		{"http", "demo.example.test", 0, "demo.example.test"},
+		{"tcp", "", 80, "[2001:db8::1]:80"},
+		{"tcp", "", 0, ""},
+		{"tcp", "10.0.0.1:70000", 0, ""},
+	} {
+		st := ProxyStatus{Type: tc.kind, RemotePort: tc.port}
+		st.applyAddress("2001:db8::1", tc.assigned)
+		if st.RemoteAddr != tc.want {
+			t.Errorf("处理分配地址 %+v 返回 %q", tc, st.RemoteAddr)
+		}
 	}
 }
 
@@ -358,7 +417,7 @@ func TestLoginReturnsTypedWireGuardServerNotReadyError(t *testing.T) {
 			ErrorCode: msg.ErrorCodeWireGuardServerNotReady,
 		})
 	}()
-	err := cli.login(clientConn)
+	err := cli.login(clientConn, cli.Config())
 	if !errors.Is(err, ErrWireGuardServerNotReady) {
 		t.Fatalf("login error = %v, want ErrWireGuardServerNotReady", err)
 	}

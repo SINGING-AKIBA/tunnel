@@ -12,6 +12,7 @@ type ProxyTemplate struct {
 // ProxyTemplates 返回客户端面板可用的应用协议模板。
 func ProxyTemplates() []ProxyTemplate {
 	return []ProxyTemplate{
+		{ID: "web-http", Name: "本机网页（HTTP）", Type: "tcp", Port: 8080, Description: "通过公网端口转发本机 HTTP 网页，不需要域名。仅分享允许公开的内容。"},
 		{ID: "ssh", Name: "SSH / SFTP", Type: "tcp", Port: 22, Description: "SSH 远程终端与 SFTP 文件传输，共用 TCP 22"},
 		{ID: "ftp-control", Name: "FTP / FTPS 被动模式", Type: "tcp", Port: 21, Description: "控制连接与被动数据端口组；FTP 服务端需配置 PASV 地址和范围，主动模式不支持"},
 		{ID: "mysql", Name: "MySQL", Type: "tcp", Port: 3306, Description: "MySQL 数据库"},

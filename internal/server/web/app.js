@@ -869,8 +869,7 @@
     mcp('Cert').value = c.mcpTLSCertPath;
     mcp('Key').value = c.mcpTLSKeyPath;
     mcp('Port').value = c.mcpProxyPort || 7461;
-    mcp('Pin').value = status.controlFingerprint || '';
-    mcp('PinRow').classList.toggle('hidden', !status.controlFingerprint);
+    if (status.controlFingerprint) showControlPin(status.controlFingerprint);
     mcp('State').textContent = status.failure ? '启动失败' : (status.listening ? '监听中' : '已关闭');
     mcp('State').className = 'badge badge--' + (status.failure ? 'error' : (status.listening ? 'success' : 'neutral'));
     mcp('Summary').textContent = status.listening
@@ -903,6 +902,23 @@
   mcp('Port').addEventListener('input', syncMCPFields);
   mcp('CopyURL').addEventListener('click', () => A.copyText(mcpLiveURL));
   mcp('CopyPin').addEventListener('click', () => A.copyText(mcp('Pin').value));
+  function showControlPin(pin) {
+    mcp('Pin').value = pin;
+    mcp('PinRow').classList.remove('hidden');
+    document.getElementById('controlHelp').textContent = '填写到客户端的「分享本机服务」或「客户端配置」中。通过邀请码连接的设备会自动验证。';
+  }
+  document.getElementById('loadControlPin').addEventListener('click', async (event) => {
+    const btn = event.currentTarget;
+    A.btnLoading(btn, true);
+    try {
+      const data = await A.api('/api/control/fingerprint', { method: 'POST' });
+      showControlPin(data.controlFingerprint);
+    } catch (err) {
+      if (!handleAuthError(err)) document.getElementById('controlHelp').textContent = err.message;
+    } finally {
+      A.btnLoading(btn, false);
+    }
+  });
   mcp('Reload').addEventListener('click', () => loadMCP());
   mcp('Form').addEventListener('submit', (event) => {
     event.preventDefault();

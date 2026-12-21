@@ -15,6 +15,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -109,6 +110,10 @@ func main() {
 		fmt.Fprintf(os.Stderr, "创建配置目录失败: %v\n", err)
 		os.Exit(1)
 	}
+	_, statErr := os.Stat(absPath)
+	firstDesktopLaunch := *desktop && os.IsNotExist(statErr) && !explicitConfig &&
+		*dashPwd == "" && *dashUser == "" && *token == "" && *serverAddr == "" && *serverPort == 0 &&
+		os.Getenv("TUNNEL_NO_BROWSER") == ""
 	store, err := config.NewStore(absPath, config.DefaultClientConfig)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "读取配置失败: %v\n", err)
@@ -153,6 +158,7 @@ func main() {
 	}
 
 	cfg = store.Get()
+	firstDesktopLaunch = firstDesktopLaunch && cfg.DashboardPwd == ""
 	if cfg.DashboardPwd == "" {
 		cfg.DashboardPwd, err = util.SecureRandomToken(8)
 		if err != nil {
@@ -173,12 +179,6 @@ func main() {
 			defer closer()
 		}
 	}
-	if err := client.WriteDashboardAccessInfo(cfg); err != nil {
-		log.Warnf("保存本地面板登录信息失败: %v", err)
-	} else {
-		log.Infof("本地面板登录信息已写入: %s", filepath.Join(client.ConfigDir(), "dashboard-access.txt"))
-	}
-
 	// 配置文件不存在时落盘一份，方便用户后续编辑
 	if _, err := os.Stat(absPath); os.IsNotExist(err) {
 		if err := config.SaveConfig(absPath, cfg); err != nil {
@@ -213,6 +213,13 @@ func main() {
 	switch {
 	case panelLn != nil:
 		panelURL = "http://" + panelLn.Addr().String()
+		access := cfg
+		access.DashboardPort = panelLn.Addr().(*net.TCPAddr).Port
+		if err := client.WriteDashboardAccessInfo(access); err != nil {
+			log.Warnf("保存本地面板登录信息失败: %v", err)
+		} else {
+			log.Infof("本地面板登录信息已写入: %s", filepath.Join(client.ConfigDir(), "dashboard-access.txt"))
+		}
 		if *desktop {
 			rememberPanelURL(client.ConfigDir(), panelLn.Addr().String())
 		}
@@ -241,10 +248,22 @@ func main() {
 	}
 
 	// 客户端主循环（自带断线重连）
-	go cli.Run()
+	if *desktop {
+		go cli.RunDesktop()
+	} else {
+		go cli.Run()
+	}
 
 	if *desktop && os.Getenv("TUNNEL_NO_BROWSER") != "1" {
-		if err := openBrowser(panelURL); err != nil {
+		target := panelURL
+		if firstDesktopLaunch {
+			if url, err := dash.FirstLaunchURL(panelLn.Addr().(*net.TCPAddr)); err == nil {
+				target = url
+			} else {
+				log.Warnf("生成首次登录链接失败，请使用本地面板密码登录")
+			}
+		}
+		if err := openBrowser(target); err != nil {
 			log.Errorf("打开浏览器失败: %v，请手动访问 %s", err, panelURL)
 		}
 	}

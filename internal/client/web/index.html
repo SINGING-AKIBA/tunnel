@@ -3,8 +3,9 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tunnel 客户端控制台</title>
+<title>Tunnel 客户端</title>
 <link rel="stylesheet" href="aurora.css">
+<link rel="stylesheet" href="onboarding.css">
 </head>
 <body>
 
@@ -21,19 +22,23 @@
       </div>
     </div>
 
-    <nav class="nav">
-      <div class="nav__group">运行状态</div>
-      <button class="nav__item is-active" data-view="overview">
-        <span data-icon="gauge"></span>连接概览
+    <nav class="nav" aria-label="客户端">
+      <button class="nav__item is-active" data-view="home">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 10 12 3l9 7v11h-6v-7H9v7H3z"/></svg>首页
       </button>
       <button class="nav__item" data-view="wireguard">
-        <span data-icon="link"></span>WireGuard
+        <span data-icon="link"></span>应用代理
       </button>
       <button class="nav__item" data-view="proxies">
-        <span data-icon="tunnel"></span>端口映射<span class="nav__count" id="navProxies">0</span>
+        <span data-icon="tunnel"></span>分享服务<span class="nav__count" id="navProxies" hidden>0</span>
       </button>
-
-      <div class="nav__group">管理</div>
+      <button class="nav__item" id="moreMenu" aria-expanded="false" aria-controls="moreActions">
+        <span data-icon="settings"></span>更多
+      </button>
+      <div class="nav__group">管理与排查</div>
+      <button class="nav__item" data-view="overview">
+        <span data-icon="gauge"></span>连接概览
+      </button>
       <button class="nav__item" data-view="diagnostics">
         <span data-icon="terminal"></span>AI 诊断<span id="diagLive" class="badge badge--success hidden">已授权</span>
       </button>
@@ -45,15 +50,15 @@
       </button>
     </nav>
 
-    <div class="sidebar__footer">
+    <div class="sidebar__footer" id="moreActions">
       <div class="row" style="justify-content:space-between">
         <span class="sync-chip" data-sync-chip>
-          <span class="sync-dot sync-dot--pending"></span><span data-sync-label>连接中</span>
+          <span class="sync-dot sync-dot--pending"></span><span data-sync-label>读取状态</span>
         </span>
         <button class="theme-toggle" data-theme-toggle aria-label="切换主题"></button>
       </div>
-      <button class="btn btn--secondary btn--sm btn--block" id="reloadConnBtn">
-        <span data-icon="refresh"></span>立即重连
+      <button class="btn btn--secondary btn--sm btn--block" id="reloadConnBtn" disabled>
+        <span data-icon="refresh"></span>重连服务器
       </button>
       <button class="btn btn--tertiary btn--sm btn--block" id="logoutBtn">
         <span data-icon="logout"></span>退出登录
@@ -72,12 +77,60 @@
       <button class="btn btn--secondary btn--sm" onclick="location.reload()">重新加载</button>
     </div>
 
+    <section class="view start-page" data-view-panel="home" aria-labelledby="homeTitle">
+      <header class="start-heading">
+        <h1 id="homeTitle">你想用 Tunnel 做什么？</h1>
+        <p>两种用途可以分别设置，随时回到首页切换。</p>
+      </header>
+      <div class="choices">
+        <button type="button" class="choice" data-go="wireguard">
+          <span class="choice-art" aria-hidden="true">
+            <svg viewBox="0 0 288 104" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path class="track" d="M74 52H215"/><path d="m99 47 5 5-5 5m92-10 5 5-5 5"/>
+              <rect x="26" y="32" width="50" height="34" rx="5"/><path d="M22 72h58M44 46l-5 4 5 4m14-8 5 4-5 4"/>
+              <path class="feature-fill" d="M144 24l23 9v16q0 18-23 31-23-13-23-31V33z"/>
+              <path class="art-knockout" d="m134 51 7 7 13-14"/>
+              <circle cx="237" cy="52" r="23"/><ellipse cx="237" cy="52" rx="10" ry="23"/><path d="M215 45h44m-44 14h44"/>
+            </svg>
+          </span>
+          <span class="choice-body">
+            <span class="choice-title">让应用走代理</span>
+            <span class="choice-text">让浏览器或其他应用通过服务器访问网络。其他应用保持原来的连接。</span>
+            <span class="choice-requirement" id="proxySummary">首次连接需要管理员发来的邀请码</span>
+            <span class="choice-action" id="startProxy">设置应用代理</span>
+          </span>
+        </button>
+        <button type="button" class="choice choice--share" data-go="proxies">
+          <span class="choice-art" aria-hidden="true">
+            <svg viewBox="0 0 288 104" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path class="track" d="M74 52H215"/><path d="m99 47-5 5 5 5m92-10-5 5 5 5"/>
+              <rect x="23" y="31" width="54" height="42" rx="5"/><path d="M23 42h54m-45-5h1m6 0h1m-7 15h18M33 61h32"/>
+              <rect class="feature-fill" x="120" y="28" width="48" height="48" rx="13"/>
+              <path class="art-knockout" d="m142 49-6 6a6 6 0 0 0 9 9l5-5m-4-4 6-6a6 6 0 0 0-9-9l-5 5m1 12 10-10"/>
+              <circle cx="230" cy="42" r="9"/><path d="M213 70v-3q0-10 10-10h14q10 0 10 10v3m1-36a9 9 0 0 1 0 17m6 6q9 1 9 10v3"/>
+            </svg>
+          </span>
+          <span class="choice-body">
+            <span class="choice-title">分享本机服务</span>
+            <span class="choice-text">把这台电脑上的网站或服务提供给外部访问，例如让同事预览本机网页。</span>
+            <span class="choice-requirement" id="shareSummary">首次分享需要管理员配置发布权限</span>
+            <span class="choice-action" id="startShare">设置服务分享</span>
+          </span>
+        </button>
+      </div>
+      <div id="startError" role="alert" hidden></div>
+      <details class="start-help">
+        <summary>还没有连接信息？</summary>
+        <p>使用代理，请向管理员索取服务器地址、控制端口和一次性邀请码。分享服务，请让管理员先在这台电脑上配置接入令牌和连接指纹。仅查看别人分享的网页，直接打开对方给的地址即可。</p>
+      </details>
+    </section>
+
     <!-- ---------- 连接概览 ---------- -->
-    <section class="view" data-view-panel="overview">
+    <section class="view hidden" data-view-panel="overview">
       <div class="topbar">
         <div>
           <div class="topbar__title">连接概览</div>
-          <div class="topbar__sub">客户端与服务端的连接状态</div>
+          <div class="topbar__sub">这里显示服务器控制连接和端口映射。请在「应用代理」查看 VPN 握手和代理地址。</div>
         </div>
         <div class="topbar__spacer"></div>
         <button class="btn btn--secondary btn--sm" data-refresh="overview"><span data-icon="refresh"></span>刷新</button>
@@ -115,65 +168,66 @@
     </section>
 
     <!-- ---------- WireGuard ---------- -->
-    <section class="view hidden" data-view-panel="wireguard">
+    <section class="view guided hidden" data-view-panel="wireguard">
+      <button type="button" class="back-home" data-go="home">返回首页</button>
       <div class="topbar">
         <div>
-          <div class="topbar__title">WireGuard</div>
-          <div class="topbar__sub">配置原生 WireGuard 隧道并验证本机数据面</div>
+          <h1 class="topbar__title">让应用走代理</h1>
+          <p class="topbar__sub">先连接服务器，再到需要使用代理的应用里设置。</p>
         </div>
         <div class="topbar__spacer"></div>
         <button class="btn btn--secondary btn--sm" data-refresh="wireguard"><span data-icon="refresh"></span>刷新</button>
       </div>
 
-      <div class="card">
+      <div class="guide-note" id="vpnPlatform" role="status" hidden></div>
+      <div class="card guide-card">
         <div class="card__head">
           <div>
-            <div class="card__title">快速连接</div>
-            <div class="card__sub">普通用户只需填写服务端地址、控制端口和一次性邀请码；无需服务端全局令牌</div>
+            <h2 class="card__title" id="vpnTitle">1　连接服务器</h2>
+            <p class="card__sub" id="vpnSubtitle">请使用管理员提供的连接信息。二维码只包含邀请码。</p>
           </div>
         </div>
         <form id="wireguardForm" novalidate>
-          <div class="form-grid">
+          <div class="server-fields" id="vpnServerFields">
             <div class="field">
-              <label class="field__label" for="cfgQuickServerAddr">服务端地址<span class="req">*</span></label>
-              <input class="input input--mono" id="cfgQuickServerAddr" placeholder="vpn.example.com">
+              <label class="field__label" for="cfgQuickServerAddr">服务器地址</label>
+              <input class="input" id="cfgQuickServerAddr" placeholder="例如 vpn.example.com" autocomplete="off" spellcheck="false" required>
             </div>
             <div class="field">
-              <label class="field__label" for="cfgQuickServerPort">控制端口<span class="req">*</span></label>
-              <input class="input input--mono" id="cfgQuickServerPort" type="number" min="1" max="65535" placeholder="7000">
+              <label class="field__label" for="cfgQuickServerPort">控制端口</label>
+              <input class="input" id="cfgQuickServerPort" type="number" min="1" max="65535" value="7000" required>
             </div>
+          </div>
+          <div class="server-fields" id="vpnInviteFields">
             <div class="field">
-              <label class="field__label" for="cfgWireGuardEnrollmentToken">一次性设备邀请码<span class="req">*</span></label>
-              <input class="input input--mono" id="cfgWireGuardEnrollmentToken" autocomplete="off" placeholder="粘贴或扫描服务端面板生成的邀请码">
-              <div class="row" style="margin-top:var(--space-2)">
-                <button class="btn btn--secondary btn--sm" type="button" id="scanWireGuardQRBtn">扫描二维码</button>
-                <span class="field__hint">支持摄像头实时扫描，也可从图片识别</span>
+              <label class="field__label" for="cfgWireGuardEnrollmentToken" id="invitationLabel">一次性邀请码</label>
+              <div class="input-group">
+                <input class="input" type="password" id="cfgWireGuardEnrollmentToken" spellcheck="false" autocomplete="off" placeholder="粘贴以 wg1. 开头的邀请码">
+                <button class="btn btn--secondary" type="button" id="scanWireGuardQRBtn">扫码或读图</button>
               </div>
             </div>
             <div class="field">
               <label class="field__label" for="cfgWireGuardMode">代理模式</label>
-              <select class="input" id="cfgWireGuardMode">
+              <select class="select" id="cfgWireGuardMode">
                 <option value="app-proxy">应用代理（推荐）</option>
                 <option value="global" id="cfgWireGuardModeGlobal">全局代理（仅 Linux）</option>
               </select>
             </div>
           </div>
-          <div class="field__hint" id="wireguardModeHint" style="margin-top:var(--space-3)">
-            应用代理会提供本机 SOCKS5 和 HTTP CONNECT 入口；只需在需要走 VPN 的应用中配置代理，不影响电脑上的其他应用。
-          </div>
-          <div class="field__hint" style="margin-top:var(--space-2)">
-            点击连接后，客户端会在本机生成并保存私钥，邀请码用于绑定用户和设备。服务端自动下发 VPN 配置与设备级凭证；无需服务端全局令牌，也无需手动填写用户 ID、设备 ID、公钥或路由参数。
-          </div>
+          <p class="field__hint" id="wireguardModeHint">只有设置了代理的应用才会通过服务器联网。</p>
+          <div id="vpnFormIssue" class="guide-feedback" role="alert"></div>
           <div class="row" style="margin-top:var(--space-4)">
-            <button class="btn btn--primary" type="button" id="connectWireGuardBtn">连接并自动配置</button>
-            <button class="btn btn--ghost-danger" type="button" id="disconnectWireGuardBtn">断开 VPN</button>
+            <button class="btn btn--primary" type="submit" id="connectWireGuardBtn" disabled>连接并自动配置</button>
+            <button class="btn btn--secondary" type="button" id="editVPN" aria-controls="vpnServerFields vpnInviteFields" aria-expanded="false" hidden>修改连接设置</button>
+            <button class="btn btn--secondary" type="button" id="cancelEnrollment" hidden>取消本次注册</button>
+            <button class="btn btn--ghost-danger" type="button" id="disconnectWireGuardBtn" hidden>断开 VPN</button>
           </div>
-          <div id="wireguardConnectHint" class="field__hint" style="margin-top:var(--space-3)"></div>
+          <div id="wireguardConnectHint" class="guide-feedback" role="status"></div>
 
           <input type="hidden" id="cfgWireGuardUserID">
           <input type="hidden" id="cfgWireGuardDeviceID">
-          <details style="margin-top:var(--space-4)">
-            <summary class="field__label" style="cursor:pointer">高级配置（普通用户无需修改）</summary>
+          <details class="technical" id="vpnAdvanced">
+            <summary>WireGuard 高级配置</summary>
             <div class="form-grid" style="margin-top:var(--space-3)">
               <div class="field">
                 <label class="field__label"><input type="checkbox" id="cfgWireGuardEnabled"> 启用 WireGuard</label>
@@ -213,35 +267,113 @@
               </div>
             </div>
             <div class="row" style="margin-top:var(--space-3)">
+              <button class="btn btn--secondary" type="button" id="saveWireGuardBtn">保存高级配置</button>
               <button class="btn btn--secondary" type="button" id="generateWireGuardKeyBtn">重新生成本机密钥</button>
             </div>
           </details>
         </form>
       </div>
 
-      <div class="card" style="margin-top:var(--space-4)" id="wireguardStatusCard">
-        <div class="card__head">
-          <div>
-            <div class="card__title">WireGuard 状态</div>
-            <div class="card__sub">设备注册、密钥交换和隧道配置由客户端与服务端自动完成</div>
-          </div>
+      <div class="card guide-card" id="vpnNext">
+        <h2 class="card__title" id="vpnNextTitle">2　在应用里设置代理</h2>
+        <p class="card__sub" id="vpnNextHint">连接成功后，这里会显示可复制的本机代理地址。</p>
+        <div id="proxyAddresses" hidden>
+          <div class="copy-line"><span>SOCKS5</span><code id="socksAddress"></code><button class="btn btn--secondary" type="button" data-copy-field="socksAddress">复制 SOCKS5</button></div>
+          <div class="copy-line"><span>HTTP CONNECT</span><code id="httpAddress"></code><button class="btn btn--secondary" type="button" data-copy-field="httpAddress">复制 HTTP</button></div>
+          <p class="guide-tip">保存后，在该应用里打开一个已知可访问的页面，再查看下方的收发流量是否增加。停用前请先恢复应用原来的代理设置。</p>
         </div>
-        <div id="wireguardStatusBody"></div>
       </div>
+      <details class="card technical" id="wireguardStatusCard">
+        <summary>WireGuard 状态与流量</summary>
+        <div id="wireguardStatusBody" class="table-wrap"></div>
+      </details>
     </section>
 
     <!-- ---------- 端口映射 ---------- -->
-    <section class="view hidden" data-view-panel="proxies">
+    <section class="view hidden guided share-page" data-view-panel="proxies">
+      <button type="button" class="back-home" data-go="home">返回首页</button>
       <div class="topbar">
         <div>
-          <div class="topbar__title">端口映射</div>
-          <div class="topbar__sub">把内网服务暴露到服务端，支持多条映射</div>
+          <h1 class="topbar__title">分享本机服务</h1>
+          <p class="topbar__sub">让别人通过服务器访问你指定的本机端口。</p>
         </div>
         <div class="topbar__spacer"></div>
-        <button class="btn btn--primary btn--sm" id="addProxyBtn"><span data-icon="plus"></span>添加映射</button>
-        <button class="btn btn--secondary btn--sm" data-refresh="proxies"><span data-icon="refresh"></span>刷新</button>
+        <button class="btn btn--secondary" id="addProxyBtn" hidden><span data-icon="plus"></span>高级映射</button>
+        <button class="btn btn--secondary" data-refresh="proxies"><span data-icon="refresh"></span>刷新</button>
       </div>
-      <div class="card" style="padding:0;overflow:hidden">
+      <div class="guide-note" id="shareLocked" role="status">正在检查发布权限…</div>
+      <button type="button" class="text-action" id="backToInvite" data-go="wireguard" hidden>返回应用代理处理邀请</button>
+      <div class="card guide-card" id="shareAccess" hidden>
+        <h2 class="card__title">1　连接发布服务器</h2>
+        <p class="card__sub" id="shareServerState" role="status"></p>
+        <form id="shareSetup" novalidate hidden>
+          <p class="guide-tip">请让有发布权限的管理员在这台电脑上完成首次配置。应用代理邀请码不能用于分享。</p>
+          <div class="server-fields">
+            <div class="field">
+              <label class="field__label" for="shareHost">服务器地址</label>
+              <input class="input" id="shareHost" placeholder="例如 tunnel.example.com" autocomplete="off" spellcheck="false" required>
+            </div>
+            <div class="field">
+              <label class="field__label" for="sharePort">控制端口</label>
+              <input class="input" id="sharePort" type="number" min="1" max="65535" value="7000" required>
+            </div>
+          </div>
+          <div class="field">
+            <label class="field__label" for="shareToken">接入令牌</label>
+            <input class="input" id="shareToken" type="password" autocomplete="off" placeholder="由发布管理员填写" required>
+          </div>
+          <div class="field">
+            <label class="field__label" for="sharePin">连接指纹</label>
+            <input class="input input--mono" id="sharePin" autocomplete="off" spellcheck="false" placeholder="粘贴服务器的 64 位 TLS 指纹" required>
+            <p class="field__hint">管理员可在服务端「服务端配置 → 客户端接入 → 查看连接指纹」中复制。</p>
+          </div>
+          <button class="btn btn--primary" id="saveShareServer" type="submit">保存并连接</button>
+          <div class="guide-feedback" id="shareSetupError" role="alert"></div>
+        </form>
+        <button class="text-action" type="button" data-go="config" id="shareEdit">修改客户端配置</button>
+      </div>
+      <div id="shareCreate" class="card guide-card" hidden>
+        <div class="row">
+          <h2 class="card__title">2　选择本机服务</h2>
+          <button class="text-action" id="newQuickShare" type="button" hidden>新增分享</button>
+        </div>
+        <form id="quickShare" novalidate>
+          <p class="card__sub">例如本机能打开 http://127.0.0.1:8080，就填 8080。其他内网地址、UDP 或域名请用「高级映射」。</p>
+          <div class="share-fields">
+            <div class="field">
+              <label class="field__label" for="shareKind">分享内容</label>
+              <select class="select" id="shareKind">
+                <option value="web">网页（HTTP）</option>
+                <option value="tcp">其他 TCP 服务</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="field__label" for="shareLocal">本机端口</label>
+              <input class="input" id="shareLocal" type="number" min="1" max="65535" placeholder="例如 8080" required>
+            </div>
+            <div class="field">
+              <label class="field__label" for="shareRemote">公网端口（选填）</label>
+              <input class="input" id="shareRemote" type="number" min="1" max="65535" placeholder="自动分配">
+            </div>
+          </div>
+          <a class="text-action" id="previewLocal" target="_blank" rel="noopener noreferrer" hidden>在本机预览网页</a>
+          <label class="confirm-share"><input type="checkbox" id="shareConfirm" required><span>我已确认服务可以对外开放。任何能访问该端口的人都可能连接，Tunnel 不会给服务添加密码。</span></label>
+          <button class="btn btn--primary" id="publishBtn" type="submit">开始分享</button>
+          <div class="guide-feedback" id="shareError" role="alert"></div>
+        </form>
+        <div id="shareResult" hidden>
+          <p class="guide-feedback" id="shareOutcome" role="status"></p>
+          <div id="shareLink" class="copy-line" hidden>
+            <span>访问地址</span><code id="shareAddress"></code>
+            <button class="btn btn--secondary" type="button" data-copy-field="shareAddress">复制地址</button>
+          </div>
+          <p class="guide-tip" id="shareTest"></p>
+          <button type="button" class="btn btn--secondary" id="stopShare">停止分享</button>
+        </div>
+      </div>
+      <div class="card guide-card" id="shareList" hidden>
+        <h2 class="card__title">端口映射</h2>
+        <p class="card__sub">关闭开关可停止分享并保留配置。修改映射时会重新连接，自动分配的公网端口可能改变。</p>
         <div id="proxiesBody"></div>
       </div>
     </section>
@@ -271,13 +403,13 @@
             </div>
             <div class="field">
               <label class="field__label" for="cfgToken">接入令牌</label>
-              <input class="input input--mono" id="cfgToken" placeholder="与服务端保持一致">
+              <input class="input input--mono" type="password" id="cfgToken" autocomplete="off" placeholder="与服务端保持一致">
               <div class="field__hint">服务端启用 token 校验时必填；保持 ******** 表示不修改</div>
             </div>
             <div class="field">
               <label class="field__label" for="cfgControlPin">控制连接 TLS 指纹</label>
               <input class="input input--mono" id="cfgControlPin" autocomplete="off" placeholder="服务端提供的 SHA-256 指纹">
-              <div class="field__hint">公网 MCP 需要验证服务端身份。WireGuard 注册设备由邀请码自动绑定。</div>
+              <div class="field__hint">从服务端「客户端接入」复制。未绑定时传统令牌连接为明文。使用邀请码的设备会自动验证。</div>
               <div class="field__error"><span></span></div>
             </div>
             <div class="field">
@@ -542,6 +674,7 @@
 
 <script src="aurora.js"></script>
 <script src="jsqr.js"></script>
+<script src="onboarding.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
