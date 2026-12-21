@@ -3,8 +3,9 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>登录 · Tunnel 客户端控制台</title>
+<title>登录本机客户端 · Tunnel</title>
 <link rel="stylesheet" href="aurora.css">
+<link rel="stylesheet" href="onboarding.css">
 </head>
 <body>
 
@@ -12,8 +13,8 @@
   <div class="login-card">
     <div class="login-card__brand">
       <div class="brand__mark">T</div>
-      <div class="login-card__title">Tunnel 控制台</div>
-      <div class="login-card__sub" id="roleHint">客户端管理面板</div>
+      <h1 class="login-card__title">打开 Tunnel 客户端</h1>
+      <div class="login-card__sub" id="roleHint">使用这台电脑的面板密码登录。连接邀请码稍后再填。</div>
     </div>
 
     <form id="loginForm" novalidate>
@@ -29,21 +30,50 @@
         <div class="field__error"><span></span></div>
       </div>
 
-      <div id="loginError" class="hidden" style="margin-bottom:var(--space-4)"></div>
+      <div id="loginError" class="hidden" role="alert" style="margin-bottom:var(--space-4)"></div>
 
       <button class="btn btn--primary btn--block" id="loginBtn" type="submit">登录</button>
     </form>
+    <div class="login-help">
+      <strong>在哪里找到面板密码？</strong>
+      <p id="accessHow"></p>
+      <code id="accessPath"></code>
+      <button class="btn btn--secondary" id="copyAccessPath" type="button">复制文件路径</button>
+      <p>查看文件中的 Username 和 Password。若指定了 TUNNEL_HOME，请到该目录查找同名文件。请勿转发这个文件。</p>
+    </div>
   </div>
 </div>
 
 <script src="aurora.js"></script>
 <script>
+  const launch = new URLSearchParams(location.hash.slice(1)).get('launch');
+  if (launch) history.replaceState(null, '', location.pathname);
   Aurora.initTheme();
-
-  const IS_CLIENT = document.body.dataset.role === 'client';
   const form = document.getElementById('loginForm');
   const btn = document.getElementById('loginBtn');
   const errBox = document.getElementById('loginError');
+  const windows = /Windows/i.test(navigator.userAgent);
+  const mac = /Macintosh/i.test(navigator.userAgent);
+  const accessPath = windows ? '%APPDATA%\\TunnelClient\\dashboard-access.txt'
+    : mac ? '~/Library/Application Support/TunnelClient/dashboard-access.txt'
+    : '~/.config/TunnelClient/dashboard-access.txt';
+  document.getElementById('accessPath').textContent = accessPath;
+  document.getElementById('accessHow').textContent = windows
+    ? '按 Win + R，粘贴下面的路径并回车。'
+    : mac ? '在访达中按 ⇧ + ⌘ + G，输入下面的路径。'
+    : '在文件管理器中打开下面的文件。设置过 XDG_CONFIG_HOME 时请以该目录为准。';
+  document.getElementById('copyAccessPath').addEventListener('click', () => Aurora.copyText(accessPath));
+
+  if (launch) {
+    Aurora.btnLoading(btn, true);
+    document.getElementById('roleHint').textContent = '正在验证这台电脑的首次启动请求…';
+    Aurora.api('/api/login', { method: 'POST', body: { launch } }).then(() => location.replace('/'))
+      .catch(() => {
+        Aurora.btnLoading(btn, false);
+        document.getElementById('roleHint').textContent = '首次登录链接已失效，请使用下方文件中的本机面板密码。';
+        document.getElementById('pwd').focus();
+      });
+  }
 
   function setFieldError(id, msg) {
     const f = document.getElementById(id);
@@ -72,7 +102,7 @@
     } catch (err) {
       Aurora.btnLoading(btn, false);
       if (err.code === 401) {
-        errBox.innerHTML = Aurora.inlineError('用户名或密码错误', '请检查后重试');
+        errBox.innerHTML = Aurora.inlineError('用户名或密码错误', '请核对这台电脑的 dashboard-access.txt，邀请码不能用来登录。');
         errBox.classList.remove('hidden');
       } else {
         errBox.innerHTML = Aurora.inlineError('无法连接服务器', err.message);

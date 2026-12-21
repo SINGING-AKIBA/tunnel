@@ -192,11 +192,7 @@ func (c *Control) handleNewProxy(m *msg.Message) error {
 				err = c.addProxyGroup(members)
 			}
 			for _, member := range members {
-				resp := &msg.Message{Type: msg.TypeNewProxyResp, ProxyName: member.Name}
-				if err != nil {
-					resp.Error = err.Error()
-				}
-				_ = c.SendMsg(resp)
+				c.replyProxy(member.Name, err)
 			}
 			if err != nil {
 				log.Warnf("客户端 %s 建立 FTP 隧道组 %s 失败，已回滚: %v", c.runID, group, err)
@@ -204,14 +200,28 @@ func (c *Control) handleNewProxy(m *msg.Message) error {
 			continue
 		}
 
-		if err := c.addProxy(pc); err != nil {
+		err := c.addProxy(pc)
+		if err != nil {
 			log.Warnf("客户端 %s 建立隧道 %s 失败: %v", c.runID, pc.Name, err)
-			_ = c.SendMsg(&msg.Message{Type: msg.TypeNewProxyResp, ProxyName: pc.Name, Error: err.Error()})
-			continue
 		}
-		_ = c.SendMsg(&msg.Message{Type: msg.TypeNewProxyResp, ProxyName: pc.Name})
+		c.replyProxy(pc.Name, err)
 	}
 	return nil
+}
+
+// 回传实际分配的端口或完整域名。旧客户端会忽略不需要的字段。
+func (c *Control) replyProxy(name string, err error) {
+	resp := &msg.Message{Type: msg.TypeNewProxyResp, ProxyName: name}
+	if err != nil {
+		resp.Error = err.Error()
+	} else {
+		c.proxyMu.RLock()
+		if p := c.proxies[name]; p != nil {
+			resp.RemoteAddr = p.RemoteAddr()
+		}
+		c.proxyMu.RUnlock()
+	}
+	_ = c.SendMsg(resp)
 }
 
 // collectFTPGroup 收集同一 FTP 隧道组的控制连接和被动数据端口。
@@ -350,7 +360,7 @@ func (c *Control) addProxy(pc *msg.ProxyConf) error {
 		}
 		p.remotePort = port
 		p.listener = ln
-		p.remoteAddr = fmt.Sprintf("%s:%d", c.server.publicHost(), port)
+		p.remoteAddr = net.JoinHostPort(c.server.publicHost(), strconv.Itoa(port))
 		go p.acceptTCP(ln)
 
 	case "udp":
@@ -366,7 +376,7 @@ func (c *Control) addProxy(pc *msg.ProxyConf) error {
 		}
 		p.remotePort = port
 		p.udpConn = pc2
-		p.remoteAddr = fmt.Sprintf("udp://%s:%d", c.server.publicHost(), port)
+		p.remoteAddr = "udp://" + net.JoinHostPort(c.server.publicHost(), strconv.Itoa(port))
 		go p.acceptUDP(pc2)
 
 	case "http", "https":

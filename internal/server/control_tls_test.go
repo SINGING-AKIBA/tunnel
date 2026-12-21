@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -29,7 +30,8 @@ func TestLoadOrCreateControlTLSPersistsPinnedIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if keyInfo.Mode().Perm() != 0o600 {
+	// Windows 的 os.FileMode 不反映 ACL，服务端仅在 Unix 校验权限位。
+	if runtime.GOOS != "windows" && keyInfo.Mode().Perm() != 0o600 {
 		t.Fatalf("private key permissions = %o, want 600", keyInfo.Mode().Perm())
 	}
 
@@ -43,6 +45,9 @@ func TestLoadOrCreateControlTLSPersistsPinnedIdentity(t *testing.T) {
 }
 
 func TestLoadOrCreateControlTLSRejectsInsecurePrivateKey(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 不支持用 os.Chmod 设置 Unix 的组和其他用户权限位")
+	}
 	dir := t.TempDir()
 	certPath := filepath.Join(dir, "control-cert.pem")
 	keyPath := filepath.Join(dir, "control-key.pem")
@@ -54,6 +59,24 @@ func TestLoadOrCreateControlTLSRejectsInsecurePrivateKey(t *testing.T) {
 	}
 	if _, _, err := loadOrCreateControlTLS(certPath, keyPath, "vpn.example.test:51820"); err == nil {
 		t.Fatal("expected insecure control TLS private key permissions to be rejected")
+	}
+}
+
+func TestLoadOrCreateControlTLSRejectsPartialIdentity(t *testing.T) {
+	dir := t.TempDir()
+	cert := filepath.Join(dir, "control-cert.pem")
+	key := filepath.Join(dir, "control-key.pem")
+	if _, _, err := loadOrCreateControlTLS(cert, key, ""); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "missing.pem")
+	for _, pair := range [][2]string{{cert, missing}, {missing, key}} {
+		if _, _, err := loadOrCreateControlTLS(pair[0], pair[1], ""); err == nil {
+			t.Fatal("证书或密钥缺失时不应悄悄更换服务器身份")
+		}
+		if _, err := os.Stat(missing); !os.IsNotExist(err) {
+			t.Fatal("不应补写新的身份文件")
+		}
 	}
 }
 

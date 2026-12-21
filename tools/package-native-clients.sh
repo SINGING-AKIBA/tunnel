@@ -25,7 +25,7 @@ build_target() {
   fi
   local client_ldflags="-s -w"
   if [[ "${goos}" == "windows" ]]; then
-    client_ldflags="-s -w -H=windowsgui"
+    client_ldflags="-s -w -H=windowsgui -X main.defaultDesktop=true"
   fi
   CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" \
     go build -trimpath -ldflags "${client_ldflags}" \
@@ -34,6 +34,7 @@ build_target() {
     go build -trimpath -ldflags "-s -w" \
     -o "${package_dir}/tunnel-server${exe_suffix}" "${root_dir}/cmd/tunnel-server"
   cp "${root_dir}/deploy/native-wireguard/${goos}.md" "${package_dir}/NATIVE-WIREGUARD.md"
+  cp "${root_dir}/docs/user-guide/getting-started.md" "${package_dir}/使用说明.txt"
   if [[ "${goos}" == "linux" ]]; then
     cp "${root_dir}/deploy/install-client-linux.sh" "${package_dir}/install-client-linux.sh"
     cp "${root_dir}/deploy/tunnel-client.service" "${package_dir}/tunnel-client.service"

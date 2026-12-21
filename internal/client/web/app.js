@@ -6,6 +6,7 @@
 (function () {
   'use strict';
   const A = window.Aurora;
+  if (location.hash.startsWith('#launch=')) history.replaceState(null, '', location.pathname);
 
   /* ---------- 图标注入 ---------- */
   document.querySelectorAll('[data-icon]').forEach((el) => {
@@ -21,20 +22,36 @@
   /* ---------- 视图切换 ---------- */
   const navItems = document.querySelectorAll('.nav__item[data-view]');
   const panels = document.querySelectorAll('[data-view-panel]');
-  let currentView = 'overview';
+  let currentView = '';
+  let statusRequest = 0;
 
   function switchView(name) {
+    const initial = !currentView;
+    const changed = currentView !== name;
+    if (currentView === 'wireguard' && changed) closeWireGuardQRScanner();
+    if (currentView === 'proxies' && changed) document.getElementById('shareToken').value = '';
+    guide.closeMenu();
     currentView = name;
-    navItems.forEach((n) => n.classList.toggle('is-active', n.dataset.view === name));
+    navItems.forEach((n) => {
+      n.classList.toggle('is-active', n.dataset.view === name);
+      if (n.dataset.view === name) n.setAttribute('aria-current', 'page');
+      else n.removeAttribute('aria-current');
+    });
     panels.forEach((p) => {
       const on = p.dataset.viewPanel === name;
       p.classList.toggle('hidden', !on);
-      if (on) { p.classList.remove('fade-in'); void p.offsetWidth; p.classList.add('fade-in'); }
+      if (on && changed) {
+        p.classList.remove('fade-in'); void p.offsetWidth; p.classList.add('fade-in');
+        const heading = p.querySelector('h1, .topbar__title');
+        heading.tabIndex = -1;
+        if (!initial) heading.focus({ preventScroll: true });
+        window.scrollTo(0, 0);
+      }
     });
     if (name === 'overview') loadOverview();
     if (name === 'proxies') loadProxies();
-    if (name === 'wireguard') loadWireGuard();
-    if (name === 'config') loadConfig();
+    if (name === 'config' || !configLoaded) loadConfig().then(refreshGuide);
+    else if (name !== 'overview') refreshGuide();
     if (name === 'diagnostics') refreshDiagnostics();
     else clearPairing();
     if (name === 'logs') loadLogs();
@@ -149,13 +166,16 @@
      连接状态芯片
      ============================================================ */
   const STATUS_META = {
-    online:       { label: '已连接', cls: '', dot: '' },
-    connecting:   { label: '连接中', cls: '', dot: 'sync-dot--pending' },
-    retrying:     { label: '重连中', cls: '', dot: 'sync-dot--pending' },
-    disconnected: { label: '已断开', cls: '', dot: 'sync-dot--error' },
+    unconfigured: { label: '等待设置', dot: 'sync-dot--pending' },
+    online:       { label: '服务器在线', dot: '' },
+    connecting:   { label: '正在连服务器', dot: 'sync-dot--pending' },
+    retrying:     { label: '服务器重连中', dot: 'sync-dot--pending' },
+    disconnected: { label: '服务器离线', dot: 'sync-dot--error' },
   };
 
   function renderStatusChip(status) {
+    const reload = document.getElementById('reloadConnBtn');
+    if (!reload.hasAttribute('aria-busy')) reload.disabled = status === 'unconfigured';
     const meta = STATUS_META[status] || { label: status || '未知', cls: '', dot: 'sync-dot--error' };
     document.querySelectorAll('[data-sync-chip]').forEach((chip) => {
       const dot = chip.querySelector('.sync-dot');
@@ -169,6 +189,7 @@
 
   function statusBadge(status) {
     const map = {
+      unconfigured: '<span class="badge badge--neutral">等待设置</span>',
       online:       '<span class="badge badge--success"><span class="badge__dot"></span>已连接</span>',
       connecting:   '<span class="badge badge--warning"><span class="badge__dot"></span>连接中</span>',
       retrying:     '<span class="badge badge--warning"><span class="badge__dot"></span>重连中</span>',
@@ -216,6 +237,7 @@
   }
 
   function renderOverview(s) {
+    if (s.needsSetup) s.status = 'unconfigured';
     document.getElementById('versionTag').textContent = 'v' + s.version;
     renderStatusChip(s.status);
 
@@ -248,7 +270,9 @@
       '<tr><td>客户端版本</td><td>' + A.escapeHtml(s.version) + '</td></tr>' +
       '</tbody></table>';
 
-    if (s.status !== 'online' && s.lastError) {
+    if (s.needsSetup) {
+      html += '<p class="guide-tip">请回到首页选择「让应用走代理」或「分享本机服务」。</p>';
+    } else if (s.status !== 'online' && s.lastError) {
       html += '<div style="margin-top:var(--space-4)">' +
         A.inlineError('连接未建立', s.lastError) + '</div>';
     }
@@ -272,8 +296,10 @@
      ============================================================ */
   const proxiesBody = document.getElementById('proxiesBody');
   let proxiesFirst = true;
+  let proxyRequest = 0;
 
   async function loadProxies() {
+    const request = ++proxyRequest;
     if (proxiesFirst) {
       proxiesBody.innerHTML = '<div class="table-wrap">' + A.skeletonRows(3) + '</div>';
     } else {
@@ -281,11 +307,17 @@
     }
     try {
       const d = await A.api('/api/proxy/list');
+      if (request !== proxyRequest) return;
       proxiesFirst = false;
-      renderProxies(d.proxies || []);
+      const list = d.proxies || [];
+      if (configBaseline) configBaseline.proxies = list;
+      guide.updateList(list);
+      renderProxies(list);
     } catch (err) {
+      if (request !== proxyRequest) return;
       proxiesFirst = false;
       if (handleAuthError(err)) return;
+      document.getElementById('shareList').hidden = false;
       proxiesBody.innerHTML = A.errorState({
         title: '端口映射加载失败',
         desc: '无法读取映射配置，请确认客户端服务正在运行',
@@ -303,7 +335,11 @@
     return '<span class="badge ' + (map[t] || 'badge--neutral') + '">' + A.escapeHtml(t || '-') + '</span>';
   }
 
+  let lastProxyRows = '';
   function renderProxies(list) {
+    const snapshot = JSON.stringify(list);
+    if (lastProxyRows === snapshot && proxiesBody.querySelector('table')) return;
+    lastProxyRows = snapshot;
     if (!list.length) {
       proxiesBody.innerHTML = A.emptyState({
         icon: 'tunnel',
@@ -317,20 +353,11 @@
     }
 
     const rows = list.map((p) => {
-      const isDomain = p.type === 'http' || p.type === 'https';
-      let access;
-      if (isDomain) {
-        access = p.domain || p.customDomain
-          ? '<span class="mono">' + A.escapeHtml(p.domain || p.customDomain) + '</span>'
-          : '<span class="muted">未配置域名</span>';
-      } else {
-        access = p.remoteAddr
-          ? '<span class="mono">' + A.escapeHtml(p.remoteAddr) + '</span>' +
-            '<button class="btn btn--tertiary btn--sm" style="height:24px;padding:0 6px;margin-left:4px" data-copy="' + A.escapeHtml(p.remoteAddr) + '">' + A.svg('copy', 13) + '</button>'
-          : (p.remotePort
-            ? '<span class="mono">:' + p.remotePort + '</span> <span class="muted">待建立</span>'
-            : '<span class="muted">自动分配</span>');
-      }
+      const address = guide.accessAddress(p);
+      const access = address
+        ? '<span class="mono">' + A.escapeHtml(address) + '</span>' +
+          '<button class="btn btn--tertiary btn--sm" aria-label="复制访问地址" data-copy="' + A.escapeHtml(address) + '">' + A.svg('copy', 16) + '复制</button>'
+        : '<span class="muted">' + (p.online ? '请管理员在服务端查看地址' : p.remotePort ? '端口 ' + Number(p.remotePort) : '—') + '</span>';
 
       let state;
       if (!p.enabled) {
@@ -356,7 +383,7 @@
         '<td class="num">' + A.formatBytes(p.trafficIn) + '</td>' +
         '<td class="num">' + A.formatBytes(p.trafficOut) + '</td>' +
         '<td class="num">' + p.conns + '</td>' +
-        '<td><label class="checkbox-row" style="margin:0;justify-content:center">' +
+        '<td><label class="switch-row">' +
         '<input type="checkbox" class="switch" data-toggle="' + A.escapeHtml(p.name) + '"' + (p.enabled ? ' checked' : '') + ' aria-label="启用 ' + A.escapeHtml(p.name) + '">' +
         '</label></td>' +
         '<td style="white-space:nowrap">' +
@@ -371,11 +398,15 @@
       '<th class="num">上行</th><th class="num">下行</th><th class="num">连接</th><th>启用</th><th>操作</th>' +
       '</tr></thead><tbody>' + rows + '</tbody></table></div>';
 
+    const headers = proxiesBody.querySelectorAll('th');
+    proxiesBody.querySelectorAll('td').forEach((cell) => {
+      cell.dataset.label = headers[cell.cellIndex].textContent;
+    });
     bindProxyActions(list);
   }
 
   function bindProxyActions(list) {
-    const byName = {};
+    const byName = Object.create(null);
     list.forEach((p) => { byName[p.name] = p; });
 
     proxiesBody.querySelectorAll('[data-copy]').forEach((b) => {
@@ -458,7 +489,6 @@
       if (!handleAuthError(err)) A.toast('协议模板加载失败：' + err.message, 'warning');
     }
   }
-  loadProxyTemplates();
 
   pTemplate.addEventListener('change', () => {
     const template = proxyTemplates.find((x) => x.id === pTemplate.value);
@@ -475,7 +505,10 @@
     document.getElementById('pTemplateHint').textContent = template.description;
   });
 
-  function openProxyModal(mode, p) {
+  async function openProxyModal(mode, p) {
+    if (!proxyTemplates.length) await loadProxyTemplates();
+    if (currentView !== 'proxies') return;
+    if (p?.appProtocol && !proxyTemplates.length) return;
     document.getElementById('proxyMode').value = mode;
     document.getElementById('proxyModalTitle').textContent = mode === 'add' ? '添加端口映射' : '编辑端口映射';
     document.getElementById('proxyFormMsg').classList.add('hidden');
@@ -577,7 +610,7 @@
       }
       A.btnLoading(btn, false);
       A.closeModal('proxyModal');
-      A.toast(mode === 'add' ? '映射已添加并应用' : '映射已更新并应用', 'success');
+      A.toast('配置已保存，请在映射列表确认建立结果', 'info');
       loadProxies();
     } catch (err) {
       A.btnLoading(btn, false);
@@ -599,39 +632,41 @@
   let configLoaded = false;
   let configBaseline = null;
 
-  function applyClientPermissions(config) {
-    const wireGuardOnly = !!config.wireguardOnly;
-    const proxyNav = document.querySelector('[data-view="proxies"]');
-    if (proxyNav) proxyNav.hidden = wireGuardOnly;
-    const proxyPanel = document.querySelector('[data-view-panel="proxies"]');
-    if (proxyPanel) proxyPanel.hidden = wireGuardOnly;
-    const tokenField = document.getElementById('cfgToken')?.closest('.field');
-    if (tokenField) tokenField.hidden = wireGuardOnly;
-    if (wireGuardOnly) {
-      const hint = document.getElementById('wireguardConnectHint');
-      if (hint && !hint.textContent) {
-        hint.textContent = '当前设备为 VPN 专用接入，不包含反向端口映射权限。';
-      }
-      if (document.querySelector('[data-view].is-active')?.dataset.view === 'proxies') {
-        document.querySelector('[data-view="overview"]')?.click();
-      }
+  let configRequest = null;
+  let capabilities = {};
+  let vpnBusy = false;
+
+  function loadConfig() {
+    if (!configRequest) {
+      configRequest = readConfig().finally(() => { configRequest = null; });
     }
+    return configRequest;
   }
 
-  async function loadConfig() {
+  async function saveConnection(changes) {
+    if (!configLoaded) throw new Error('尚未读取到客户端配置，请刷新后重试。');
+    const { proxies, ...baseline } = configBaseline;
+    const result = await A.api('/api/config', {
+      method: 'POST', body: { baseline, config: { ...baseline, ...changes } },
+    });
+    await loadConfig();
+    return result;
+  }
+
+  async function readConfig() {
     if (!configLoaded) A.progressStart();
     try {
       const c = await A.api('/api/config');
       configLoaded = true;
       configBaseline = Object.assign({}, c);
+      document.getElementById('startError').hidden = true;
+      guide.populate(c);
       document.getElementById('cfgServerAddr').value = c.serverAddr || '';
       document.getElementById('cfgServerPort').value = c.serverPort || '';
       document.getElementById('cfgToken').value = c.token || '';
       document.getElementById('cfgControlPin').value = c.wireguardServerFingerprint || '';
       document.getElementById('cfgControlPin').readOnly = !!(c.wireguardDeviceTokenPresent || c.wireguardEnrollmentToken);
-      document.getElementById('cfgQuickServerAddr').value = c.serverAddr || '';
-      document.getElementById('cfgQuickServerPort').value = c.serverPort || '';
-      applyClientPermissions(c);
+      document.getElementById('cfgToken').closest('.field').hidden = !!c.wireguardOnly;
       document.getElementById('cfgDashboardPort').value = c.dashboardPort || '';
       document.getElementById('cfgDashboardUser').value = c.dashboardUser || '';
       document.getElementById('cfgDashboardPwd').value = c.dashboardPwd || '';
@@ -639,10 +674,9 @@
       document.getElementById('cfgWireGuardEnabled').checked = !!c.wireguardEnabled;
       document.getElementById('cfgWireGuardMode').value = c.wireguardMode || 'app-proxy';
       updateWireGuardModeHint();
-      await loadWireGuardCapabilities();
       document.getElementById('cfgWireGuardUserID').value = c.wireguardUserId || '';
       document.getElementById('cfgWireGuardDeviceID').value = c.wireguardDeviceId || '';
-      document.getElementById('cfgWireGuardEnrollmentToken').value = c.wireguardEnrollmentToken || '';
+      document.getElementById('cfgWireGuardEnrollmentToken').value = '';
       document.getElementById('cfgWireGuardInterface').value = c.wireguardInterface || '';
       document.getElementById('cfgWireGuardServerKey').value = c.wireguardServerKey || '';
       document.getElementById('cfgWireGuardEndpoint').value = c.wireguardEndpoint || '';
@@ -651,8 +685,15 @@
       document.getElementById('cfgWireGuardAddress6').value = c.wireguardAddress6 || '';
       document.getElementById('cfgWireGuardPrivateKeyPath').value = c.wireguardPrivateKeyPath || 'wireguard-client.key';
       document.getElementById('cfgWireGuardKeepalive').value = c.wireguardKeepaliveSeconds || 25;
+      await loadWireGuardCapabilities();
     } catch (err) {
       if (handleAuthError(err)) return;
+      configLoaded = false;
+      const issue = document.getElementById('startError');
+      issue.textContent = '无法读取本机配置，请刷新页面重试。' + err.message;
+      issue.hidden = false;
+      guide.feedback('wireguardConnectHint', issue.textContent, 'error');
+      document.getElementById('shareLocked').textContent = issue.textContent;
       configMsg.innerHTML = A.inlineError('配置加载失败', err.message);
       configMsg.classList.remove('hidden');
     } finally {
@@ -702,31 +743,12 @@
       dashboardUser: document.getElementById('cfgDashboardUser').value.trim(),
       dashboardPwd: document.getElementById('cfgDashboardPwd').value,
       logLevel: document.getElementById('cfgLogLevel').value,
-      wireguardEnabled: document.getElementById('cfgWireGuardEnabled').checked,
-      wireguardMode: document.getElementById('cfgWireGuardMode').value,
-      wireguardUserId: document.getElementById('cfgWireGuardUserID').value.trim(),
-      wireguardDeviceId: document.getElementById('cfgWireGuardDeviceID').value.trim(),
-      wireguardEnrollmentToken: document.getElementById('cfgWireGuardEnrollmentToken').value.trim(),
-      wireguardAutoConnect: !!(configBaseline && configBaseline.wireguardAutoConnect),
-      wireguardInterface: document.getElementById('cfgWireGuardInterface').value.trim(),
-      wireguardPrivateKeyPath: document.getElementById('cfgWireGuardPrivateKeyPath').value.trim(),
-      wireguardServerKey: document.getElementById('cfgWireGuardServerKey').value.trim(),
-      wireguardEndpoint: document.getElementById('cfgWireGuardEndpoint').value.trim(),
-      wireguardAllowedIps: document.getElementById('cfgWireGuardAllowedIPs').value.split(',').map((x) => x.trim()).filter(Boolean),
-      wireguardAddress4: document.getElementById('cfgWireGuardAddress4').value.trim(),
-      wireguardAddress6: document.getElementById('cfgWireGuardAddress6').value.trim(),
-      wireguardKeepaliveSeconds: +document.getElementById('cfgWireGuardKeepalive').value || 0,
-      proxies: [], // 隧道由专用接口维护，此处不覆盖
     };
 
     const btn = document.getElementById('saveConfigBtn');
     A.btnLoading(btn, true);
     try {
-      const res = await A.api('/api/config', {
-        method: 'POST',
-        body: { baseline: configBaseline || null, config: payload },
-      });
-      configBaseline = Object.assign({}, configBaseline || null, payload);
+      const res = await saveConnection(payload);
       A.btnLoading(btn, false);
       if (res.needRestart) {
         configMsg.innerHTML = '<div class="inline-error" style="background:var(--color-warning-bg);border-color:color-mix(in srgb,var(--color-warning) 30%,transparent)">' +
@@ -737,7 +759,7 @@
         configMsg.innerHTML = '<div class="inline-error" style="background:var(--color-success-bg);border-color:color-mix(in srgb,var(--color-success) 25%,transparent)">' +
           '<span class="inline-error__icon" style="color:var(--color-success)">' + A.svg('check', 16) + '</span>' +
           '<div class="inline-error__body"><div class="inline-error__title" style="color:#15803D">配置已保存</div>' +
-          '<div class="inline-error__desc">已按新配置重新连接服务端并重新上报端口映射。</div></div></div>';
+          '<div class="inline-error__desc">请到连接概览查看服务器状态，或回到首页继续设置。</div></div></div>';
       }
       configMsg.classList.remove('hidden');
       A.toast('配置已保存', 'success');
@@ -756,7 +778,57 @@
      WireGuard
      ============================================================ */
   const wireguardStatusBody = document.getElementById('wireguardStatusBody');
-  document.getElementById('wireguardForm').addEventListener('submit', (e) => e.preventDefault());
+  const connectBtn = document.getElementById('connectWireGuardBtn');
+  const disconnectBtn = document.getElementById('disconnectWireGuardBtn');
+  const modeSelect = document.getElementById('cfgWireGuardMode');
+  const inviteField = document.getElementById('cfgWireGuardEnrollmentToken');
+  const addressField = document.getElementById('cfgQuickServerAddr');
+  const portField = document.getElementById('cfgQuickServerPort');
+  const editVPN = document.getElementById('editVPN');
+  const cancelEnrollment = document.getElementById('cancelEnrollment');
+  let editingVPN = false;
+  function showVPNFields(show) {
+    document.getElementById('vpnServerFields').hidden = !show;
+    document.getElementById('vpnInviteFields').hidden = !show;
+    document.getElementById('wireguardModeHint').hidden = !show;
+    document.getElementById('vpnSubtitle').hidden = !show;
+    connectBtn.hidden = !show;
+    editVPN.setAttribute('aria-expanded', String(show));
+    editVPN.textContent = show ? '收起连接设置' : '修改连接设置';
+  }
+  editVPN.addEventListener('click', () => {
+    editingVPN = !editingVPN;
+    showVPNFields(editingVPN);
+    if (editingVPN) addressField.focus();
+  });
+  const guide = window.createOnboarding({
+    navigate: switchView, getConfig: () => configLoaded ? configBaseline : null,
+    saveConnection, refresh: refreshGuide, reloadList: loadProxies, authError: handleAuthError,
+  });
+
+  document.getElementById('saveWireGuardBtn').addEventListener('click', async (event) => {
+    const btn = event.currentTarget;
+    const value = (name) => document.getElementById('cfgWireGuard' + name).value.trim();
+    const enabled = document.getElementById('cfgWireGuardEnabled').checked;
+    A.btnLoading(btn, true);
+    try {
+      await saveConnection({
+        wireguardEnabled: enabled, wireguardMode: modeSelect.value,
+        wireguardAutoConnect: enabled && configBaseline.wireguardAutoConnect,
+        wireguardInterface: value('Interface'), wireguardPrivateKeyPath: value('PrivateKeyPath'),
+        wireguardServerKey: value('ServerKey'), wireguardEndpoint: value('Endpoint'),
+        wireguardAllowedIps: value('AllowedIPs').split(',').map((x) => x.trim()).filter(Boolean),
+        wireguardAddress4: value('Address4'), wireguardAddress6: value('Address6'),
+        wireguardKeepaliveSeconds: Number(value('Keepalive')),
+      });
+      A.toast('高级配置已保存', 'success');
+      await refreshGuide();
+    } catch (err) {
+      if (!handleAuthError(err)) A.toast('保存失败：' + err.message, 'error');
+    } finally {
+      A.btnLoading(btn, false);
+    }
+  });
 
   /* ---------- WireGuard 邀请二维码扫描 ---------- */
   const qrScanner = document.getElementById('wireguardQRScanner');
@@ -801,11 +873,12 @@
         invitation = parsed.searchParams.get('invite') || parsed.searchParams.get('code') || invitation;
       }
     } catch (_) { /* 普通邀请码不是 URL */ }
-    if (!invitation || invitation === String(value || '').trim() && /^(https?:|tunnel:)/i.test(invitation)) {
+    if (!/^wg1\.[0-9a-f]{64}\.[a-zA-Z0-9_-]{43}$/i.test(invitation)) {
       qrHint.textContent = '二维码中没有可识别的邀请码，请使用服务端面板生成的 WireGuard 邀请二维码。';
       return false;
     }
-    document.getElementById('cfgWireGuardEnrollmentToken').value = invitation;
+    inviteField.value = invitation;
+    inviteField.dispatchEvent(new Event('input', { bubbles: true }));
     closeWireGuardQRScanner();
     A.toast('邀请码已从二维码读取，请确认服务端地址和控制端口后连接', 'success');
     return true;
@@ -899,7 +972,7 @@
 
   function renderWireGuardStatus(status) {
     if (!wireguardStatusBody) return;
-    const state = status.state || 'disconnected';
+    const state = status.state === 'connected' && !status.hasHandshake ? 'connecting' : status.state || 'disconnected';
     const meta = {
       connected: ['已连接', 'badge--success'],
       connecting: ['连接中', 'badge--warning'],
@@ -912,7 +985,7 @@
       '<tr><td style="width:150px">状态</td><td><span class="badge ' + meta[1] + '">' + meta[0] + '</span></td></tr>' +
       '<tr><td>接口</td><td class="mono">' + A.escapeHtml(status.interface || '—') + '</td></tr>' +
       '<tr><td>代理模式</td><td>' + (status.mode === 'global' ? '全局代理' : '应用代理') + '</td></tr>' +
-      (status.mode === 'app-proxy' && status.state === 'connected' ? '<tr><td>SOCKS5</td><td class="mono">' + A.escapeHtml(status.proxySocks5 || '127.0.0.1:10808') + '</td></tr><tr><td>HTTP CONNECT</td><td class="mono">' + A.escapeHtml(status.proxyHttp || '127.0.0.1:10809') + '</td></tr>' : '') +
+      (status.mode === 'app-proxy' && state === 'connected' ? '<tr><td>SOCKS5</td><td class="mono">' + A.escapeHtml(status.proxySocks5 || '127.0.0.1:10808') + '</td></tr><tr><td>HTTP CONNECT</td><td class="mono">' + A.escapeHtml(status.proxyHttp || '127.0.0.1:10809') + '</td></tr>' : '') +
       '<tr><td>服务端 endpoint</td><td class="mono">' + A.escapeHtml(status.endpoint || '—') + '</td></tr>' +
       '<tr><td>本机公钥</td><td><span class="mono">' + A.escapeHtml(status.publicKey || '连接后自动生成') + '</span></td></tr>' +
       '<tr><td>首次握手</td><td>' + (status.hasHandshake ? A.escapeHtml(new Date(status.lastHandshake).toLocaleString()) : '等待服务端响应') + '</td></tr>' +
@@ -927,14 +1000,14 @@
     if (!hint) return;
     hint.textContent = mode === 'global'
       ? '全局代理会把电脑的 IPv4 流量经 VPN 转发，并启用 Kill Switch。切换网络前请先断开 VPN。'
-      : '应用代理会提供本机 SOCKS5 127.0.0.1:10808 和 HTTP CONNECT 127.0.0.1:10809；只需在需要走 VPN 的应用中配置代理，不影响其他应用。';
+      : '只有单独设置代理的应用会通过服务器联网。请确认该应用支持 SOCKS5 或 HTTP CONNECT。';
   }
 
   async function loadWireGuardCapabilities() {
     const option = document.getElementById('cfgWireGuardModeGlobal');
     if (!option) return;
     try {
-      const capabilities = await A.api('/api/wireguard/capabilities');
+      capabilities = await A.api('/api/wireguard/capabilities');
       const supported = (capabilities.supportedModes || []).includes('global');
       option.disabled = !supported;
       option.textContent = supported ? '全局代理（整机流量经 VPN）' : '全局代理（当前平台暂不支持）';
@@ -942,22 +1015,85 @@
         document.getElementById('cfgWireGuardMode').value = 'app-proxy';
       }
       updateWireGuardModeHint();
+      const note = document.getElementById('vpnPlatform');
+      note.hidden = !capabilities.needsElevation;
+      if (capabilities.needsElevation) {
+        note.textContent = '创建 VPN 网卡需要 Windows 管理员权限。请先退出客户端，再双击完整安装包中的 run-client-as-admin.cmd 启动。';
+      }
     } catch (_) {
       option.disabled = true;
+      modeSelect.value = 'app-proxy';
       option.textContent = '全局代理（当前平台暂不支持）';
     }
+    connectBtn.disabled = vpnBusy || !!capabilities.needsElevation;
   }
 
   document.getElementById('cfgWireGuardMode').addEventListener('change', updateWireGuardModeHint);
 
-  async function loadWireGuard() {
-    if (!wireguardStatusBody) return;
+  function renderVPN(server, vpn) {
+    renderWireGuardStatus(vpn);
+    const ready = vpn.state === 'connected' && vpn.hasHandshake;
+    const global = vpn.mode === 'global';
+    const pending = vpn.state === 'pending';
+    const showAddresses = ready && !global;
+    cancelEnrollment.hidden = !configBaseline.wireguardEnrollmentToken || server.enrolled || pending || ready;
+    const next = document.getElementById('vpnNextHint');
+    document.getElementById('proxyAddresses').hidden = !showAddresses;
+    document.getElementById('socksAddress').textContent = showAddresses ? vpn.proxySocks5 : '';
+    document.getElementById('httpAddress').textContent = showAddresses ? vpn.proxyHttp : '';
+    document.getElementById('vpnNextTitle').textContent = ready && global ? '2　验证全局代理' : '2　在应用里设置代理';
+    next.textContent = !ready ? '连接成功后，这里会显示下一步。'
+      : global ? 'IPv4 全局代理已开启，无需单独设置应用。请验证实际访问，切换网络前先断开 VPN。'
+      : '打开应用的「网络」或「代理」设置，选择手动代理。下面两种任选一种。若地址和端口分开填写，冒号后面的数字就是端口。';
+    disconnectBtn.hidden = !ready && vpn.state !== 'connecting' && vpn.state !== 'connected';
+    connectBtn.disabled = !!capabilities.needsElevation || vpnBusy || !configLoaded;
+    if (vpnBusy) return;
+    if (!ready) editingVPN = false;
+    editVPN.hidden = !ready;
+    showVPNFields(!ready || editingVPN);
+    document.getElementById('vpnTitle').textContent = ready ? '1　VPN 已连接' : '1　连接服务器';
+    const waiting = configBaseline.wireguardAutoConnect && !ready;
+    const reason = server.status === 'retrying' && server.lastError;
+    let text = '';
+    if (pending) text = server.wireguardOnly
+      ? '已注册，等待管理员批准。客户端每 30 秒自动重试，无需再次扫码。'
+      : '已注册，等待管理员批准。为保持服务分享在线，批准后请再次点击连接。';
+    else if (ready) text = global ? 'VPN 已握手，全局 IPv4 代理已开启。' : 'VPN 已握手。请继续设置应用，其他应用的网络不会改变。';
+    else if (waiting && reason) text = guide.connectionIssue(reason);
+    else if (vpn.state === 'error' && vpn.lastError) text = guide.connectionIssue(vpn.lastError);
+    else if (waiting) text = server.status === 'online'
+      ? '服务器已连接，正在等待 VPN 握手…' : '正在验证服务器和设备身份…';
+    else if (server.enrolled) text = '代理已断开。下次使用时直接连接即可。';
+    guide.feedback('wireguardConnectHint', text, ready ? 'success' : !pending && (vpn.state === 'error' || (waiting && reason)) ? 'error' : '');
+  }
+
+  async function refreshGuide() {
+    if (!configLoaded) return;
+    const request = ++statusRequest;
+    const wantVPN = currentView === 'wireguard' || currentView === 'home';
     try {
-      const status = await A.api('/api/wireguard/status');
-      renderWireGuardStatus(status);
+      const [server, vpn] = await Promise.all([
+        A.api('/api/status'), wantVPN ? A.api('/api/wireguard/status') : null,
+      ]);
+      if (request !== statusRequest) return;
+      if (server.enrolled && !configBaseline.wireguardDeviceTokenPresent) await loadConfig();
+      if (request !== statusRequest || !configLoaded) return;
+      document.getElementById('startError').hidden = true;
+      document.getElementById('versionTag').textContent = 'v' + server.version;
+      renderStatusChip(server.needsSetup ? 'unconfigured' : server.status);
+      guide.render(server, vpn);
+      if (vpn) renderVPN(server, vpn);
     } catch (err) {
-      if (handleAuthError(err)) return;
-      wireguardStatusBody.innerHTML = A.inlineError('WireGuard 状态加载失败', err.message);
+      if (request !== statusRequest || handleAuthError(err)) return;
+      renderStatusChip('disconnected');
+      const message = '无法读取本机状态，请确认客户端仍在运行并刷新页面。';
+      document.getElementById('startError').textContent = message;
+      document.getElementById('startError').hidden = false;
+      document.getElementById('proxyAddresses').hidden = true;
+      document.getElementById('shareCreate').hidden = true;
+      document.getElementById('shareLocked').hidden = false;
+      document.getElementById('shareLocked').textContent = message;
+      guide.feedback('wireguardConnectHint', message, 'error');
     }
   }
 
@@ -968,7 +1104,7 @@
     try {
       const result = await A.api('/api/wireguard/keygen', { method: 'POST' });
       A.toast('密钥已生成，请复制公钥到服务端设备页面', 'success');
-      await loadWireGuard();
+      await refreshGuide();
       if (result.publicKey && navigator.clipboard) {
         await navigator.clipboard.writeText(result.publicKey);
         A.toast('公钥已复制到剪贴板', 'success');
@@ -980,116 +1116,91 @@
     }
   });
 
-  document.getElementById('connectWireGuardBtn').addEventListener('click', async () => {
-    const btn = document.getElementById('connectWireGuardBtn');
-    const hint = document.getElementById('wireguardConnectHint');
-    A.btnLoading(btn, true);
+  document.getElementById('wireguardForm').addEventListener('input', () => guide.feedback('vpnFormIssue', ''));
+  document.getElementById('wireguardForm').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (vpnBusy || connectBtn.disabled || connectBtn.hidden || !configLoaded) return;
+    const invitation = inviteField.value.trim();
+    const mode = modeSelect.value;
+    guide.feedback('vpnFormIssue', '');
     try {
-      const addressInput = document.getElementById('cfgQuickServerAddr');
-      const portInput = document.getElementById('cfgQuickServerPort');
-      const invitationInput = document.getElementById('cfgWireGuardEnrollmentToken');
-      const enteredAddress = addressInput.value.trim();
-      const enteredPort = portInput.value;
-      const scannedInvitation = invitationInput.value.trim();
-      if (!configLoaded) {
-        // 首次从 VPN 页连接时载入基线。不能让默认配置覆盖用户刚填写的地址、端口和邀请码。
-        await loadConfig();
-        if (enteredAddress) addressInput.value = enteredAddress;
-        if (enteredPort) portInput.value = enteredPort;
-        if (scannedInvitation) invitationInput.value = scannedInvitation;
-      }
-      if (!configLoaded || !configBaseline) throw new Error('无法读取客户端配置，请刷新页面后重试');
-
-      const serverAddr = addressInput.value.trim();
-      const serverPort = +portInput.value;
-      const invitation = invitationInput.value.trim();
-      const serverChanged = serverAddr !== (configBaseline.serverAddr || '') ||
-        serverPort !== (+configBaseline.serverPort || 0);
-      const needsEnrollment = (!configBaseline.wireguardDeviceTokenPresent && !configBaseline.token) || !configBaseline.wireguardServerKey || serverChanged;
-
-      if (!serverAddr) throw new Error('请填写服务端地址');
-      if (!(serverPort >= 1 && serverPort <= 65535)) throw new Error('控制端口必须在 1-65535 之间');
-      if (needsEnrollment && !invitation) {
-        throw new Error('首次连接或更换服务端时，需要管理员提供一次性设备邀请码');
-      }
-
-      const nextConfig = {
-        ...configBaseline,
-        serverAddr,
-        serverPort,
-        wireguardEnabled: true,
-        wireguardAutoConnect: true,
-        wireguardEnrollmentToken: invitation || configBaseline.wireguardEnrollmentToken || '',
-        // 邀请码已绑定用户和设备，普通用户无需重复输入 ID。
-        wireguardUserId: '',
-        wireguardDeviceId: '',
-      };
-      const result = await A.api('/api/config', {
-        method: 'POST',
-        body: { config: nextConfig, baseline: configBaseline },
-      });
-      if (!result.reconnecting) {
-        // 配置未变化也允许用户主动重试之前失败的 VPN 握手。
-        await A.api('/api/reload', { method: 'POST' });
-      }
-      await loadConfig();
-
-      hint.textContent = result.reconnecting
-        ? '连接请求已提交。正在连接服务端、验证邀请码并自动配置 VPN…'
-        : '配置已保存。正在检查 WireGuard 状态…';
-      A.toast('连接请求已提交，正在自动配置 VPN', 'success');
-
-      let connected = false;
-      for (let attempt = 0; attempt < 20; attempt++) {
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-        const status = await A.api('/api/wireguard/status');
-        renderWireGuardStatus(status);
-        if (status.state === 'connected') {
-          connected = true;
-          hint.textContent = status.mode === 'global'
-            ? '全局 VPN 已连接，IPv4 流量正在通过隧道转发。'
-            : 'VPN 已连接。请在需要代理的应用中配置 SOCKS5 ' + (status.proxySocks5 || '127.0.0.1:10808') + ' 或 HTTP CONNECT ' + (status.proxyHttp || '127.0.0.1:10809') + '。';
-          break;
+      const address = guide.readServer(addressField, portField);
+      const changedServer = address.serverAddr !== configBaseline.serverAddr ||
+        address.serverPort !== configBaseline.serverPort;
+      const registered = configBaseline.wireguardDeviceTokenPresent ||
+        (configBaseline.token && configBaseline.wireguardServerKey);
+      const existingInvitation = !changedServer && configBaseline.wireguardEnrollmentToken;
+      guide.ensure(inviteField, invitation || existingInvitation || (registered && !changedServer),
+        '首次连接或更换服务器时，请粘贴管理员提供的一次性邀请码。');
+      if (invitation) {
+        guide.ensure(inviteField, /^wg1\.[0-9a-fA-F]{64}\.[a-zA-Z0-9_-]{43}$/.test(invitation),
+          '请粘贴完整的 wg1. 邀请码，或选择管理员发来的二维码图片。');
+        if (configBaseline.token && (changedServer ||
+            configBaseline.wireguardServerFingerprint !== invitation.split('.')[1].toLowerCase())) {
+          throw new Error('本机还保存了服务分享令牌。请先在「客户端配置」核对并绑定同一台服务器的连接指纹。');
         }
-        if (status.state === 'pending') {
-          hint.textContent = '设备已完成注册，等待服务端管理员批准；批准后客户端下次重新连接时会自动接入，如同时使用反向隧道，请点击上方“连接并自动配置”重新连接。';
-          break;
-        }
-        if (status.state === 'error' && status.lastError) {
-          hint.textContent = 'VPN 连接失败：' + status.lastError;
-          A.toast('VPN 连接失败：' + status.lastError, 'error');
-          break;
-        }
+        if (registered && !window.confirm('该设备已有连接身份，使用新邀请码将替换原来的设备凭据。确认继续吗？')) return;
       }
-      if (connected) {
-        await loadConfig();
-        A.toast('WireGuard 隧道已连接并完成握手', 'success');
-      } else if (!hint.textContent.startsWith('VPN 连接失败') && !hint.textContent.startsWith('设备已完成注册')) {
-        hint.textContent = '请求仍在处理。请检查服务端地址、令牌和邀请码，或稍后刷新状态。';
+      vpnBusy = true;
+      A.btnLoading(connectBtn, true);
+      guide.feedback('wireguardConnectHint', '正在提交连接设置…');
+      const changes = { ...address, wireguardMode: mode, wireguardEnabled: true, wireguardAutoConnect: true };
+      if (invitation) {
+        changes.wireguardEnrollmentToken = invitation;
+        changes.wireguardUserId = '';
+        changes.wireguardDeviceId = '';
       }
-      await loadWireGuard();
+      const result = await saveConnection(changes);
+      editingVPN = false;
+      if (!result.reconnecting) await A.api('/api/reload', { method: 'POST' });
     } catch (err) {
-      if (!handleAuthError(err)) {
-        hint.textContent = '连接失败：' + err.message;
-        A.toast('连接失败：' + err.message, 'error');
-      }
-      await loadWireGuard();
+      if (!handleAuthError(err)) guide.feedback('vpnFormIssue', err.message, 'error');
     } finally {
-      A.btnLoading(btn, false);
+      if (vpnBusy) {
+        vpnBusy = false;
+        A.btnLoading(connectBtn, false);
+        await refreshGuide();
+      }
     }
   });
 
-  document.getElementById('disconnectWireGuardBtn').addEventListener('click', async () => {
-    const btn = document.getElementById('disconnectWireGuardBtn');
-    A.btnLoading(btn, true);
+  cancelEnrollment.addEventListener('click', async () => {
+    if (vpnBusy || !configBaseline.wireguardEnrollmentToken) return;
+    const reset = !configBaseline.token && !configBaseline.proxies?.length && !configBaseline.wireguardServerKey;
+    const effect = reset ? '本次填写的服务器地址和邀请码会被清除。' : '保留已有的发布服务器和服务分享配置。';
+    if (!window.confirm('取消未完成的注册并停止自动连接 VPN？' + effect)) return;
+    vpnBusy = true;
+    A.btnLoading(cancelEnrollment, true);
+    try {
+      await A.api('/api/wireguard/cancel-enrollment', { method: 'POST' });
+      await loadConfig();
+      guide.feedback('vpnFormIssue', '');
+      switchView('home');
+      A.toast('已取消本次注册', 'success');
+    } catch (err) {
+      if (!handleAuthError(err)) guide.feedback('vpnFormIssue', err.message, 'error');
+    } finally {
+      vpnBusy = false;
+      A.btnLoading(cancelEnrollment, false);
+      await refreshGuide();
+    }
+  });
+
+  disconnectBtn.addEventListener('click', async () => {
+    if (vpnBusy) return;
+    vpnBusy = true;
+    connectBtn.disabled = true;
+    A.btnLoading(disconnectBtn, true);
     try {
       await A.api('/api/wireguard/disconnect', { method: 'POST' });
-      A.toast('WireGuard 已断开', 'success');
-      await loadWireGuard();
+      await loadConfig();
+      A.toast('代理已断开，请恢复应用原来的代理设置', 'info');
     } catch (err) {
-      if (!handleAuthError(err)) A.toast('WireGuard 断开失败：' + err.message, 'error');
+      if (!handleAuthError(err)) guide.feedback('vpnFormIssue', '断开失败。' + err.message, 'error');
     } finally {
-      A.btnLoading(btn, false);
+      vpnBusy = false;
+      A.btnLoading(disconnectBtn, false);
+      await refreshGuide();
     }
   });
 
@@ -1160,7 +1271,7 @@
 
   /* 桌面模式没有控制台窗口，这里是唯一的退出入口 */
   document.getElementById('quitBtn').addEventListener('click', async (e) => {
-    if (!window.confirm('退出客户端后所有端口映射都会断开，确定退出吗？')) return;
+    if (!window.confirm('退出客户端将断开代理和全部服务分享。请先恢复应用原来的代理设置。确定退出吗？')) return;
     const btn = e.currentTarget;
     A.btnLoading(btn, true);
     try {
@@ -1179,13 +1290,19 @@
     if (document.hidden || !navigator.onLine) return;
     if (currentView === 'diagnostics' || !diag('Live').classList.contains('hidden')) refreshDiagnostics();
     if (currentView === 'overview') loadOverview();
-    else if (currentView === 'proxies') loadProxies();
-    else if (currentView === 'wireguard') loadWireGuard();
-    else if (currentView === 'logs') loadLogs();
+    else refreshGuide();
+    if (currentView === 'proxies') loadProxies();
+    if (currentView === 'logs') loadLogs();
   }, 5000);
 
-  window.addEventListener('online', () => setTimeout(() => switchView(currentView), 400));
+  window.addEventListener('online', () => setTimeout(refreshGuide, 400));
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      refreshGuide();
+      if (currentView === 'proxies') loadProxies();
+    }
+  });
 
-  switchView('overview');
+  switchView('home');
   refreshDiagnostics();
 })();

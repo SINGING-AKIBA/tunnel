@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"tunnel/internal/log"
 	"tunnel/internal/msg"
 	"tunnel/internal/util"
+	"tunnel/internal/wireguard"
 )
 
 //go:embed all:web
@@ -31,8 +33,11 @@ type Dashboard struct {
 	client *Client
 	mux    *http.ServeMux
 
-	sessMu   sync.Mutex
-	sessions map[string]time.Time
+	sessMu        sync.Mutex
+	sessions      map[string]time.Time
+	launchTicket  string
+	launchOrigin  string
+	launchExpires time.Time
 }
 
 // NewDashboard 创建客户端面板。
@@ -82,6 +87,7 @@ func (d *Dashboard) routes() {
 	d.mux.HandleFunc("/api/wireguard/connect", d.auth(d.handleWireGuardConnect))
 	d.mux.HandleFunc("/api/wireguard/keygen", d.auth(d.handleWireGuardKeygen))
 	d.mux.HandleFunc("/api/wireguard/disconnect", d.auth(d.handleWireGuardDisconnect))
+	d.mux.HandleFunc("/api/wireguard/cancel-enrollment", d.auth(d.handleCancelEnrollment))
 	d.mux.HandleFunc("/api/proxies", d.auth(d.handleProxies))
 	d.mux.HandleFunc("/api/logs", d.auth(d.handleLogs))
 	d.mux.HandleFunc("/api/config", d.auth(d.handleConfig))
@@ -443,20 +449,60 @@ func (d *Dashboard) checkAuth(user, pwd string) bool {
 	return uok && pok
 }
 
+// FirstLaunchURL 只由首次创建配置的桌面进程调用。一次性口令留在 URL 片段，
+// 不进入 HTTP 路径、凭据文件或日志。手动访问面板仍需密码。
+func (d *Dashboard) FirstLaunchURL(addr *net.TCPAddr) (string, error) {
+	if !addr.IP.IsLoopback() {
+		return "", fmt.Errorf("首次启动仅支持本机面板")
+	}
+	ticket, err := util.SecureRandomToken(32)
+	if err != nil {
+		return "", err
+	}
+	d.sessMu.Lock()
+	defer d.sessMu.Unlock()
+	d.launchOrigin = "http://" + addr.String()
+	d.launchTicket = ticket
+	d.launchExpires = time.Now().Add(time.Minute)
+	return d.launchOrigin + "/#launch=" + ticket, nil
+}
+
+func (d *Dashboard) consumeLaunchTicket(r *http.Request, ticket string) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil || !net.ParseIP(host).IsLoopback() {
+		return false
+	}
+	d.sessMu.Lock()
+	defer d.sessMu.Unlock()
+	if d.launchTicket == "" || !time.Now().Before(d.launchExpires) ||
+		r.Header.Get("Origin") != d.launchOrigin || "http://"+r.Host != d.launchOrigin ||
+		subtle.ConstantTimeCompare([]byte(ticket), []byte(d.launchTicket)) != 1 {
+		return false
+	}
+	d.launchTicket = ""
+	return true
+}
+
 func (d *Dashboard) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
 		return
 	}
 	var body struct {
-		User string `json:"user"`
-		Pwd  string `json:"pwd"`
+		User   string `json:"user"`
+		Pwd    string `json:"pwd"`
+		Launch string `json:"launch"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体解析失败"})
 		return
 	}
-	if !d.checkAuth(body.User, body.Pwd) {
+	if body.Launch != "" {
+		if !d.consumeLaunchTicket(r, body.Launch) {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "首次启动链接无效或已过期，请使用本机面板密码登录"})
+			return
+		}
+	} else if !d.checkAuth(body.User, body.Pwd) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "用户名或密码错误"})
 		return
 	}
@@ -467,6 +513,7 @@ func (d *Dashboard) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.sessMu.Lock()
+	d.launchTicket = ""
 	d.sessions[token] = time.Now().Add(12 * time.Hour)
 	d.sessMu.Unlock()
 
@@ -475,6 +522,7 @@ func (d *Dashboard) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
+		SameSite: http.SameSiteStrictMode,
 		Expires:  time.Now().Add(12 * time.Hour),
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -524,6 +572,7 @@ func (d *Dashboard) handleWireGuardCapabilities(w http.ResponseWriter, r *http.R
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"platform":       runtime.GOOS,
+		"needsElevation": runtime.GOOS == "windows" && !hasAdminPrivileges(),
 		"supportedModes": modes,
 	})
 }
@@ -579,6 +628,47 @@ func (d *Dashboard) handleWireGuardDisconnect(w http.ResponseWriter, r *http.Req
 	writeJSON(w, http.StatusOK, d.client.WireGuardStatus())
 }
 
+// 只取消还未取得设备身份的注册。已注册、正在等待审批的设备不能由此撤销。
+func (d *Dashboard) handleCancelEnrollment(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "仅支持 POST"})
+		return
+	}
+	if err := http.NewCrossOriginProtection().Check(r); err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "请从本机客户端操作"})
+		return
+	}
+	canceled := false
+	if err := d.client.store.Update(func(cfg *config.ClientConfig) {
+		if cfg.WireGuardEnrollmentToken == "" || cfg.WireGuardDeviceToken != "" || cfg.WireGuardApprovalPending {
+			return
+		}
+		cfg.WireGuardEnrollmentToken = ""
+		cfg.WireGuardAutoConnect = false
+		cfg.WireGuardEnabled = false
+		if cfg.Token == "" && len(cfg.Proxies) == 0 && cfg.WireGuardServerKey == "" {
+			// 首次注册时填入的地址和指纹不能沿用到下一个用途。
+			defaults := config.DefaultClientConfig()
+			cfg.ServerAddr, cfg.ServerPort = defaults.ServerAddr, defaults.ServerPort
+			cfg.WireGuardServerFingerprint = ""
+		}
+		canceled = true
+	}); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "取消注册失败，无法保存配置"})
+		return
+	}
+	if !canceled {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "注册状态已更新，请刷新页面查看"})
+		return
+	}
+	d.client.NotifyReload()
+	if err := d.client.DisconnectWireGuard(r.Context()); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "已停止注册，但断开 VPN 失败。请查看运行日志"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
 func (d *Dashboard) handleStatus(w http.ResponseWriter, r *http.Request) {
 	cfg := d.client.Config()
 	st := d.client.Status()
@@ -602,17 +692,20 @@ func (d *Dashboard) handleStatus(w http.ResponseWriter, r *http.Request) {
 	host, _ := os.Hostname()
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":     Version,
-		"status":      st,
-		"lastError":   d.client.LastError(),
-		"runId":       d.client.RunID(),
-		"serverAddr":  fmt.Sprintf("%s:%d", cfg.ServerAddr, cfg.ServerPort),
-		"hostname":    host,
-		"uptime":      uptime,
-		"proxyTotal":  len(proxies),
-		"proxyOnline": online,
-		"trafficIn":   totalIn,
-		"trafficOut":  totalOut,
+		"version":       Version,
+		"status":        st,
+		"needsSetup":    needsSetup(cfg) && st != StatusOnline,
+		"wireguardOnly": cfg.WireGuardOnly,
+		"enrolled":      cfg.WireGuardDeviceToken != "",
+		"lastError":     d.client.LastError(),
+		"runId":         d.client.RunID(),
+		"serverAddr":    net.JoinHostPort(cfg.ServerAddr, strconv.Itoa(cfg.ServerPort)),
+		"hostname":      host,
+		"uptime":        uptime,
+		"proxyTotal":    len(proxies),
+		"proxyOnline":   online,
+		"trafficIn":     totalIn,
+		"trafficOut":    totalOut,
 	})
 }
 
@@ -781,14 +874,15 @@ func updateClientSettings(store *config.Store[config.ClientConfig], baseline, in
 		if incoming.WireGuardKeepaliveSeconds != baseline.WireGuardKeepaliveSeconds {
 			cfg.WireGuardKeepaliveSeconds = incoming.WireGuardKeepaliveSeconds
 		}
-		if incoming.WireGuardEnrollmentToken != baseline.WireGuardEnrollmentToken {
+		if incoming.WireGuardEnrollmentToken != baseline.WireGuardEnrollmentToken && incoming.WireGuardEnrollmentToken != "********" {
 			cfg.WireGuardEnrollmentToken = strings.TrimSpace(incoming.WireGuardEnrollmentToken)
 			if cfg.WireGuardEnrollmentToken != "" {
-				// A new invitation targets a new enrollment; never present the
-				// previous server's device credential to the new server.
+				// 邀请已经过面板校验，沿用其中的指纹，清除上一台设备的授权状态。
+				_, pin, _ := wireguard.ParseEnrollmentCode(cfg.WireGuardEnrollmentToken)
 				cfg.WireGuardDeviceToken = ""
-				cfg.WireGuardServerFingerprint = ""
+				cfg.WireGuardServerFingerprint = pin
 				cfg.WireGuardOnly = false
+				cfg.WireGuardApprovalPending = false
 			}
 		}
 		if incoming.WireGuardUserID != baseline.WireGuardUserID {
@@ -820,9 +914,12 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 		if view.DashboardPwd != "" {
 			view.DashboardPwd = "********"
 		}
-		// Device credentials are bearer secrets. They are persisted locally and
-		// sent only in the authenticated control login, never echoed to the UI.
+		// 设备凭证和待消费的邀请码都不能通过配置读取接口取回。
 		view.WireGuardDeviceToken = ""
+		if view.WireGuardEnrollmentToken != "" {
+			view.WireGuardEnrollmentToken = "********"
+		}
+		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, view)
 
 	case http.MethodPost:
@@ -880,6 +977,19 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 		} else {
 			incoming.WireGuardServerFingerprint = baseline.WireGuardServerFingerprint
 		}
+		invitation := strings.TrimSpace(incoming.WireGuardEnrollmentToken)
+		if invitation != "" && invitation != "********" && invitation != baseline.WireGuardEnrollmentToken {
+			_, pin, err := wireguard.ParseEnrollmentCode(invitation)
+			if err != nil || pin == "" {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请输入管理员提供的完整 wg1. 邀请码"})
+				return
+			}
+			if current.Token != "" && (pin != current.WireGuardServerFingerprint ||
+				strings.TrimSpace(incoming.ServerAddr) != current.ServerAddr || incoming.ServerPort != current.ServerPort) {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "本机已有发布令牌，请先核对同一台服务器的地址和连接指纹"})
+				return
+			}
+		}
 		if incoming.ServerPort <= 0 || incoming.ServerPort > 65535 {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "服务端端口非法"})
 			return
@@ -898,7 +1008,11 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		after := d.client.Config()
-		if err := WriteDashboardAccessInfo(after); err != nil {
+		access := after
+		if addr, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr); ok {
+			access.DashboardPort = addr.Port
+		}
+		if err := WriteDashboardAccessInfo(access); err != nil {
 			log.Warnf("更新本地面板登录信息失败: %v", err)
 		}
 		needReconnect := clientConnectionSettingsChanged(before, after)

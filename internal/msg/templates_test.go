@@ -8,6 +8,7 @@ func TestProxyTemplatesHaveUniqueValidDefaults(t *testing.T) {
 		transport string
 		port      int
 	}{
+		"web-http":       {"tcp", 8080},
 		"ssh":            {"tcp", 22},
 		"ftp-control":    {"tcp", 21},
 		"mysql":          {"tcp", 3306},
