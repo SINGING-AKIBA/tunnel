@@ -1094,6 +1094,7 @@
     else if (vpn.state === 'reconnecting') text = vpn.lastError || '正在等待 VPN 重新握手。';
     else if (waiting && reason) text = guide.connectionIssue(reason);
     else if (vpn.state === 'error' && vpn.lastError) text = guide.connectionIssue(vpn.lastError);
+    else if (vpn.state === 'connecting') text = '正在建立 VPN 连接，请等待握手完成。';
     else if (waiting) text = server.status === 'online'
       ? '服务器已连接，正在等待 VPN 握手…' : '正在验证服务器和设备身份…';
     else if (server.enrolled) text = '代理已断开。下次使用时直接连接即可。';
