@@ -116,6 +116,24 @@ func TestDesktopLaunchRequiresLocalOriginAndSingleUse(t *testing.T) {
 	login(ticket, origin, local, 401)
 }
 
+func TestConfigRejectsBlankDashboardUser(t *testing.T) {
+	t.Setenv("TUNNEL_HOME", t.TempDir())
+	for _, input := range []string{
+		`{"serverPort":7001,"dashboardPort":7400,"dashboardUser":"","dashboardPwd":"new-password"}`,
+		`{"baseline":{"dashboardUser":"admin"},"config":{"serverPort":7001,"dashboardPort":7400,"dashboardUser":" \t　","dashboardPwd":"new-password"}}`,
+	} {
+		c := newClientForLifecycleTest(t)
+		before := c.Config()
+		rec := httptest.NewRecorder()
+		NewDashboard(c).handleConfig(rec, httptest.NewRequest(http.MethodPost, "/api/config", strings.NewReader(input)))
+		after := c.Config()
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "用户名") ||
+			after.DashboardUser != before.DashboardUser || after.DashboardPwd != before.DashboardPwd || after.ServerPort != before.ServerPort {
+			t.Errorf("blank dashboard user should reject the entire update, got HTTP %d", rec.Code)
+		}
+	}
+}
+
 func TestEnrollmentProtectsPublishingIdentity(t *testing.T) {
 	t.Setenv("TUNNEL_HOME", t.TempDir())
 	cli := newClientForLifecycleTest(t)

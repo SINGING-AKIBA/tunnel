@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"sync"
 )
 
 type LinuxGlobalBackend struct {
@@ -66,12 +67,24 @@ func (b *LinuxGlobalBackend) Apply(ctx context.Context, plan GlobalPlan) (Networ
 	return &linuxGlobalSnapshot{snapshots: []NetworkSnapshot{routeSnapshot, resolverSnapshot, killSnapshot}}, nil
 }
 
-type linuxGlobalSnapshot struct{ snapshots []NetworkSnapshot }
+type linuxGlobalSnapshot struct {
+	mu        sync.Mutex
+	snapshots []NetworkSnapshot
+}
 
 func (s *linuxGlobalSnapshot) Restore(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	var firstErr error
 	for i := len(s.snapshots) - 1; i >= 0; i-- {
-		if err := s.snapshots[i].Restore(ctx); err != nil && firstErr == nil {
+		snapshot := s.snapshots[i]
+		if snapshot == nil {
+			continue
+		}
+		// A successful nft delete must not be repeated when another step fails.
+		if err := snapshot.Restore(ctx); err == nil {
+			s.snapshots[i] = nil
+		} else if firstErr == nil {
 			firstErr = err
 		}
 	}

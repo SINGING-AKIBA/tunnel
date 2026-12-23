@@ -77,7 +77,7 @@ Linux Tunnel Server
 | 能力 | Linux | Windows | macOS |
 |---|---|---|---|
 | WireGuard 内核/系统数据面 | 已实现并有 privileged CI 测试 | wireguard-go/Wintun backend 已实现，需管理员实机验证 | wireguard-go/utun backend 已实现，需权限/entitlement 实机验证 |
-| 全局路由、DNS、Kill Switch backend | Linux backend 已实现，实机泄漏验收待做 | 平台适配未完成 | Network Extension/系统 DNS 适配未完成 |
+| 全局路由、DNS、Kill Switch backend | Linux backend 已实现，实机泄漏验收待做 | [IPv4 试用](../../deploy/README.md#windows-全局-ipv4-试用)，使用 Wintun 与动态 WFP，阻断非回环 IPv6，实机验收待做 | Network Extension/系统 DNS 适配未完成 |
 | SOCKS5/HTTP 显式应用代理 | Linux 接口绑定与会话编排已实现 | 已实现接口绑定拨号器与会话编排，待 Windows 实机验证 | 已实现接口绑定拨号器与会话编排，待 macOS 实机验证 |
 | 按进程透明代理 | 仅评估 | 需 WFP/驱动签名方案 | 需 Network Extension entitlement |
 

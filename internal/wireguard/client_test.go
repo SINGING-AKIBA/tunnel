@@ -57,6 +57,50 @@ func TestClientLifecycleAndFailureState(t *testing.T) {
 	}
 }
 
+func TestClientReconnect(t *testing.T) {
+	for _, phase := range []string{"success", "disconnect", "connect"} {
+		t.Run(phase, func(t *testing.T) {
+			backend := &fakeClientBackend{}
+			client, err := NewClient(backend)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := client.Connect(t.Context(), ClientConfig{}); err != nil {
+				t.Fatal(err)
+			}
+			failure := errors.New("offline")
+			wantConnects := 2
+			switch phase {
+			case "disconnect":
+				backend.disconnectErr = failure
+				wantConnects = 1
+			case "connect":
+				backend.connectErr = failure
+			}
+			err = client.Reconnect(t.Context(), ClientConfig{})
+			if backend.connects != wantConnects || backend.disconnects != 1 {
+				t.Fatalf("connects=%d disconnects=%d err=%v", backend.connects, backend.disconnects, err)
+			}
+			if phase != "success" {
+				if !errors.Is(err, failure) || client.State() != ClientError || !errors.Is(client.LastError(), failure) {
+					t.Fatalf("err=%v state=%s lastErr=%v", err, client.State(), client.LastError())
+				}
+				backend.disconnectErr, backend.connectErr = nil, nil
+				err = client.Reconnect(t.Context(), ClientConfig{})
+			}
+			if err != nil || client.State() != ClientConnected || client.LastError() != nil {
+				t.Fatalf("err=%v state=%s lastErr=%v", err, client.State(), client.LastError())
+			}
+			if err := client.Close(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := client.Reconnect(t.Context(), ClientConfig{}); !errors.Is(err, ErrClientClosed) {
+				t.Fatalf("reconnect after close: %v", err)
+			}
+		})
+	}
+}
+
 func TestFileKeyStoreUsesRestrictedAtomicFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "private.key")
 	store, err := NewFileKeyStore(path)

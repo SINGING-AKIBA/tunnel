@@ -17,6 +17,34 @@ import (
 	"time"
 )
 
+func TestDesktopLogWithoutConsole(t *testing.T) {
+	if dir := os.Getenv("TUNNEL_TEST_DESKTOP_LOG_DIR"); dir != "" {
+		// GUI 进程可能没有可写的标准输出。在子进程内模拟，并检查非正常退出。
+		if err := os.Stdout.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := setupDesktopLog(dir); err != nil {
+			t.Fatal(err)
+		}
+		panic("desktop crash fixture")
+	}
+	dir := t.TempDir()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestDesktopLogWithoutConsole$")
+	cmd.Env = append(os.Environ(), "TUNNEL_TEST_DESKTOP_LOG_DIR="+dir, "GOTRACEBACK=single")
+	if err := cmd.Run(); err == nil {
+		t.Fatal("expected the fixture to exit with a panic")
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "client.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"日志文件", "panic: desktop crash fixture", "TestDesktopLogWithoutConsole"} {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("desktop log missing %q", want)
+		}
+	}
+}
+
 // 验收打包的桌面程序，特意不传 -desktop，防止 Windows 隐藏控制台后静默启动。
 func TestPackagedDesktopClient(t *testing.T) {
 	exe := os.Getenv("TUNNEL_TEST_DESKTOP_EXE")

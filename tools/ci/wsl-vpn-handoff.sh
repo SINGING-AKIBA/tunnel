@@ -288,36 +288,54 @@ stop_server() {
   wait "$pid"
   pid=""
 }
+# WireGuard is configured before Server.Run applies forwarding and NAT and
+# opens the control listener. Require all of them in the same polling round.
+wait_server_ready() {
+  local deadline=$((SECONDS + $1)) listen server_rc=0
+  while true; do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      wait "$pid" || server_rc=$?
+      pid=""
+      printf 'CI_FIXTURE_DIAGNOSTIC server_exit_code=%s\n' "$server_rc"
+      echo 'CI_FIXTURE_FAILURE server_exited_before_wireguard'
+      return 1
+    fi
+    if listen="$(wg show wg-tunnel-srv listen-port 2>/dev/null)"; then
+      if [[ "$stage" == wireguard_readiness ]]; then
+        printf 'CI_FIXTURE_STAGE wireguard_interface_present\n'
+        stage=linux_network_readiness
+      fi
+      if [[ "$listen" == "$udp_port" ]] &&
+         ss -H -lun "sport = :$udp_port" | grep . >/dev/null &&
+         [[ "$(sysctl -n net.ipv4.ip_forward)" == 1 ]] &&
+         nft list table inet tunnel_wg_nat 2>/dev/null | grep -F 'masquerade' >/dev/null &&
+         ss -H -ltnp "sport = :$control_port" | grep -F "pid=$pid," >/dev/null; then
+        return 0
+      fi
+    fi
+    if (( SECONDS >= deadline )); then
+      if [[ -n "$listen" && "$listen" != "$udp_port" ]]; then
+        echo 'CI_FIXTURE_FAILURE wireguard_udp_port_mismatch'
+      fi
+      return 1
+    fi
+    sleep 1
+  done
+}
 stage=start_server
+ports="$(python3 - <<'PY_PORT'
+import json
+with open("server.json", encoding="utf-8") as f:
+    cfg = json.load(f)
+print(int(cfg["bindPort"]), int(cfg["wireguardEndpoint"].rsplit(":", 1)[1]))
+PY_PORT
+)"
+read -r control_port udp_port <<<"$ports"
 initial_forwarding="$(sysctl -n net.ipv4.ip_forward)"
 start_server
 stage=wireguard_readiness
-for ((i=0; i<30; i++)); do
-  if ! kill -0 "$pid" 2>/dev/null; then
-    server_rc=0
-    wait "$pid" || server_rc=$?
-    pid=""
-    printf 'CI_FIXTURE_DIAGNOSTIC server_exit_code=%s\n' "$server_rc"
-    echo 'CI_FIXTURE_FAILURE server_exited_before_wireguard'
-    exit 1
-  fi
-  if wg show wg-tunnel-srv listen-port >/dev/null 2>&1; then break; fi
-  sleep 1
-done
-wg show wg-tunnel-srv listen-port >/dev/null
-printf 'CI_FIXTURE_STAGE wireguard_interface_present\n'
-stage=linux_network_readiness
-[[ "$(sysctl -n net.ipv4.ip_forward)" == 1 ]]
-nft list table inet tunnel_wg_nat | grep -F 'masquerade' >/dev/null
-python3 - <<'PY_PORT'
-import json
-import subprocess
-with open("server.json", encoding="utf-8") as f:
-    expected = int(json.load(f)["wireguardEndpoint"].rsplit(":", 1)[1])
-listen = subprocess.check_output(["wg", "show", "wg-tunnel-srv", "listen-port"], text=True)
-if int(listen) != expected:
-    raise SystemExit("CI_FIXTURE_FAILURE wireguard_udp_port_mismatch")
-PY_PORT
+# Leave time for the dashboard within the launcher's 25-second startup wait.
+wait_server_ready 20
 network_verified=1
 printf 'CI_FIXTURE_STAGE linux_forwarding_nat_and_udp_listener_ready\n'
 stage=dashboard_readiness
@@ -364,19 +382,7 @@ while [[ ! -f shutdown ]]; do
     if [[ -f shutdown ]]; then break; fi
     start_server
     stage=restart_network_readiness
-    for ((i=0; i<12; i++)); do
-      kill -0 "$pid"
-      if wg show wg-tunnel-srv listen-port >/dev/null 2>&1 &&
-         [[ "$(sysctl -n net.ipv4.ip_forward)" == 1 ]] &&
-         nft list table inet tunnel_wg_nat | grep -F 'masquerade' >/dev/null; then
-        break
-      fi
-      sleep 1
-    done
-    kill -0 "$pid"
-    wg show wg-tunnel-srv listen-port >/dev/null
-    [[ "$(sysctl -n net.ipv4.ip_forward)" == 1 ]]
-    nft list table inet tunnel_wg_nat | grep -F 'masquerade' >/dev/null
+    wait_server_ready 12
     printf 'CI_FIXTURE_STAGE restarted_forwarding_and_nat_ready\n'
     stage=restart_origin_health
     # Run inside Linux to avoid passing Python source through Windows command-line quoting.

@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"path/filepath"
 	"strings"
@@ -239,42 +240,38 @@ func TestUDPProxyCloseCancelsPendingWorkConn(t *testing.T) {
 	}
 }
 
-func freeTCPTestPort(t *testing.T) int {
-	t.Helper()
-	ports := freeTCPTestRange(t, 1)
-	return ports[0]
-}
-
-func freeTCPTestRange(t *testing.T, count int) []int {
+// 系统按 :0 分配的临时端口及相邻端口可能被并行测试的下一个连接拿走。
+// 在常见临时端口范围之外按四个一组申请，首端口保留到测试结束，
+// 保证其他测试进程不会在真实监听器接管后三个端口时选中同一组。
+func reserveFTPTestPorts(t *testing.T, blockLast bool) (int, int, int) {
 	t.Helper()
 	for attempt := 0; attempt < 100; attempt++ {
-		first, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		start := first.Addr().(*net.TCPAddr).Port
-		_ = first.Close()
-		listeners := make([]net.Listener, 0, count)
-		ports := make([]int, 0, count)
-		valid := true
-		for port := start; port < start+count; port++ {
+		start := 12000 + 4*rand.IntN(4000)
+		var listeners []net.Listener
+		for port := start; port < start+4; port++ {
 			ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 			if err != nil {
-				valid = false
 				break
 			}
 			listeners = append(listeners, ln)
-			ports = append(ports, port)
+		}
+		if len(listeners) == 4 {
+			t.Cleanup(func() { _ = listeners[0].Close() })
+			_ = listeners[1].Close()
+			_ = listeners[2].Close()
+			if blockLast {
+				t.Cleanup(func() { _ = listeners[3].Close() })
+			} else {
+				_ = listeners[3].Close()
+			}
+			return start + 1, start + 2, start + 3
 		}
 		for _, ln := range listeners {
 			_ = ln.Close()
 		}
-		if valid {
-			return ports
-		}
 	}
 	t.Fatal("无法申请连续的 TCP 测试端口")
-	return nil
+	return 0, 0, 0
 }
 
 func newFTPGroupTestControl(t *testing.T, allowPorts string) (*Server, *Control, net.Conn) {
@@ -312,13 +309,7 @@ func ftpGroupTestConfigs(controlPort, start, end int) []*msg.ProxyConf {
 }
 
 func TestFTPGroupRegistrationRollsBackAllPortsOnFailure(t *testing.T) {
-	ports := freeTCPTestRange(t, 3)
-	controlPort, passiveStart, passiveEnd := ports[0], ports[1], ports[2]
-	blocker, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", passiveEnd))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer blocker.Close()
+	controlPort, passiveStart, passiveEnd := reserveFTPTestPorts(t, true)
 
 	allowPorts := fmt.Sprintf("%d,%d,%d", controlPort, passiveStart, passiveEnd)
 	s, ctl, peer := newFTPGroupTestControl(t, allowPorts)
@@ -331,6 +322,8 @@ func TestFTPGroupRegistrationRollsBackAllPortsOnFailure(t *testing.T) {
 	}
 	if err := ctl.addProxyGroup(members); err == nil {
 		t.Fatal("被占用的被动端口应导致整个 FTP 端口组创建失败")
+	} else if !strings.Contains(err.Error(), members[2].Name) {
+		t.Fatalf("应在最后一个被动端口失败: %v", err)
 	}
 	if got := ctl.ProxyCount(); got != 0 {
 		t.Fatalf("端口组失败后不应留下部分隧道，仍有 %d 条", got)
@@ -360,10 +353,10 @@ func TestFTPGroupRegistrationRejectsIncompleteRange(t *testing.T) {
 }
 
 func TestFTPGroupRegistrationCreatesAndReleasesAllPorts(t *testing.T) {
-	ports := freeTCPTestRange(t, 3)
-	controlPort, passiveStart, passiveEnd := ports[0], ports[1], ports[2]
+	controlPort, passiveStart, passiveEnd := reserveFTPTestPorts(t, false)
 	allowPorts := fmt.Sprintf("%d,%d,%d", controlPort, passiveStart, passiveEnd)
 	s, ctl, peer := newFTPGroupTestControl(t, allowPorts)
+	defer ctl.Close()
 	defer peer.Close()
 
 	members := ftpGroupTestConfigs(controlPort, passiveStart, passiveEnd)
@@ -610,12 +603,12 @@ func TestReservePortSeparatesTCPAndUDPNamespaces(t *testing.T) {
 }
 
 func TestReserveUDPPortDoesNotDependOnTCPAvailability(t *testing.T) {
-	port := freeTCPTestPort(t)
-	tcpListener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	tcpListener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tcpListener.Close()
+	port := tcpListener.Addr().(*net.TCPAddr).Port
 
 	s := newPortTestServer(t, fmt.Sprintf("%d", port))
 	got, err := s.reservePort("udp-run", 0, "udp")

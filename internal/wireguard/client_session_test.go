@@ -3,6 +3,7 @@ package wireguard
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -28,8 +29,9 @@ func (b *sessionClientBackend) Disconnect(context.Context) error {
 }
 
 type sessionNetworkBackend struct {
-	events *[]string
-	err    error
+	events     *[]string
+	err        error
+	restoreErr error
 }
 
 func (b *sessionNetworkBackend) Apply(context.Context, GlobalPlan) (NetworkSnapshot, error) {
@@ -37,16 +39,16 @@ func (b *sessionNetworkBackend) Apply(context.Context, GlobalPlan) (NetworkSnaps
 	if b.err != nil {
 		return nil, b.err
 	}
-	return sessionSnapshot{events: b.events}, nil
+	return sessionSnapshot{backend: b}, nil
 }
 
 type sessionSnapshot struct {
-	events *[]string
+	backend *sessionNetworkBackend
 }
 
 func (s sessionSnapshot) Restore(context.Context) error {
-	*s.events = append(*s.events, "network-restore")
-	return nil
+	*s.backend.events = append(*s.backend.events, "network-restore")
+	return s.backend.restoreErr
 }
 
 type sessionProxy struct {
@@ -218,5 +220,60 @@ func TestClientSessionRollsBackWhenProxyListenerCannotStart(t *testing.T) {
 		if events[i] != want[i] {
 			t.Fatalf("events = %#v, want %#v", events, want)
 		}
+	}
+}
+
+func TestClientSessionRetriesFailedRestoreBeforeClosingTunnel(t *testing.T) {
+	for _, operation := range []string{"disconnect", "close", "start rollback"} {
+		t.Run(operation, func(t *testing.T) {
+			var events []string
+			restoreErr := errors.New("temporary restore failure")
+			backend := &sessionNetworkBackend{events: &events, restoreErr: restoreErr}
+			client, err := NewClient(&sessionClientBackend{events: &events})
+			if err != nil {
+				t.Fatal(err)
+			}
+			manager, err := NewGlobalManager(backend)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var proxy AppProxyRunner
+			startErr := errors.New("listener unavailable")
+			if operation == "start rollback" {
+				proxy = &failingStartProxy{startErr: startErr}
+			}
+			session, err := NewClientSession(client, manager, proxy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = session.Connect(t.Context(), ClientConfig{}, &GlobalPlan{})
+			if proxy != nil {
+				if !errors.Is(err, startErr) {
+					t.Fatalf("lost setup error: %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			} else if operation == "close" {
+				err = session.Close(t.Context())
+			} else {
+				err = session.Disconnect(t.Context())
+			}
+			if !errors.Is(err, restoreErr) {
+				t.Fatalf("lost restore error: %v", err)
+			}
+			if err := session.Connect(t.Context(), ClientConfig{}, &GlobalPlan{}); err == nil {
+				t.Fatal("connected while cleanup was pending")
+			}
+			backend.restoreErr = nil
+			for range 2 {
+				if err := session.Close(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := []string{"client-connect", "network-apply", "network-restore", "network-restore", "client-disconnect"}
+			if !slices.Equal(events, want) || manager.snapshot != nil {
+				t.Fatalf("got %v, want %v, pending snapshot=%v", events, want, manager.snapshot != nil)
+			}
+		})
 	}
 }

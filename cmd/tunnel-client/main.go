@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"tunnel/internal/client"
@@ -36,6 +37,22 @@ import (
 // 因此打包版必须默认就是桌面模式（想关掉仍可传 -desktop=false）。
 var defaultDesktop = "false"
 
+func ensureDashboardCredentials(cfg *config.ClientConfig) (bool, error) {
+	missingUser := strings.TrimSpace(cfg.DashboardUser) == ""
+	if missingUser {
+		cfg.DashboardUser = config.DefaultClientConfig().DashboardUser
+	}
+	if cfg.DashboardPwd != "" {
+		return missingUser, nil
+	}
+	password, err := util.SecureRandomToken(8)
+	if err != nil {
+		return false, err
+	}
+	cfg.DashboardPwd = password
+	return true, nil
+}
+
 func main() {
 	var (
 		configPath = flag.String("c", "client.json", "配置文件路径")
@@ -51,6 +68,10 @@ func main() {
 		autostart  = flag.String("autostart", "", "开机自启：install 或 uninstall")
 	)
 	flag.Parse()
+	if err := waitForPreviousDesktop(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 
 	log.SetTag("client")
 
@@ -139,7 +160,7 @@ func main() {
 		cfg.DashboardPort = *dashPort
 		changed = true
 	}
-	if *dashUser != "" && *dashUser != cfg.DashboardUser {
+	if strings.TrimSpace(*dashUser) != "" && *dashUser != cfg.DashboardUser {
 		cfg.DashboardUser = *dashUser
 		changed = true
 	}
@@ -159,14 +180,14 @@ func main() {
 
 	cfg = store.Get()
 	firstDesktopLaunch = firstDesktopLaunch && cfg.DashboardPwd == ""
-	if cfg.DashboardPwd == "" {
-		cfg.DashboardPwd, err = util.SecureRandomToken(8)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "生成面板密码失败: %v\n", err)
-			os.Exit(1)
-		}
+	credentialsChanged, err := ensureDashboardCredentials(&cfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "生成面板密码失败: %v\n", err)
+		os.Exit(1)
+	}
+	if credentialsChanged {
 		if err := store.Set(cfg); err != nil {
-			fmt.Fprintf(os.Stderr, "保存面板密码失败: %v\n", err)
+			fmt.Fprintf(os.Stderr, "保存面板登录信息失败: %v\n", err)
 			os.Exit(1)
 		}
 	}
@@ -193,6 +214,9 @@ func main() {
 	// 启动本地 Web 面板。由本进程先占住端口：既能在端口冲突时给出明确提示，
 	// 也顺带成为桌面模式的「单实例锁」——第二次双击只会打开已有面板。
 	dash := client.NewDashboard(cli)
+	if *desktop && !explicitConfig {
+		enableDesktopElevation(dash)
+	}
 	var httpSrv *http.Server
 	panelURL := ""
 

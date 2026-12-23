@@ -6,6 +6,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net"
@@ -38,6 +39,8 @@ type Dashboard struct {
 	launchTicket  string
 	launchOrigin  string
 	launchExpires time.Time
+	elevate       func() error
+	elevateMu     sync.Mutex
 }
 
 // NewDashboard 创建客户端面板。
@@ -567,12 +570,13 @@ func (d *Dashboard) handleWireGuardCapabilities(w http.ResponseWriter, r *http.R
 		return
 	}
 	modes := []string{"app-proxy"}
-	if runtime.GOOS == "linux" {
+	if wireguard.SupportsGlobalMode() {
 		modes = append(modes, "global")
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"platform":       runtime.GOOS,
 		"needsElevation": runtime.GOOS == "windows" && !hasAdminPrivileges(),
+		"canElevate":     d.canElevate(),
 		"supportedModes": modes,
 	})
 }
@@ -739,6 +743,7 @@ type clientSettingsInput struct {
 	LogLevel                   string   `json:"logLevel"`
 	WireGuardEnabled           bool     `json:"wireguardEnabled"`
 	WireGuardMode              string   `json:"wireguardMode"`
+	ConfirmWindowsGlobal       bool     `json:"confirmWindowsGlobal"`
 	WireGuardProxySOCKS5Addr   string   `json:"wireguardProxySocks5Addr"`
 	WireGuardProxyHTTPAddr     string   `json:"wireguardProxyHttpAddr"`
 	WireGuardDNSServers        []string `json:"wireguardDnsServers"`
@@ -766,6 +771,7 @@ func clientConnectionSettingsChanged(before, after config.ClientConfig) bool {
 		before.Token != after.Token ||
 		before.WireGuardEnabled != after.WireGuardEnabled ||
 		before.WireGuardMode != after.WireGuardMode ||
+		before.WireGuardWindowsGlobalConfirmed != after.WireGuardWindowsGlobalConfirmed ||
 		before.WireGuardProxySOCKS5Addr != after.WireGuardProxySOCKS5Addr ||
 		before.WireGuardProxyHTTPAddr != after.WireGuardProxyHTTPAddr ||
 		before.WireGuardKillSwitch != after.WireGuardKillSwitch ||
@@ -799,11 +805,26 @@ func clientConnectionSettingsChanged(before, after config.ClientConfig) bool {
 	return false
 }
 
+var errAlreadyEnrolled = errors.New("本机已在这台服务器注册。请留空邀请码，使用现有设备身份重新连接。")
+
 // updateClientSettings 仅更新连接与面板设置，保留并发更新的隧道配置。
 func updateClientSettings(store *config.Store[config.ClientConfig], baseline, incoming clientSettingsInput) (bool, error) {
 	needRestart := false
+	var conflict bool
+	invitation := strings.TrimSpace(incoming.WireGuardEnrollmentToken)
+	updateInvitation := invitation != baseline.WireGuardEnrollmentToken && invitation != "********"
 	err := store.Update(func(cfg *config.ClientConfig) {
 		before := *cfg
+		// 在 Store 锁内核对当前设备身份，避免并发完成注册后旧页面再覆盖凭证。
+		var pin string
+		if updateInvitation && invitation != "" {
+			_, pin, _ = wireguard.ParseEnrollmentCode(invitation)
+			if cfg.WireGuardDeviceToken != "" && (strings.EqualFold(cfg.WireGuardServerFingerprint, pin) ||
+				(strings.EqualFold(cfg.ServerAddr, strings.TrimSpace(incoming.ServerAddr)) && cfg.ServerPort == incoming.ServerPort)) {
+				conflict = true
+				return
+			}
+		}
 		if incoming.ServerAddr != baseline.ServerAddr {
 			if serverAddr := strings.TrimSpace(incoming.ServerAddr); serverAddr != "" {
 				cfg.ServerAddr = serverAddr
@@ -874,11 +895,20 @@ func updateClientSettings(store *config.Store[config.ClientConfig], baseline, in
 		if incoming.WireGuardKeepaliveSeconds != baseline.WireGuardKeepaliveSeconds {
 			cfg.WireGuardKeepaliveSeconds = incoming.WireGuardKeepaliveSeconds
 		}
-		if incoming.WireGuardEnrollmentToken != baseline.WireGuardEnrollmentToken && incoming.WireGuardEnrollmentToken != "********" {
-			cfg.WireGuardEnrollmentToken = strings.TrimSpace(incoming.WireGuardEnrollmentToken)
+		if updateInvitation {
+			cfg.WireGuardEnrollmentToken = invitation
 			if cfg.WireGuardEnrollmentToken != "" {
 				// 邀请已经过面板校验，沿用其中的指纹，清除上一台设备的授权状态。
-				_, pin, _ := wireguard.ParseEnrollmentCode(cfg.WireGuardEnrollmentToken)
+				if before.WireGuardDeviceToken != "" {
+					// 切换服务器时，等待新服务器下发配置；旧设备信息不能被再次上报。
+					cfg.WireGuardUserID = ""
+					cfg.WireGuardDeviceID = ""
+					cfg.WireGuardServerKey = ""
+					cfg.WireGuardEndpoint = ""
+					cfg.WireGuardAllowedIPs = nil
+					cfg.WireGuardAddress4 = ""
+					cfg.WireGuardAddress6 = ""
+				}
 				cfg.WireGuardDeviceToken = ""
 				cfg.WireGuardServerFingerprint = pin
 				cfg.WireGuardOnly = false
@@ -894,8 +924,16 @@ func updateClientSettings(store *config.Store[config.ClientConfig], baseline, in
 		if incoming.WireGuardAutoConnect != baseline.WireGuardAutoConnect {
 			cfg.WireGuardAutoConnect = incoming.WireGuardAutoConnect
 		}
+		if cfg.WireGuardMode != "global" || !cfg.WireGuardEnabled {
+			cfg.WireGuardWindowsGlobalConfirmed = false
+		} else if runtime.GOOS == "windows" && incoming.ConfirmWindowsGlobal && incoming.WireGuardMode == "global" {
+			cfg.WireGuardWindowsGlobalConfirmed = true
+		}
 		needRestart = cfg.DashboardPort != before.DashboardPort
 	})
+	if conflict {
+		return false, errAlreadyEnrolled
+	}
 	return needRestart, err
 }
 
@@ -998,11 +1036,19 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "面板端口非法"})
 			return
 		}
+		if strings.TrimSpace(incoming.DashboardUser) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "面板用户名不能为空"})
+			return
+		}
 
 		// 只更新面板管理的连接设置，不把快照中的 Proxies 整体 Set 回去。
 		// 这样并发保存隧道时，配置更新不会覆盖刚写入的隧道列表。
 		before := d.client.Config()
 		needRestart, err := updateClientSettings(d.client.store, baseline, incoming)
+		if errors.Is(err, errAlreadyEnrolled) {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+			return
+		}
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存失败: " + err.Error()})
 			return
@@ -1020,7 +1066,8 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 			before.WireGuardServerFingerprint != after.WireGuardServerFingerprint ||
 			before.ServerPort != after.ServerPort || before.Token != after.Token
 		shouldDisconnectWireGuard := (before.WireGuardEnabled && !after.WireGuardEnabled) ||
-			(before.WireGuardAutoConnect && !after.WireGuardAutoConnect)
+			(before.WireGuardAutoConnect && !after.WireGuardAutoConnect) ||
+			(before.WireGuardDeviceToken != "" && after.WireGuardEnrollmentToken != "")
 		if shouldDisconnectWireGuard {
 			if err := d.client.DisconnectWireGuard(context.Background()); err != nil {
 				log.Warnf("配置更新后断开 WireGuard 失败: %v", err)

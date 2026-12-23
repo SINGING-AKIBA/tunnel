@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"runtime"
 	"strings"
 	"time"
 
@@ -18,6 +19,16 @@ import (
 
 var ErrControlTLSIdentityMismatch = errors.New("control TLS identity does not match the enrollment invitation")
 
+// Windows 全局策略只放行 IPv4 控制连接，首次注册成功后会自动连接 VPN。
+// 单独运行服务分享或应用代理时，保留系统的双栈拨号选择。
+func controlDialNetwork(cfg config.ClientConfig) string {
+	if runtime.GOOS == "windows" && strings.TrimSpace(cfg.WireGuardMode) == "global" &&
+		((cfg.WireGuardEnabled && cfg.WireGuardAutoConnect) || strings.TrimSpace(cfg.WireGuardEnrollmentToken) != "") {
+		return "tcp4"
+	}
+	return "tcp"
+}
+
 // dialControl uses certificate-pinned TLS for WireGuard invitation/device
 // authentication. Legacy reverse-tunnel clients with the shared server token
 // continue to use the existing plain control protocol until migrated.
@@ -26,8 +37,12 @@ func dialControl(ctx context.Context, cfg config.ClientConfig) (net.Conn, error)
 	defer cancel()
 	address := net.JoinHostPort(cfg.ServerAddr, fmt.Sprint(cfg.ServerPort))
 	dialer := net.Dialer{Timeout: 15 * time.Second}
-	raw, err := dialer.DialContext(ctx, "tcp", address)
+	network := controlDialNetwork(cfg)
+	raw, err := dialer.DialContext(ctx, network, address)
 	if err != nil {
+		if network == "tcp4" {
+			return nil, fmt.Errorf("Windows 全局模式需要可达的 IPv4 控制地址，无法连接 %s: %w", address, err)
+		}
 		return nil, fmt.Errorf("connect %s: %w", address, err)
 	}
 

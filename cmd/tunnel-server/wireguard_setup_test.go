@@ -6,8 +6,44 @@ import (
 	"runtime"
 	"testing"
 
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 	"tunnel/internal/config"
+	"tunnel/internal/wireguard"
 )
+
+func TestUpgradeUnusedDefaultsDoesNotAllocateGateway(t *testing.T) {
+	cfg := config.DefaultServerConfig()
+	cfg.WireGuardStatePath = filepath.Join(t.TempDir(), "wireguard-state.json")
+	updated, err := buildExistingWireGuardConfig("server.json", "vpn.example.com", "eth0", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := wireguard.NewRegistry("", updated.WireGuardIPv4Pool, updated.WireGuardIPv6Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := wgtypes.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := reg.CreateDevice("u", "first", key.PublicKey().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Address4 != "10.240.1.1" || first.Address6 != "" || updated.WireGuardIPv6Address != "" {
+		t.Fatalf("first assignment should match fresh IPv4 setup: %s %s", first.Address4, first.Address6)
+	}
+	if err := os.WriteFile(cfg.WireGuardStatePath, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	preserved, err := buildExistingWireGuardConfig("server.json", "vpn.example.com", "eth0", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preserved.WireGuardIPv4Pool != cfg.WireGuardIPv4Pool || preserved.WireGuardIPv6Pool != cfg.WireGuardIPv6Pool {
+		t.Fatal("existing registry must keep its configured address pools")
+	}
+}
 
 func TestBuildExistingWireGuardConfigPreservesServerIdentity(t *testing.T) {
 	keyPath := filepath.Join(t.TempDir(), "server.key")

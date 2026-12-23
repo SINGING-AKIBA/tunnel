@@ -180,6 +180,7 @@
       </div>
 
       <div class="guide-note" id="vpnPlatform" role="status" hidden></div>
+      <button type="button" class="btn btn--secondary" id="elevateVPN" hidden>以管理员身份重启客户端</button>
       <div class="card guide-card">
         <div class="card__head">
           <div>
@@ -210,7 +211,7 @@
               <label class="field__label" for="cfgWireGuardMode">代理模式</label>
               <select class="select" id="cfgWireGuardMode">
                 <option value="app-proxy">应用代理（推荐）</option>
-                <option value="global" id="cfgWireGuardModeGlobal">全局代理（仅 Linux）</option>
+                <option value="global" id="cfgWireGuardModeGlobal" disabled>全局代理（正在检查平台支持）</option>
               </select>
             </div>
           </div>

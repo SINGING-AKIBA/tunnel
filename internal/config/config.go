@@ -152,6 +152,9 @@ type ClientConfig struct {
 	WireGuardUserID            string   `json:"wireguardUserId,omitempty"`
 	WireGuardDeviceID          string   `json:"wireguardDeviceId,omitempty"`
 	WireGuardAutoConnect       bool     `json:"wireguardAutoConnect,omitempty"`
+
+	// Windows 全局模式在面板确认后才允许随客户端自动启用。
+	WireGuardWindowsGlobalConfirmed bool `json:"wireguardWindowsGlobalConfirmed,omitempty"`
 }
 
 // DefaultClientConfig 返回带默认值的客户端配置。

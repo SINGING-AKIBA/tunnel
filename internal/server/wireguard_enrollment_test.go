@@ -249,6 +249,16 @@ func TestHandleLoginUsesInvitationAndDeviceCredentialWithoutGlobalToken(t *testi
 	if !strings.Contains(third.Error, wireguard.ErrRevoked.Error()) {
 		t.Fatalf("revoked device must be denied with a clear reason, got %+v", third)
 	}
+	for i := 0; i < wireGuardAuthMaxFailures; i++ {
+		srv.wireGuardAuthLimiter.fail("pipe")
+	}
+	limited := wireGuardLoginForTest(t, srv, &msg.Message{
+		Type: msg.TypeLogin, WireGuardDeviceToken: first.WireGuardDeviceToken,
+		WireGuardPublicKey: clientPrivate.PublicKey().String(),
+	})
+	if limited.Error == "" || limited.ErrorCode != msg.ErrorCodeWireGuardRateLimited {
+		t.Fatalf("expected temporary rate limit, got code %q", limited.ErrorCode)
+	}
 }
 
 func wireGuardLoginForTest(t *testing.T, srv *Server, login *msg.Message) *msg.Message {

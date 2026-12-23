@@ -19,6 +19,10 @@
   color-scheme: dark;
 }
 [hidden], #moreMenu { display: none !important; }
+/* 避免通用的极短过渡让窄屏第一帧仍占用桌面侧栏宽度。 */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0s !important; }
+}
 .sidebar { overflow-y: auto; width: 224px; }
 .sidebar .nav__item { min-height: 44px; }
 .sidebar .brand { padding: 6px 8px 28px; }

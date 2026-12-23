@@ -1,8 +1,10 @@
 package wireguard
 
 import (
+	"bytes"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -97,13 +99,122 @@ func TestRegistryPoolExhaustion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{"a", "b"} {
-		if _, err := registry.CreateDevice("u", id, testPublicKeyFor(id)); err != nil {
+	for i, id := range []string{"a", "b"} {
+		device, err := registry.CreateDevice("u", id, testPublicKeyFor(id))
+		if err != nil {
 			t.Fatal(err)
+		}
+		if want := fmt.Sprintf("10.242.0.%d", i+1); device.Address4 != want {
+			t.Fatalf("allocated %s, want %s", device.Address4, want)
 		}
 	}
 	if _, err := registry.CreateDevice("u", "c", testPublicKeyFor("c")); err != ErrAddressExhaust {
 		t.Fatalf("expected pool exhaustion, got %v", err)
+	}
+	if err := registry.Revoke("a"); err != nil {
+		t.Fatal(err)
+	}
+	device, err := registry.CreateDevice("u", "c", testPublicKeyFor("c"))
+	if err != nil || device.Address4 != "10.242.0.1" {
+		t.Fatalf("released address was not reused: %s, %v", device.Address4, err)
+	}
+}
+
+func TestAddressPoolSkipsActualBroadcast(t *testing.T) {
+	p, err := newAddressPool("10.240.1.0/24", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 254; i++ {
+		want := fmt.Sprintf("10.240.1.%d", i)
+		if got := p.allocate(want); got != want {
+			t.Fatalf("allocated %s, want %s", got, want)
+		}
+	}
+	if got := p.allocate("overflow"); got != "" {
+		t.Fatalf("assigned a reserved address: %s", got)
+	}
+}
+
+func TestPointToPointPoolKeepsBothAddressesAndStopsAtEnd(t *testing.T) {
+	p, err := newAddressPool("192.0.2.0/31", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"192.0.2.0", "192.0.2.1", ""} {
+		if got := p.allocate("device"); got != want {
+			t.Fatalf("allocated %q, want %q", got, want)
+		}
+	}
+	p.release("192.0.2.1")
+	if got := p.allocate("replacement"); got != "192.0.2.1" {
+		t.Fatalf("last address was not released: %s", got)
+	}
+}
+
+func TestRegistryReservesGatewaysAndProtectsExistingAssignments(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	const v4, v6 = "10.250.0.0/24", "fd00:250::/120"
+	const gateway4, gateway6 = "10.250.0.1/24", "fd00:250::1/120"
+	r, err := NewRegistryWithGateways(path, v4, v6, gateway4, gateway6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := r.CreateDevice("u", "first", testPublicKeyFor("first"))
+	if err != nil || d.Address4 != "10.250.0.2" || d.Address6 != "fd00:250::2" {
+		t.Fatalf("first assignment: %s %s, %v", d.Address4, d.Address6, err)
+	}
+	reloaded, err := NewRegistryWithGateways(path, v4, v6, gateway4, gateway6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err = reloaded.CreateDevice("u", "second", testPublicKeyFor("second"))
+	if err != nil || d.Address4 != "10.250.0.3" || d.Address6 != "fd00:250::3" {
+		t.Fatalf("after restart: %s %s, %v", d.Address4, d.Address6, err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewRegistryWithGateways(path, v4, v6, "10.250.0.2/24", gateway6); err == nil ||
+		!strings.Contains(err.Error(), "first") || !strings.Contains(err.Error(), "10.250.0.2") {
+		t.Fatalf("missing gateway conflict details: %v", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("conflict must leave persistent registry untouched: %v", err)
+	}
+}
+
+func TestOverQuotaRejectsNewDevicesWithoutConsumingInvitation(t *testing.T) {
+	r, err := NewRegistry("", "10.243.2.0/24", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.SetQuota("u", UserQuota{MaxTransmitBytes: 10}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.CreateDevice("u", "a", testPublicKeyFor("a")); err != nil {
+		t.Fatal(err)
+	}
+	_, invitation, err := r.CreateEnrollment("u", "b", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.RecordHandshake("a", time.Now(), 0, 11); !errors.Is(err, ErrQuotaExceeded) {
+		t.Fatalf("expected traffic quota to apply, got %v", err)
+	}
+	if _, err := r.CreateDevice("u", "c", testPublicKeyFor("c")); !errors.Is(err, ErrQuotaExceeded) {
+		t.Fatalf("direct creation: %v", err)
+	}
+	if _, err := r.ConsumeEnrollment(invitation, "", "", testPublicKeyFor("b")); !errors.Is(err, ErrQuotaExceeded) {
+		t.Fatalf("automatic enrollment: %v", err)
+	}
+	if err := r.SetQuota("u", UserQuota{MaxTransmitBytes: 100}); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := r.ConsumeEnrollment(invitation, "", "", testPublicKeyFor("b")); err != nil || !d.Enabled {
+		t.Fatalf("invitation after quota increase: enabled=%t, err=%v", d.Enabled, err)
 	}
 }
 

@@ -27,7 +27,7 @@ sudo ./tunnel-server -c server.json
 
 ### 已有 Tunnel 服务端启用 WireGuard
 
-先停止服务端，再执行：
+先停止服务并备份配置、控制 TLS 证书和私钥、WireGuard 私钥与设备状态文件。检查设备地址与网关是否冲突，详见[升级注意事项](../../deploy/README.md#升级)。以下为独立运行示例，使用 systemd 时请按[已有服务端部署步骤](../../deploy/README.md#为已有服务端配置启用-wireguard)操作。
 
 ```bash
 sudo ./tunnel-server -setup-wireguard -c server.json -wireguard-host vpn.example.com
@@ -68,7 +68,7 @@ sudo ./tunnel-server -c server.json
 
 ## 3. 普通用户首次连接
 
-1. 完整解压客户端。Windows 先退出正在运行的客户端，再双击 `run-client-as-admin.cmd` 并允许创建 VPN 网卡。其他平台按安装包中的 `NATIVE-WIREGUARD.md` 准备权限。
+1. 完整解压客户端。Windows 保留 EXE 旁的 `wintun.dll`。普通启动后可在「应用代理」页点「以管理员身份重启客户端」（如有）。也可以先退出正在运行的客户端，再双击 `run-client-as-admin.cmd`。同意 Windows 授权后再连接。重启会暂时中断分享。其他平台按包内 `NATIVE-WIREGUARD.md` 准备权限。
 2. 等待本机面板打开。出现登录页时按提示查找 `dashboard-access.txt`，使用其中的本机面板密码登录。
 3. 首页选「让应用走代理」，或打开侧栏的「应用代理」。
 4. 填写服务器域名或 IP 和控制端口（默认 7000）。
@@ -85,19 +85,19 @@ sudo ./tunnel-server -c server.json
 
 ## 4. 连接状态与代理方式
 
-确认客户端 WireGuard 状态为“已连接”，并且状态页显示真实握手时间（`hasHandshake=true`）。仅看到控制连接在线，不代表 VPN 已完成握手。
+确认客户端 WireGuard 状态为“已连接”，且最近握手仍有效（`hasHandshake=true`）。握手过期时面板会保留上次时间并提示等待新握手。仅看到控制连接在线，还需核实 VPN 握手和实际出口。
 
 当前应用代理默认监听：
 
 - SOCKS5：`127.0.0.1:10808`
 - HTTP CONNECT：`127.0.0.1:10809`
 
-按页面显示的实际地址，在目标应用的网络设置中选一种手动代理。若需分开填，主机填 `127.0.0.1`，端口填冒号后的数字。用该应用访问一个熟悉的页面，展开「WireGuard 状态与流量」核对收发变化。仅手动配置的应用会使用代理。停用前请先恢复应用原来的设置，再点击「断开 VPN」。
+按页面显示的实际地址，在目标应用的网络设置中选一种手动代理。若需分开填，主机填 `127.0.0.1`，端口填冒号后的数字。用该应用访问一个熟悉的页面，展开「WireGuard 状态与流量」核对收发变化。仅代理 TCP 连接。应用自己发起的 DNS 查询或 UDP 流量可能仍走本地网络。停用前请先恢复应用原来的设置，再点击「断开 VPN」。
 
 **平台限制：**
 
 - Linux 支持应用代理。全局 IPv4 模式需要管理员或 root 权限。
-- Windows：当前先使用应用代理；全局模式尚未达到发布验收标准。
+- Windows 默认应用代理。管理员可在具备 Wintun 的本机试用[全局 IPv4](getting-started.md#试用-windows-全局-ipv4)。该模式在握手后启用整机网络限制，阻断非回环 IPv6，可能中断局域网和远程连接。请勿通过远程桌面试用。
 - macOS：当前先使用应用代理；正式普通用户分发仍需完成 Network Extension/特权 helper、签名和 notarization 验收。
 - Windows/macOS 的 TUN、路由、DNS、断线恢复和卸载仍需在真实设备上验收，不能仅凭交叉编译成功判断可发布。
 
@@ -109,7 +109,7 @@ sudo ./tunnel-server -c server.json
 
 **邀请码过期或已使用**
 
-邀请码一次性且有有效期。请管理员撤销旧邀请（如果仍可撤销）并生成新邀请。
+如果本机已注册，重连时留空邀请码。未完成注册的设备请联系管理员核对原邀请，必要时重新签发。新邀请码不能覆盖同一服务器上已有的设备身份。
 
 **控制连接成功但没有 VPN 握手**
 

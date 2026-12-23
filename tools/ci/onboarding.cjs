@@ -44,6 +44,7 @@ async function checkVPN(page, png) {
   const vpn = { state: 'disconnected', mode: 'app-proxy', hasHandshake: false,
     proxySocks5: '127.0.0.1:19808', proxyHttp: '127.0.0.1:19809' };
   let caps = { platform: 'linux', supportedModes: ['app-proxy', 'global'] };
+  const elevationRequests = [];
   const submissions = [];
   const visible = (selector) => page.locator(selector).waitFor({ state: 'visible' });
   const click = (selector) => page.locator(selector).click();
@@ -59,6 +60,10 @@ async function checkVPN(page, png) {
     if (path === '/api/status') return send(status);
     if (path === '/api/wireguard/status') return send(vpn);
     if (path === '/api/wireguard/capabilities') return send(caps);
+    if (path === '/api/wireguard/elevate') {
+      elevationRequests.push(req.method());
+      return send({ ok: true });
+    }
     if (path === '/api/proxy/list') return send({ proxies: [] });
     if (path === '/api/config') {
       if (req.method() === 'GET') return send(cfg);
@@ -126,7 +131,7 @@ async function checkVPN(page, png) {
   await hidden('#proxyAddresses');
   check(!await page.locator('#wireguardStatusBody tr:has-text("SOCKS5")').count(), '握手前详情披露了未就绪的地址');
   vpn.hasHandshake = true;
-  vpn.lastHandshake = '2026-12-19T00:00:00Z';
+  vpn.lastHandshake = new Date().toISOString();
   await refresh();
   await visible('#proxyAddresses');
   await hidden('#vpnInviteFields');
@@ -136,10 +141,34 @@ async function checkVPN(page, png) {
     await click('[data-copy-field="' + id + '"]');
     check(await page.evaluate(() => window.lastCopy) === value, '代理地址不是实际返回的监听地址');
   }
+  step('模拟握手过期和切换失败，核对实际生效的代理模式');
+  Object.assign(vpn, { state: 'reconnecting', hasHandshake: false });
+  await refresh();
+  await visible('#wireguardConnectHint:has-text("重新握手")');
+  await hidden('#proxyAddresses');
+  await visible('#disconnectWireGuardBtn');
+  Object.assign(vpn, { state: 'connected', hasHandshake: true, lastError: '全局模式切换失败' });
+  await refresh();
+  await visible('#wireguardConnectHint[data-tone="error"]:has-text("当前仍使用应用代理")');
+  await visible('#proxyAddresses');
+  vpn.lastError = '';
   step('验证手动断开、已注册设备免扫码重连、Linux 模式和 Windows 提权提示');
   await click('#disconnectWireGuardBtn');
   await visible('#wireguardConnectHint:has-text("代理已断开")');
   await hidden('#proxyAddresses');
+  Object.assign(vpn, { state: 'error', cleanupPending: true, lastError: 'restore failed' });
+  await refresh();
+  await visible('#wireguardConnectHint:has-text("网络设置尚未恢复")');
+  await visible('#disconnectWireGuardBtn');
+  Object.assign(vpn, { state: 'disconnected', cleanupPending: false, lastError: '' });
+  await refresh();
+  await visible('#wireguardConnectHint:has-text("代理已断开")');
+  await hidden('#disconnectWireGuardBtn');
+  await invite.fill(demoInvite);
+  await click('#connectWireGuardBtn');
+  await visible('#vpnFormIssue:has-text("请留空邀请码")');
+  check(submissions.length === 2, '同一服务器重复扫码不应覆盖已注册设备');
+  await invite.fill('');
   await page.locator('#cfgWireGuardMode').selectOption('global');
   await click('#connectWireGuardBtn');
   await visible('#vpnNextHint:has-text("全局代理已开启")');
@@ -154,6 +183,40 @@ async function checkVPN(page, png) {
   await visible('#vpnPlatform:has-text("run-client-as-admin.cmd")');
   check(await page.locator('#connectWireGuardBtn').isDisabled() &&
     await page.locator('#cfgWireGuardModeGlobal').isDisabled(), '未提权或无全局模式时仍可操作');
+  await hidden('#elevateVPN');
+
+  step('模拟 Windows 试用全局模式和提权确认，不触发系统提权');
+  caps = { platform: 'windows', supportedModes: ['app-proxy', 'global'], needsElevation: true, canElevate: true };
+  await page.reload();
+  await click('.choice[data-go="wireguard"]');
+  await visible('#elevateVPN');
+  await visible('#vpnPlatform:has-text("暂时中断服务分享")');
+  check(await page.locator('#connectWireGuardBtn').isDisabled(), '未提权时不能连接');
+  await checkLayout(page, 320, 620, false, 'vpn-elevate-small');
+  page.once('dialog', (dialog) => dialog.dismiss());
+  await click('#elevateVPN');
+  check(elevationRequests.length === 0, '取消重启仍发起提权');
+  page.once('dialog', (dialog) => dialog.accept());
+  await click('#elevateVPN');
+  await visible('#vpnPlatform:has-text("正在重启")');
+  check(elevationRequests.length === 1 && elevationRequests[0] === 'POST', '提权请求应只提交一次');
+
+  caps = { ...caps, needsElevation: false, canElevate: false };
+  await page.reload();
+  await click('.choice[data-go="wireguard"]');
+  await visible('#connectWireGuardBtn:enabled');
+  await hidden('#elevateVPN');
+  await page.locator('#cfgWireGuardMode').selectOption('global');
+  await visible('#wireguardModeHint:has-text("Windows 全局模式为试用功能")');
+  page.once('dialog', (dialog) => dialog.dismiss());
+  await click('#connectWireGuardBtn');
+  check(submissions.length === 3, '取消 Windows 全局模式后仍然提交设置');
+  page.once('dialog', (dialog) => dialog.accept());
+  await click('#connectWireGuardBtn');
+  await visible('#vpnNextHint:has-text("全局代理已开启")');
+  check(submissions[3]?.wireguardMode === 'global' && submissions[3].confirmWindowsGlobal && !submissions[3].wireguardEnrollmentToken,
+    'Windows 试用全局模式没有使用现有设备身份');
+  await hidden('#proxyAddresses');
 }
 
 async function run() {

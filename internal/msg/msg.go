@@ -43,7 +43,10 @@ type MCP struct {
 	Truncated bool   `json:"truncated,omitempty"`
 }
 
-const ErrorCodeWireGuardServerNotReady = "wireguard_server_not_ready"
+const (
+	ErrorCodeWireGuardServerNotReady = "wireguard_server_not_ready"
+	ErrorCodeWireGuardRateLimited    = "wireguard_rate_limited"
+)
 
 // 通用错误，便于上层判断。
 var (

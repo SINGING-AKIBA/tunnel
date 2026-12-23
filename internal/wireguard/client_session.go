@@ -25,10 +25,10 @@ type ClientSession struct {
 	proxy   AppProxyRunner
 
 	mu         sync.Mutex
-	connecting bool
 	cancel     context.CancelFunc
 	proxyDone  chan error
 	applied    bool
+	restoreErr error
 }
 
 // NewClientSession creates a lifecycle coordinator. network and proxy are
@@ -54,72 +54,43 @@ func (s *ClientSession) Connect(ctx context.Context, clientConfig ClientConfig, 
 		return errors.New("client session network and global plan must be provided together")
 	}
 
-	s.mu.Lock()
-	if s.cancel != nil || s.connecting {
-		s.mu.Unlock()
+	if !s.mu.TryLock() {
+		return errors.New("client session operation in progress")
+	}
+	defer s.mu.Unlock()
+	if s.cancel != nil {
 		return errors.New("client session is already connected")
 	}
-	s.connecting = true
-	s.mu.Unlock()
-	finishConnect := func() {
-		s.mu.Lock()
-		s.connecting = false
-		s.mu.Unlock()
+	if s.restoreErr != nil {
+		return s.restoreErr
 	}
 
 	if err := s.client.Connect(ctx, clientConfig); err != nil {
-		finishConnect()
 		return err
 	}
-
-	applied := false
-	rollback := func() {
-		if applied {
-			_ = s.network.Restore(context.Background())
-		}
-		_ = s.client.Disconnect(context.Background())
-	}
 	if s.network != nil {
-		if err := s.network.Apply(ctx, *plan); err != nil {
-			rollback()
-			finishConnect()
-			return fmt.Errorf("apply global network policy: %w", err)
+		var err error
+		s.applied, err = s.network.apply(ctx, *plan)
+		if err != nil {
+			err = fmt.Errorf("apply global network policy: %w", err)
+			if s.applied {
+				s.restoreErr = err
+				return err
+			}
+			return errors.Join(err, s.disconnectLocked(context.Background(), false))
 		}
-		applied = true
 	}
 
-	sessionCtx, sessionCancel := context.WithCancel(context.Background())
 	if starter, ok := s.proxy.(interface{ Start() error }); ok {
 		if err := starter.Start(); err != nil {
-			sessionCancel()
-			rollback()
-			finishConnect()
-			return fmt.Errorf("start application proxy listeners: %w", err)
+			return errors.Join(fmt.Errorf("start application proxy listeners: %w", err), s.disconnectLocked(context.Background(), false))
 		}
 	}
-	var proxyDone chan error
-	if s.proxy != nil {
-		proxyDone = make(chan error, 1)
-	}
-
-	s.mu.Lock()
-	if s.cancel != nil {
-		s.mu.Unlock()
-		sessionCancel()
-		if closer, ok := s.proxy.(interface{ Close() error }); ok {
-			_ = closer.Close()
-		}
-		rollback()
-		finishConnect()
-		return errors.New("client session is already connected")
-	}
-	s.connecting = false
+	sessionCtx, sessionCancel := context.WithCancel(context.Background())
 	s.cancel = sessionCancel
-	s.proxyDone = proxyDone
-	s.applied = applied
-	s.mu.Unlock()
-
 	if s.proxy != nil {
+		proxyDone := make(chan error, 1)
+		s.proxyDone = proxyDone
 		go func() {
 			err := s.proxy.Serve(sessionCtx)
 			if err == nil && sessionCtx.Err() == nil {
@@ -127,53 +98,70 @@ func (s *ClientSession) Connect(ctx context.Context, clientConfig ClientConfig, 
 			}
 			proxyDone <- err
 			if sessionCtx.Err() == nil {
-				_ = s.Disconnect(context.Background())
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				if s.proxyDone == proxyDone {
+					_ = s.disconnectLocked(context.Background(), false)
+				}
 			}
 		}()
 	}
 	return nil
 }
 
+// RestoreError returns the last policy restoration failure until cleanup succeeds.
+func (s *ClientSession) RestoreError() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.restoreErr
+}
+
 // Disconnect stops the application proxy, restores network policy, and then
 // disconnects the WireGuard client. It is safe to call while disconnected.
 func (s *ClientSession) Disconnect(ctx context.Context) error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.disconnectLocked(ctx, false)
+}
+
+func (s *ClientSession) disconnectLocked(ctx context.Context, closeClient bool) error {
 	cancel := s.cancel
 	proxyDone := s.proxyDone
-	applied := s.applied
 	s.cancel = nil
 	s.proxyDone = nil
-	s.applied = false
-	s.mu.Unlock()
 
-	var firstErr error
+	var proxyErr error
 	if cancel != nil {
 		cancel()
 		if proxyDone != nil {
 			if err := <-proxyDone; err != nil && !errors.Is(err, context.Canceled) {
-				firstErr = fmt.Errorf("stop application proxy: %w", err)
+				proxyErr = fmt.Errorf("stop application proxy: %w", err)
 			}
 		}
 		if closer, ok := s.proxy.(interface{ Close() error }); ok {
-			if err := closer.Close(); err != nil && firstErr == nil {
-				firstErr = fmt.Errorf("close application proxy listeners: %w", err)
+			if err := closer.Close(); err != nil {
+				proxyErr = errors.Join(proxyErr, fmt.Errorf("close application proxy listeners: %w", err))
 			}
 		}
 	}
-	if applied {
-		if err := s.network.Restore(ctx); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("restore global network policy: %w", err)
+	if s.applied {
+		if err := s.network.Restore(ctx); err != nil {
+			// Restoring routes and DNS may require the original interface.
+			s.restoreErr = fmt.Errorf("restore global network policy: %w", err)
+			return errors.Join(proxyErr, s.restoreErr)
 		}
+		s.restoreErr = nil
+		s.applied = false
 	}
-	if err := s.client.Disconnect(ctx); err != nil && firstErr == nil {
-		firstErr = fmt.Errorf("disconnect wireguard client: %w", err)
+	if closeClient {
+		return errors.Join(proxyErr, s.client.Close(ctx))
 	}
-	return firstErr
+	return errors.Join(proxyErr, s.client.Disconnect(ctx))
 }
 
 // Close disconnects the session and closes the underlying client state machine.
 func (s *ClientSession) Close(ctx context.Context) error {
-	disconnectErr := s.Disconnect(ctx)
-	closeErr := s.client.Close(ctx)
-	return errors.Join(disconnectErr, closeErr)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.disconnectLocked(ctx, true)
 }
