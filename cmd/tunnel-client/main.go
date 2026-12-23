@@ -51,6 +51,10 @@ func main() {
 		autostart  = flag.String("autostart", "", "开机自启：install 或 uninstall")
 	)
 	flag.Parse()
+	if err := waitForPreviousDesktop(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 
 	log.SetTag("client")
 
@@ -193,6 +197,9 @@ func main() {
 	// 启动本地 Web 面板。由本进程先占住端口：既能在端口冲突时给出明确提示，
 	// 也顺带成为桌面模式的「单实例锁」——第二次双击只会打开已有面板。
 	dash := client.NewDashboard(cli)
+	if *desktop && !explicitConfig {
+		enableDesktopElevation(dash)
+	}
 	var httpSrv *http.Server
 	panelURL := ""
 
