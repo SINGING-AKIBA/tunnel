@@ -7,12 +7,14 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/windows"
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
+	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
 )
 
 // TestWindowsNativeRuntimePreflight checks the actual Wintun backend on an
@@ -64,8 +66,17 @@ func TestWindowsNativeRuntimePreflight(t *testing.T) {
 		t.Fatalf("preflight: create/configure native TUN: %v", err)
 	}
 	actualName := backend.InterfaceName()
-	if _, err := net.InterfaceByName(actualName); err != nil {
+	iface, err := net.InterfaceByName(actualName)
+	if err != nil {
 		t.Fatalf("preflight: find native interface: %v", err)
+	}
+	luid, err := winipcfg.LUIDFromIndex(uint32(iface.Index))
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, err := luid.IPAddress(netip.MustParsePrefix(cfg.Address4).Addr())
+	if err != nil || row.DadState != winipcfg.DadStatePreferred || row.SkipAsSource {
+		t.Fatalf("preflight: tunnel IPv4 source not ready on return from Connect: %v", err)
 	}
 	t.Log("preflight: native interface and address/route configuration succeeded")
 

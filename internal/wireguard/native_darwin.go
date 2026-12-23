@@ -3,6 +3,7 @@
 package wireguard
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"os/exec"
@@ -11,7 +12,7 @@ import (
 
 func nativeDefaultInterfaceName() string { return "utun" }
 
-func configureNativeInterface(name string, values []string) (func() error, error) {
+func configureNativeInterface(_ context.Context, name string, values []string) (func() error, error) {
 	var restores []func() error
 	rollback := func() {
 		for i := len(restores) - 1; i >= 0; i-- {

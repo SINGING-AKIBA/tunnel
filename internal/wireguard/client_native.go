@@ -134,7 +134,7 @@ func (b *NativeClientBackend) Connect(ctx context.Context, cfg ClientConfig) err
 		return fmt.Errorf("configure native WireGuard device: %w", err)
 	}
 
-	restoreAddresses, err := configureNativeInterface(b.name, []string{cfg.Address4, cfg.Address6})
+	restoreAddresses, err := configureNativeInterface(ctx, b.name, []string{cfg.Address4, cfg.Address6})
 	if err != nil {
 		cleanup()
 		return fmt.Errorf("configure native WireGuard addresses: %w", err)
