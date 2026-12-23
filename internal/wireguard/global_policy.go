@@ -5,9 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"runtime"
 	"strings"
 	"sync"
 )
+
+// SupportsGlobalMode 同时供面板和连接入口判断平台能力，权限另行核验。
+func SupportsGlobalMode() bool {
+	return runtime.GOOS == "linux" || runtime.GOOS == "windows"
+}
 
 type IPv6Policy string
 
