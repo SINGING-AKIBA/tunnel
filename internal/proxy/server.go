@@ -71,10 +71,12 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 }
 
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
-	go func() {
-		<-ctx.Done()
-		_ = ln.Close()
-	}()
+	// 先撤销监听和已接入的会话，再让上层释放 VPN 网卡和路由。
+	ctx, cancel := context.WithCancel(ctx)
+	var sessions sync.WaitGroup
+	defer sessions.Wait()
+	defer cancel()
+	context.AfterFunc(ctx, func() { _ = ln.Close() })
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -91,19 +93,21 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 				continue
 			}
 		}
-		go func() {
+		sessions.Go(func() {
 			defer func() {
 				if s.sem != nil {
 					<-s.sem
 				}
 			}()
-			s.handle(conn)
-		}()
+			s.handleConn(ctx, conn)
+		})
 	}
 }
 
-func (s *Server) handle(conn net.Conn) {
+func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 	_ = conn.SetDeadline(time.Now().Add(s.cfg.IdleTimeout))
 	br := bufio.NewReader(conn)
 	first, err := br.Peek(1)
@@ -111,10 +115,10 @@ func (s *Server) handle(conn net.Conn) {
 		return
 	}
 	if first[0] == 0x05 {
-		s.handleSOCKS5(conn, br)
+		s.handleSOCKS5(ctx, conn, br)
 		return
 	}
-	s.handleHTTP(conn, br)
+	s.handleHTTP(ctx, conn, br)
 }
 
 func (s *Server) authenticated(header string) bool {
@@ -132,7 +136,7 @@ func (s *Server) authenticated(header string) bool {
 	return string(decoded) == s.cfg.Credentials.Username+":"+s.cfg.Credentials.Password
 }
 
-func (s *Server) handleSOCKS5(conn net.Conn, br *bufio.Reader) {
+func (s *Server) handleSOCKS5(ctx context.Context, conn net.Conn, br *bufio.Reader) {
 	version, err := br.ReadByte()
 	if err != nil || version != 5 {
 		return
@@ -171,7 +175,7 @@ func (s *Server) handleSOCKS5(conn net.Conn, br *bufio.Reader) {
 		writeSOCKS5Reply(conn, 0x07)
 		return
 	}
-	upstream, err := s.dial(target.Address)
+	upstream, err := s.dial(ctx, target.Address)
 	if err != nil {
 		writeSOCKS5Reply(conn, 0x05)
 		return
@@ -180,7 +184,7 @@ func (s *Server) handleSOCKS5(conn net.Conn, br *bufio.Reader) {
 	if err := writeSOCKS5Reply(conn, 0x00); err != nil {
 		return
 	}
-	proxyCopy(conn, upstream, s.cfg.IdleTimeout)
+	proxyCopy(ctx, conn, br, upstream, s.cfg.IdleTimeout)
 }
 
 func (s *Server) socksAuth(conn net.Conn, br *bufio.Reader) bool {
@@ -212,7 +216,7 @@ func (s *Server) socksAuth(conn net.Conn, br *bufio.Reader) bool {
 	return true
 }
 
-func (s *Server) handleHTTP(conn net.Conn, br *bufio.Reader) {
+func (s *Server) handleHTTP(ctx context.Context, conn net.Conn, br *bufio.Reader) {
 	req, err := http.ReadRequest(br)
 	if err != nil {
 		return
@@ -225,18 +229,20 @@ func (s *Server) handleHTTP(conn net.Conn, br *bufio.Reader) {
 		_, _ = io.WriteString(conn, "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"tunnel\"\r\nContent-Length: 0\r\n\r\n")
 		return
 	}
-	upstream, err := s.dial(req.Host)
+	upstream, err := s.dial(ctx, req.Host)
 	if err != nil {
 		writeHTTPError(conn, http.StatusBadGateway)
 		return
 	}
 	defer upstream.Close()
-	_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n")
-	proxyCopy(conn, upstream, s.cfg.IdleTimeout)
+	if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+		return
+	}
+	proxyCopy(ctx, conn, br, upstream, s.cfg.IdleTimeout)
 }
 
-func (s *Server) dial(address string) (net.Conn, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), s.cfg.DialTimeout)
+func (s *Server) dial(ctx context.Context, address string) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.cfg.DialTimeout)
 	defer cancel()
 	return s.cfg.DialContext(ctx, "tcp", address)
 }
@@ -297,27 +303,43 @@ func writeHTTPError(w io.Writer, status int) {
 	_, _ = fmt.Fprintf(w, "HTTP/1.1 %d %s\r\nContent-Length: 0\r\n\r\n", status, http.StatusText(status))
 }
 
-func proxyCopy(left, right net.Conn, idle time.Duration) {
+func proxyCopy(ctx context.Context, left net.Conn, buffered *bufio.Reader, right net.Conn, idle time.Duration) {
+	// 握手期限只约束协商阶段。双向共用空闲计时器，单向传输也能续期，
+	// 到期时关闭两端，唤醒阻塞在读或写上的转发协程。
+	_ = left.SetDeadline(time.Time{})
+	stop := sync.OnceFunc(func() {
+		_ = left.Close()
+		_ = right.Close()
+	})
+	unregister := context.AfterFunc(ctx, stop)
+	defer unregister()
+	timer := time.AfterFunc(idle, stop)
+	defer timer.Stop()
 	var wg sync.WaitGroup
 	wg.Add(2)
-	copyOne := func(dst, src net.Conn) {
+	copyOne := func(dst net.Conn, src io.Reader) {
 		defer wg.Done()
-		_, _ = io.Copy(dst, &deadlineReader{Conn: src, idle: idle})
-		_ = dst.SetDeadline(time.Now())
+		defer stop()
+		_, _ = io.Copy(dst, &activityReader{Reader: src, timer: timer, idle: idle})
 	}
 	go copyOne(left, right)
-	go copyOne(right, left)
+	// 代理握手和首段业务数据可能在同一次读取中到达。
+	go copyOne(right, buffered)
 	wg.Wait()
 }
 
-type deadlineReader struct {
-	net.Conn
-	idle time.Duration
+type activityReader struct {
+	io.Reader
+	timer *time.Timer
+	idle  time.Duration
 }
 
-func (r *deadlineReader) Read(p []byte) (int, error) {
-	_ = r.Conn.SetReadDeadline(time.Now().Add(r.idle))
-	return r.Conn.Read(p)
+func (r *activityReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if n > 0 {
+		r.timer.Reset(r.idle)
+	}
+	return n, err
 }
 
 func containsByte(values []byte, want byte) bool {

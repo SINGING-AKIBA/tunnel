@@ -39,6 +39,8 @@ type ClientBackend interface {
 }
 
 type Client struct {
+	// opMu 串行化后端操作，等待网卡操作时仍可通过 mu 查询状态。
+	opMu    sync.Mutex
 	mu      sync.RWMutex
 	backend ClientBackend
 	state   ClientState
@@ -66,23 +68,44 @@ func (c *Client) LastError() error {
 }
 
 func (c *Client) Connect(ctx context.Context, cfg ClientConfig) error {
+	return c.connect(ctx, cfg, false)
+}
+
+func (c *Client) Reconnect(ctx context.Context, cfg ClientConfig) error {
+	return c.connect(ctx, cfg, true)
+}
+
+func (c *Client) connect(ctx context.Context, cfg ClientConfig, reconnect bool) error {
+	if !c.opMu.TryLock() {
+		return errors.New("wireguard client connection is already in progress")
+	}
+	defer c.opMu.Unlock()
+
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
 		return ErrClientClosed
 	}
-	if c.state == ClientConnected {
+	if !reconnect && c.state == ClientConnected {
 		c.mu.Unlock()
 		return nil
 	}
-	if c.state == ClientConnecting || c.state == ClientReconnecting {
-		c.mu.Unlock()
-		return errors.New("wireguard client connection is already in progress")
-	}
 	c.state = ClientConnecting
+	if reconnect {
+		c.state = ClientReconnecting
+	}
 	c.lastErr = nil
 	c.mu.Unlock()
 
+	if reconnect {
+		if err := c.backend.Disconnect(ctx); err != nil {
+			c.mu.Lock()
+			c.state = ClientError
+			c.lastErr = err
+			c.mu.Unlock()
+			return fmt.Errorf("disconnect before reconnect: %w", err)
+		}
+	}
 	if err := c.backend.Connect(ctx, cfg); err != nil {
 		c.mu.Lock()
 		c.state = ClientError
@@ -97,26 +120,9 @@ func (c *Client) Connect(ctx context.Context, cfg ClientConfig) error {
 	return nil
 }
 
-func (c *Client) Reconnect(ctx context.Context, cfg ClientConfig) error {
-	c.mu.Lock()
-	if c.closed {
-		c.mu.Unlock()
-		return ErrClientClosed
-	}
-	c.state = ClientReconnecting
-	c.lastErr = nil
-	c.mu.Unlock()
-	if err := c.backend.Disconnect(ctx); err != nil {
-		c.mu.Lock()
-		c.state = ClientError
-		c.lastErr = err
-		c.mu.Unlock()
-		return fmt.Errorf("disconnect before reconnect: %w", err)
-	}
-	return c.Connect(ctx, cfg)
-}
-
 func (c *Client) Disconnect(ctx context.Context) error {
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
@@ -142,6 +148,8 @@ func (c *Client) Disconnect(ctx context.Context) error {
 }
 
 func (c *Client) Close(ctx context.Context) error {
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
