@@ -60,8 +60,33 @@ func setupExistingWireGuardConfig(path, host string, cfg config.ServerConfig) (c
 	return updated, nil
 }
 
-// buildExistingWireGuardConfig applies only WireGuard settings and deliberately
-// preserves existing credentials, TLS paths, pools, and state-file locations.
+const defaultWireGuardClientPool = "10.240.1.0/24"
+
+// 旧版未启用 WireGuard 时也会写入覆盖网关的默认池。只替换未使用的
+// 出厂占位配置，已启用或已有注册状态的配置由运行时分配器保留网关。
+func unusedWireGuardDefaults(path string, cfg config.ServerConfig) bool {
+	defaults := config.DefaultServerConfig()
+	if cfg.WireGuardInterface != "" || cfg.WireGuardPrivateKeyPath != "" || cfg.WireGuardEndpoint != "" ||
+		cfg.WireGuardEnableIPv6 || cfg.WireGuardIPv4Pool != defaults.WireGuardIPv4Pool ||
+		cfg.WireGuardIPv4Address != defaults.WireGuardIPv4Address || cfg.WireGuardIPv6Pool != defaults.WireGuardIPv6Pool ||
+		cfg.WireGuardIPv6Address != defaults.WireGuardIPv6Address {
+		return false
+	}
+	statePath := cfg.WireGuardStatePath
+	if strings.TrimSpace(statePath) == "" {
+		statePath = path + ".wireguard-state.json"
+	}
+	if _, err := os.Stat(statePath); !os.IsNotExist(err) {
+		return false
+	}
+	if !filepath.IsAbs(statePath) {
+		_, err := os.Stat(filepath.Join(filepath.Dir(path), statePath))
+		return os.IsNotExist(err)
+	}
+	return true
+}
+
+// buildExistingWireGuardConfig preserves existing credentials, TLS paths and state-file locations.
 func buildExistingWireGuardConfig(path, host, wanInterface string, cfg config.ServerConfig) (config.ServerConfig, error) {
 	host = strings.TrimSpace(host)
 	wanInterface = strings.TrimSpace(wanInterface)
@@ -77,6 +102,11 @@ func buildExistingWireGuardConfig(path, host, wanInterface string, cfg config.Se
 	if cfg.WireGuardListenPort < 1 || cfg.WireGuardListenPort > 65535 {
 		return config.ServerConfig{}, fmt.Errorf("WireGuard UDP 端口必须在 1-65535 之间，当前为 %d", cfg.WireGuardListenPort)
 	}
+	if unusedWireGuardDefaults(path, cfg) {
+		cfg.WireGuardIPv4Pool = defaultWireGuardClientPool
+		cfg.WireGuardIPv6Pool = ""
+		cfg.WireGuardIPv6Address = ""
+	}
 	if strings.TrimSpace(cfg.WireGuardInterface) == "" {
 		cfg.WireGuardInterface = "wg-tunnel-srv"
 	}
@@ -87,7 +117,7 @@ func buildExistingWireGuardConfig(path, host, wanInterface string, cfg config.Se
 		cfg.WireGuardStatePath = path + ".wireguard-state.json"
 	}
 	if strings.TrimSpace(cfg.WireGuardIPv4Pool) == "" {
-		cfg.WireGuardIPv4Pool = "10.240.1.0/24"
+		cfg.WireGuardIPv4Pool = defaultWireGuardClientPool
 	}
 	if strings.TrimSpace(cfg.WireGuardIPv4Address) == "" {
 		cfg.WireGuardIPv4Address = "10.240.0.1/16"
@@ -171,7 +201,7 @@ func initializeWireGuardConfig(path, host string, cfg config.ServerConfig) error
 	cfg.WireGuardPrivateKeyPath = path + ".wireguard.key"
 	cfg.WireGuardStatePath = path + ".wireguard-state.json"
 	cfg.WireGuardEndpoint = net.JoinHostPort(host, strconv.Itoa(cfg.WireGuardListenPort))
-	cfg.WireGuardIPv4Pool = "10.240.1.0/24"
+	cfg.WireGuardIPv4Pool = defaultWireGuardClientPool
 	cfg.WireGuardIPv6Address = ""
 	cfg.WireGuardIPv6Pool = ""
 	cfg.WireGuardWANInterface = result[0].Device

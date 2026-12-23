@@ -64,6 +64,7 @@ type Server struct {
 	wireGuardAuthLimiter  wireGuardAuthLimiter
 	wireguardStateMu      sync.Mutex
 	wireguardLastState    wireguard.State
+	wireguardSyncPending  bool
 	controlTLSOnce        sync.Once
 	controlTLSConfig      *tls.Config
 	controlTLSFingerprint string
@@ -103,7 +104,8 @@ type Server struct {
 func New(store *config.Store[config.ServerConfig]) *Server {
 	cfg := store.Get()
 	log.SetLevel(log.ParseLevel(cfg.LogLevel))
-	registry, err := wireguard.NewRegistry(cfg.WireGuardStatePath, cfg.WireGuardIPv4Pool, cfg.WireGuardIPv6Pool)
+	registry, err := wireguard.NewRegistryWithGateways(cfg.WireGuardStatePath, cfg.WireGuardIPv4Pool,
+		cfg.WireGuardIPv6Pool, cfg.WireGuardIPv4Address, cfg.WireGuardIPv6Address)
 	if err != nil {
 		log.Errorf("初始化 WireGuard 控制面失败: %v", err)
 	}
@@ -115,7 +117,8 @@ func New(store *config.Store[config.ServerConfig]) *Server {
 	if cfg.WireGuardEnableForwarding || cfg.WireGuardEnableNAT {
 		networkManager = wireguard.NewLinuxNetworkManager()
 	}
-	if strings.TrimSpace(cfg.WireGuardInterface) != "" {
+	// 设备状态冲突时必须在创建或修改内核网卡前停止。
+	if registryErr == nil && strings.TrimSpace(cfg.WireGuardInterface) != "" {
 		addresses := make([]string, 0, 2)
 		if strings.TrimSpace(cfg.WireGuardIPv4Address) != "" {
 			addresses = append(addresses, cfg.WireGuardIPv4Address)
@@ -207,22 +210,34 @@ func isWireGuardAuthenticationFailure(err error) bool {
 }
 
 func (s *Server) syncWireGuard(state wireguard.State) error {
+	return s.applyWireGuardState(state, false)
+}
+
+func (s *Server) applyWireGuardState(state wireguard.State, retryOnly bool) error {
 	if s.wireguardBackend == nil {
 		return nil
 	}
 	s.wireguardStateMu.Lock()
-	previous := s.wireguardLastState.Devices
-	if err := s.wireguardBackend.Sync(state); err != nil {
-		s.wireguardStateMu.Unlock()
-		return err
+	defer s.wireguardStateMu.Unlock()
+	if retryOnly && !s.wireguardSyncPending {
+		return nil
 	}
-	var disconnect []string
-	for deviceID, oldDevice := range previous {
+	// 管理请求可能乱序抵达同步锁。以锁内最新持久化状态为准，
+	// 不能让排队的旧快照重新启用已撤销的 peer。
+	if s.wireguardRegistry != nil {
+		state = s.wireguardRegistry.Snapshot()
+	}
+	err := s.wireguardBackend.Sync(state)
+	s.wireguardSyncPending = err != nil
+	// 即使内核同步暂时失败，控制连接也应立即遵守撤销、禁用和换钥结果。
+	for deviceID, oldDevice := range s.wireguardLastState.Devices {
 		current, ok := state.Devices[deviceID]
 		if !ok || (oldDevice.Enabled && !current.Enabled) ||
 			(oldDevice.RevokedAt == nil && current.RevokedAt != nil) ||
 			oldDevice.PublicKey != current.PublicKey {
-			disconnect = append(disconnect, deviceID)
+			if s.ctlHub != nil {
+				s.ctlHub.CloseWireGuardDevice(deviceID)
+			}
 		}
 	}
 	s.wireguardLastState = wireguard.State{Devices: make(map[string]wireguard.Device, len(state.Devices))}
@@ -230,14 +245,7 @@ func (s *Server) syncWireGuard(state wireguard.State) error {
 		device.AllowedIPs = append([]string(nil), device.AllowedIPs...)
 		s.wireguardLastState.Devices[deviceID] = device
 	}
-	s.wireguardStateMu.Unlock()
-
-	if s.ctlHub != nil {
-		for _, deviceID := range disconnect {
-			s.ctlHub.CloseWireGuardDevice(deviceID)
-		}
-	}
-	return nil
+	return err
 }
 
 func (s *Server) enrollWireGuard(m *msg.Message, cfg config.ServerConfig) (msg.Message, error) {
@@ -261,9 +269,9 @@ func (s *Server) enrollWireGuard(m *msg.Message, cfg config.ServerConfig) (msg.M
 	if err != nil {
 		return msg.Message{}, err
 	}
-	if err := s.syncWireGuard(s.wireguardRegistry.Snapshot()); err != nil {
+	if err := s.syncWireGuard(wireguard.State{}); err != nil {
 		_ = s.wireguardRegistry.Revoke(device.ID)
-		_ = s.syncWireGuard(s.wireguardRegistry.Snapshot())
+		_ = s.syncWireGuard(wireguard.State{})
 		return msg.Message{}, fmt.Errorf("同步 WireGuard peer 失败: %w", err)
 	}
 	return msg.Message{
@@ -355,7 +363,7 @@ func (s *Server) Run() error {
 		if err := s.ensureControlTLS(); err != nil {
 			return fmt.Errorf("WireGuard 普通用户接入要求有效的控制连接 TLS 身份: %w", err)
 		}
-		if err := s.syncWireGuard(s.wireguardRegistry.Snapshot()); err != nil {
+		if err := s.syncWireGuard(wireguard.State{}); err != nil {
 			return fmt.Errorf("同步 WireGuard peer 失败: %w", err)
 		}
 	}
@@ -431,10 +439,10 @@ func (s *Server) Run() error {
 }
 
 func (s *Server) startWireGuardStatsPoll() {
-	backend, ok := s.wireguardBackend.(wireguard.StatsBackend)
-	if !ok {
+	if s.wireguardBackend == nil || s.wireguardRegistry == nil {
 		return
 	}
+	backend, hasStats := s.wireguardBackend.(wireguard.StatsBackend)
 	go func() {
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
@@ -443,10 +451,16 @@ func (s *Server) startWireGuardStatsPoll() {
 			case <-s.closeCh:
 				return
 			case <-ticker.C:
+				if err := s.applyWireGuardState(wireguard.State{}, true); err != nil {
+					log.Errorf("重试同步 WireGuard peer 失败: %v", err)
+				}
+				if !hasStats {
+					continue
+				}
 				if changed, resetErr := s.wireguardRegistry.ResetExpiredQuotas(time.Now()); resetErr != nil {
 					log.Errorf("重置 WireGuard 周期配额失败: %v", resetErr)
 				} else if changed {
-					if syncErr := s.syncWireGuard(s.wireguardRegistry.Snapshot()); syncErr != nil {
+					if syncErr := s.syncWireGuard(wireguard.State{}); syncErr != nil {
 						log.Errorf("周期配额重置后恢复 WireGuard peer 失败: %v", syncErr)
 					}
 				}
@@ -463,7 +477,7 @@ func (s *Server) startWireGuardStatsPoll() {
 					if errors.Is(err, wireguard.ErrQuotaExceeded) {
 						// 配额超限会原子禁用该用户的全部设备；立即同步 peer，
 						// 不等待下一轮轮询，避免继续转发超额流量。
-						if syncErr := s.syncWireGuard(s.wireguardRegistry.Snapshot()); syncErr != nil {
+						if syncErr := s.syncWireGuard(wireguard.State{}); syncErr != nil {
 							log.Errorf("配额超限后撤销 WireGuard peer 失败: %v", syncErr)
 						}
 						continue
@@ -622,6 +636,10 @@ func (s *Server) handleLogin(conn net.Conn, m *msg.Message) {
 		s.wireGuardAuthLimiter.success(remoteIP)
 	}
 
+	if enrollmentResp.WireGuardDeviceID != "" {
+		m.WireGuardDeviceID = enrollmentResp.WireGuardDeviceID
+		m.WireGuardUserID = enrollmentResp.WireGuardUserID
+	}
 	runID := util.RandomToken(8)
 	ctl := newControl(s, runID, conn, m, wireguardOnly)
 	if _, secure := conn.(*tls.Conn); secure && (hasGlobalToken || usesWireGuardCredential) && !enrollmentResp.WireGuardApprovalPending {
@@ -635,16 +653,12 @@ func (s *Server) handleLogin(conn net.Conn, m *msg.Message) {
 		old.Close()
 	}
 
-	if err := s.ctlHub.Register(ctl); err != nil {
+	if err := s.registerControl(ctl, enrollmentResp.WireGuardDeviceID); err != nil {
 		_ = msg.WriteMsg(conn, &msg.Message{Type: msg.TypeLoginResp, Error: err.Error()})
 		_ = conn.Close()
 		return
 	}
 
-	if enrollmentResp.WireGuardDeviceID != "" {
-		m.WireGuardDeviceID = enrollmentResp.WireGuardDeviceID
-		m.WireGuardUserID = enrollmentResp.WireGuardUserID
-	}
 	resp := &msg.Message{
 		Type:              msg.TypeLoginResp,
 		RunID:             runID,
@@ -675,6 +689,30 @@ func (s *Server) handleLogin(conn net.Conn, m *msg.Message) {
 		m.Hostname, m.OS, m.Arch, remote, runID, wireguardOnly)
 
 	ctl.Run() // 阻塞，直到连接断开
+}
+
+// 认证和注册之间可能发生撤销。将最终检查与会话登记放入同步锁，
+// 保证撤销要么拒绝此次登录，要么能在控制中枢中找到并关闭它。
+func (s *Server) registerControl(ctl *Control, deviceID string) error {
+	if deviceID == "" {
+		return s.ctlHub.Register(ctl)
+	}
+	s.wireguardStateMu.Lock()
+	defer s.wireguardStateMu.Unlock()
+	device, err := s.wireguardRegistry.Get(deviceID)
+	if err != nil {
+		return err
+	}
+	if device.RevokedAt != nil {
+		return wireguard.ErrRevoked
+	}
+	if !device.Enabled && device.ApprovalStatus != "pending" {
+		return wireguard.ErrDeviceDisabled
+	}
+	if device.PublicKey != ctl.info.WireGuardPublicKey {
+		return wireguard.ErrInvalidDeviceToken
+	}
+	return s.ctlHub.Register(ctl)
 }
 
 // handleWorkConn 把新到达的工作连接按 reqID 投递给等待方。

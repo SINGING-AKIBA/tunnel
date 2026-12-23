@@ -2,6 +2,7 @@
 package wireguard
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -131,6 +132,11 @@ type Registry struct {
 }
 
 func NewRegistry(path, network4, network6 string) (*Registry, error) {
+	return NewRegistryWithGateways(path, network4, network6, "", "")
+}
+
+// NewRegistryWithGateways 在加载已有设备前保留服务器的隧道地址。
+func NewRegistryWithGateways(path, network4, network6, gateway4, gateway6 string) (*Registry, error) {
 	r := &Registry{
 		path:  path,
 		state: State{Devices: map[string]Device{}, UserQuotas: map[string]UserQuota{}, UserUsage: map[string]UserUsage{}},
@@ -141,11 +147,17 @@ func NewRegistry(path, network4, network6 string) (*Registry, error) {
 		if err != nil {
 			return nil, fmt.Errorf("parse IPv4 pool: %w", err)
 		}
+		if err := r.v4.reserveGateway(gateway4); err != nil {
+			return nil, fmt.Errorf("parse IPv4 gateway: %w", err)
+		}
 	}
 	if network6 != "" {
 		r.v6, err = newAddressPool(network6, 16)
 		if err != nil {
 			return nil, fmt.Errorf("parse IPv6 pool: %w", err)
+		}
+		if err := r.v6.reserveGateway(gateway6); err != nil {
+			return nil, fmt.Errorf("parse IPv6 gateway: %w", err)
 		}
 	}
 	if path != "" {
@@ -191,7 +203,19 @@ func (r *Registry) createDeviceLockedUnpersisted(userID, deviceID, publicKey str
 		r.auditLocked("create", deviceID, userID, false, "duplicate device id")
 		return Device{}, ErrDuplicate
 	}
-	if quota, ok := r.state.UserQuotas[userID]; ok && quota.MaxDevices > 0 {
+	quota, hasQuota := r.state.UserQuotas[userID]
+	if hasQuota {
+		period, err := normalizeQuotaPeriod(quota.Period)
+		if err != nil {
+			return Device{}, err
+		}
+		usage := r.state.UserUsage[userID]
+		if usage.PeriodStart.Equal(quotaPeriodStart(time.Now(), period)) && userQuotaExceeded(usage, quota) {
+			r.auditLocked("create", deviceID, userID, false, ErrQuotaExceeded.Error())
+			return Device{}, ErrQuotaExceeded
+		}
+	}
+	if quota.MaxDevices > 0 {
 		count := 0
 		for _, existing := range r.state.Devices {
 			if existing.UserID == userID && existing.RevokedAt == nil {
@@ -1190,10 +1214,10 @@ func (r *Registry) load() error {
 		}
 		if device.RevokedAt == nil {
 			if r.v4 != nil && device.Address4 != "" && !r.v4.claim(device.Address4, id) {
-				return fmt.Errorf("duplicate IPv4 address %q", device.Address4)
+				return fmt.Errorf("设备 %q 的 IPv4 地址 %q 重复、越界或与网关/保留地址冲突，请备份设备状态并核对地址池、网关和设备地址", id, device.Address4)
 			}
 			if r.v6 != nil && device.Address6 != "" && !r.v6.claim(device.Address6, id) {
-				return fmt.Errorf("duplicate IPv6 address %q", device.Address6)
+				return fmt.Errorf("设备 %q 的 IPv6 地址 %q 重复、越界或与网关/保留地址冲突，请备份设备状态并核对地址池、网关和设备地址", id, device.Address6)
 			}
 		}
 	}
@@ -1239,7 +1263,7 @@ type addressPool struct {
 	network *net.IPNet
 	used    map[string]string
 	next    net.IP
-	bits    int
+	gateway net.IP
 }
 
 func newAddressPool(cidr string, bits int) (*addressPool, error) {
@@ -1250,28 +1274,39 @@ func newAddressPool(cidr string, bits int) (*addressPool, error) {
 	if (bits == 4 && ip.To4() == nil) || (bits == 16 && ip.To4() != nil) {
 		return nil, errors.New("address family mismatch")
 	}
-	network.IP = ip
 	return &addressPool{
 		network: network, used: map[string]string{},
-		next: append(net.IP(nil), ip...),
-		bits: bits,
+		next: network.IP,
 	}, nil
 }
 
+func (p *addressPool) reserveGateway(cidr string) error {
+	if strings.TrimSpace(cidr) == "" {
+		return nil
+	}
+	ip, _, err := net.ParseCIDR(strings.TrimSpace(cidr))
+	if err != nil {
+		return err
+	}
+	if (ip.To4() == nil) != (p.network.IP.To4() == nil) {
+		return errors.New("address family mismatch")
+	}
+	p.gateway = ip
+	return nil
+}
+
 func (p *addressPool) allocate(deviceID string) string {
-	for candidate := append(net.IP(nil), p.next...); p.network.Contains(candidate); candidate = incrementIP(candidate) {
-		text := candidate.String()
-		if !p.network.Contains(candidate) {
-			break
-		}
-		if isNetworkOrBroadcast(candidate, p.network) {
+	for p.next != nil && p.network.Contains(p.next) {
+		candidate := p.next
+		p.next = incrementIP(candidate)
+		if candidate.Equal(p.gateway) || isNetworkOrBroadcast(candidate, p.network) {
 			continue
 		}
+		text := candidate.String()
 		if _, ok := p.used[text]; ok {
 			continue
 		}
 		p.used[text] = deviceID
-		p.next = incrementIP(candidate)
 		return text
 	}
 	return ""
@@ -1279,7 +1314,7 @@ func (p *addressPool) allocate(deviceID string) string {
 
 func (p *addressPool) claim(address, deviceID string) bool {
 	ip := net.ParseIP(address)
-	if ip == nil || !p.network.Contains(ip) || isNetworkOrBroadcast(ip, p.network) {
+	if ip == nil || !p.network.Contains(ip) || ip.Equal(p.gateway) || isNetworkOrBroadcast(ip, p.network) {
 		return false
 	}
 	if owner, ok := p.used[ip.String()]; ok && owner != deviceID {
@@ -1290,7 +1325,21 @@ func (p *addressPool) claim(address, deviceID string) bool {
 }
 
 func (p *addressPool) release(address string) {
-	delete(p.used, address)
+	ip := net.ParseIP(address)
+	if ip == nil {
+		return
+	}
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+	}
+	if _, exists := p.used[ip.String()]; !exists {
+		return
+	}
+	delete(p.used, ip.String())
+	// 仅向前回收，不能跳过游标之前其他尚未使用的地址。
+	if p.next == nil || bytes.Compare(ip, p.next) < 0 {
+		p.next = ip
+	}
 }
 
 func incrementIP(ip net.IP) net.IP {
@@ -1301,23 +1350,27 @@ func incrementIP(ip net.IP) net.IP {
 			return next
 		}
 	}
-	return next
+	return nil
 }
 
 func isNetworkOrBroadcast(ip net.IP, network *net.IPNet) bool {
+	ones, bits := network.Mask.Size()
+	if ones >= bits-1 {
+		return false // 点对点和单主机前缀没有保留的网络地址或广播地址。
+	}
 	if ip.Equal(network.IP) {
 		return true
 	}
-	ones, bits := network.Mask.Size()
-	if bits == 32 && ones < 31 {
-		last := append(net.IP(nil), network.IP.To4()...)
-		hostBits := uint(bits - ones)
-		for i := uint(0); i < hostBits; i++ {
-			last = incrementIP(last)
-		}
-		return ip.Equal(last)
+	if bits != 32 {
+		return false
 	}
-	return false
+	base := network.IP.To4()
+	for i, octet := range ip.To4() {
+		if octet != base[i]|^network.Mask[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func NewPrivateKey() (string, error) {
