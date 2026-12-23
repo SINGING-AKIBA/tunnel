@@ -12,6 +12,7 @@ import (
 
 type AppProxyConfig struct {
 	InterfaceName   string
+	DNSServers      []string
 	SOCKS5Addr      string
 	HTTPConnectAddr string
 	Credentials     *proxy.Credentials
@@ -31,7 +32,7 @@ func NewAppProxy(cfg AppProxyConfig) (*AppProxy, error) {
 	if cfg.SOCKS5Addr == "" && cfg.HTTPConnectAddr == "" {
 		return nil, errors.New("at least one application proxy listen address is required")
 	}
-	dial, err := NewInterfaceDialContext(cfg.InterfaceName)
+	dial, err := NewInterfaceDialContext(cfg.InterfaceName, cfg.DNSServers...)
 	if err != nil {
 		return nil, err
 	}

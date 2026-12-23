@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"net"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -66,8 +65,9 @@ func (b *NativeClientBackend) Connect(ctx context.Context, cfg ClientConfig) err
 	if err != nil {
 		return fmt.Errorf("parse server public key: %w", err)
 	}
-	if _, err := net.ResolveUDPAddr("udp", strings.TrimSpace(cfg.Endpoint)); err != nil {
-		return fmt.Errorf("resolve wireguard endpoint: %w", err)
+	endpoint, err := ResolveNativeEndpoint(ctx, cfg.Endpoint)
+	if err != nil {
+		return err
 	}
 	allowed, err := nativeAllowedPrefixes(cfg.AllowedIPs)
 	if err != nil {
@@ -111,7 +111,7 @@ func (b *NativeClientBackend) Connect(ctx context.Context, cfg ClientConfig) err
 	config.WriteString(hex.EncodeToString(serverKey[:]))
 	config.WriteByte('\n')
 	config.WriteString("endpoint=")
-	config.WriteString(strings.TrimSpace(cfg.Endpoint))
+	config.WriteString(endpoint)
 	config.WriteByte('\n')
 	config.WriteString("replace_allowed_ips=true\n")
 	for _, prefix := range allowed {

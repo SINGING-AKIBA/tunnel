@@ -8,6 +8,6 @@ import (
 	"net"
 )
 
-func NewInterfaceDialContext(string) (func(context.Context, string, string) (net.Conn, error), error) {
+func NewInterfaceDialContext(string, ...string) (func(context.Context, string, string) (net.Conn, error), error) {
 	return nil, errors.New("WireGuard interface-bound application proxy is only implemented on Linux")
 }

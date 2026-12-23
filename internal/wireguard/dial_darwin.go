@@ -19,7 +19,7 @@ const (
 	darwinIPv6BoundIf = 125
 )
 
-func NewInterfaceDialContext(interfaceName string) (func(context.Context, string, string) (net.Conn, error), error) {
+func NewInterfaceDialContext(interfaceName string, dnsServers ...string) (func(context.Context, string, string) (net.Conn, error), error) {
 	interfaceName = strings.TrimSpace(interfaceName)
 	if interfaceName == "" {
 		return nil, errors.New("WireGuard interface name is required for application proxy")
@@ -41,14 +41,12 @@ func NewInterfaceDialContext(interfaceName string) (func(context.Context, string
 		}
 		return controlErr
 	}
-	dialer := &net.Dialer{Timeout: 15 * time.Second, Control: control}
 	resolverDialer := &net.Dialer{Timeout: 15 * time.Second, Control: control}
-	dialer.Resolver = &net.Resolver{
-		PreferGo: true,
-		Dial: func(ctx context.Context, _, address string) (net.Conn, error) {
-			return resolverDialer.DialContext(ctx, "udp4", address)
-		},
+	resolver, err := proxyResolver(dnsServers, resolverDialer.DialContext)
+	if err != nil {
+		return nil, err
 	}
+	dialer := &net.Dialer{Timeout: 15 * time.Second, Control: control, Resolver: resolver}
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
 		if strings.HasPrefix(network, "tcp") {
 			network = "tcp4"
