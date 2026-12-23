@@ -156,6 +156,14 @@ async function checkVPN(page, png) {
   await click('#disconnectWireGuardBtn');
   await visible('#wireguardConnectHint:has-text("代理已断开")');
   await hidden('#proxyAddresses');
+  Object.assign(vpn, { state: 'error', cleanupPending: true, lastError: 'restore failed' });
+  await refresh();
+  await visible('#wireguardConnectHint:has-text("网络设置尚未恢复")');
+  await visible('#disconnectWireGuardBtn');
+  Object.assign(vpn, { state: 'disconnected', cleanupPending: false, lastError: '' });
+  await refresh();
+  await visible('#wireguardConnectHint:has-text("代理已断开")');
+  await hidden('#disconnectWireGuardBtn');
   await invite.fill(demoInvite);
   await click('#connectWireGuardBtn');
   await visible('#vpnFormIssue:has-text("请留空邀请码")');

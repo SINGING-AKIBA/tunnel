@@ -170,19 +170,20 @@ func closeWireGuardBackend(backend wireguard.ClientBackend) error {
 
 // WireGuardStatus 是客户端面板展示用的本地 WireGuard 状态。
 type WireGuardStatus struct {
-	Enabled       bool                  `json:"enabled"`
-	State         wireguard.ClientState `json:"state"`
-	Interface     string                `json:"interface"`
-	Mode          string                `json:"mode"`
-	ProxySOCKS5   string                `json:"proxySocks5"`
-	ProxyHTTP     string                `json:"proxyHttp"`
-	PublicKey     string                `json:"publicKey"`
-	Endpoint      string                `json:"endpoint"`
-	HasHandshake  bool                  `json:"hasHandshake"`
-	LastHandshake time.Time             `json:"lastHandshake,omitempty"`
-	ReceiveBytes  uint64                `json:"receiveBytes"`
-	TransmitBytes uint64                `json:"transmitBytes"`
-	LastError     string                `json:"lastError"`
+	Enabled        bool                  `json:"enabled"`
+	State          wireguard.ClientState `json:"state"`
+	Interface      string                `json:"interface"`
+	Mode           string                `json:"mode"`
+	ProxySOCKS5    string                `json:"proxySocks5"`
+	ProxyHTTP      string                `json:"proxyHttp"`
+	PublicKey      string                `json:"publicKey"`
+	Endpoint       string                `json:"endpoint"`
+	HasHandshake   bool                  `json:"hasHandshake"`
+	LastHandshake  time.Time             `json:"lastHandshake,omitempty"`
+	ReceiveBytes   uint64                `json:"receiveBytes"`
+	TransmitBytes  uint64                `json:"transmitBytes"`
+	LastError      string                `json:"lastError"`
+	CleanupPending bool                  `json:"cleanupPending"`
 }
 
 type wireGuardNetworkConfig struct {
@@ -221,6 +222,7 @@ func (c *Client) WireGuardStatus() WireGuardStatus {
 	c.wireguardMu.Lock()
 	wgClient := c.wireguardClient
 	backend := c.wireguardBackend
+	session := c.wireguardSession
 	state := wireguard.ClientDisconnected
 	if wgClient != nil {
 		state = wgClient.State()
@@ -265,6 +267,18 @@ func (c *Client) WireGuardStatus() WireGuardStatus {
 	}
 	c.wireguardMu.Unlock()
 
+	if session != nil {
+		if err := session.RestoreError(); err != nil {
+			status.State = wireguard.ClientError
+			status.CleanupPending = true
+			if status.LastError == "" {
+				status.LastError = err.Error()
+			} else if !strings.Contains(status.LastError, err.Error()) {
+				status.LastError += "。恢复网络失败，" + err.Error()
+			}
+			return status
+		}
+	}
 	if statsBackend, ok := backend.(wireguard.StatsBackend); ok {
 		stats, err := statsBackend.PeerStats()
 		if err != nil {
@@ -323,8 +337,9 @@ func (c *Client) autoConnectWireGuard(ctx context.Context, authorized config.Cli
 			return
 		}
 		err := c.connectWireGuardLocked(ctx, cfg)
+		pendingRestore := err != nil && c.hasPendingWireGuardRestore()
 		c.wireguardOpMu.Unlock()
-		if err == nil || ctx.Err() != nil || errors.Is(err, errWireGuardNeedsElevation) {
+		if err == nil || ctx.Err() != nil || errors.Is(err, errWireGuardNeedsElevation) || pendingRestore {
 			return
 		}
 		delay := reconnectDelay(attempt, err)
@@ -340,6 +355,12 @@ func (c *Client) autoConnectWireGuard(ctx context.Context, authorized config.Cli
 func (c *Client) connectWireGuardLocked(ctx context.Context, cfg config.ClientConfig) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	// 旧策略可能影响 DNS 和控制连接，必须先恢复，再解析新端点。
+	if c.hasPendingWireGuardRestore() {
+		if err := c.disconnectWireGuardLocked(context.WithoutCancel(ctx)); err != nil {
+			return err
+		}
 	}
 	c.wireguardMu.Lock()
 	c.wireguardConnecting = true
@@ -439,8 +460,6 @@ func (c *Client) connectWireGuardLocked(ctx context.Context, cfg config.ClientCo
 
 	c.wireguardMu.Lock()
 	currentClient := c.wireguardClient
-	currentBackend := c.wireguardBackend
-	currentSession := c.wireguardSession
 	currentConfig := c.wireguardConfig
 	currentMode := c.wireguardMode
 	if currentClient != nil && currentConfig != nil &&
@@ -450,37 +469,11 @@ func (c *Client) connectWireGuardLocked(ctx context.Context, cfg config.ClientCo
 		c.wireguardMu.Unlock()
 		return nil
 	}
-	c.wireguardClient = nil
-	c.wireguardBackend = nil
-	c.wireguardSession = nil
-	c.wireguardMode = ""
-	c.wireguardConfig = nil
-	c.wireguardNetwork = wireGuardNetworkConfig{}
 	c.wireguardMu.Unlock()
 
 	// 控制连接断开或页面关闭时也必须完整恢复旧网卡、DNS 和路由。
-	cleanup := context.WithoutCancel(ctx)
-	if currentSession != nil {
-		if err := currentSession.Close(cleanup); err != nil {
-			_ = closeWireGuardBackend(currentBackend)
-			wrapped := fmt.Errorf("关闭旧 WireGuard 会话失败: %w", err)
-			c.setWireGuardError(wrapped)
-			return wrapped
-		}
-	} else if currentClient != nil {
-		if err := currentClient.Close(cleanup); err != nil {
-			_ = closeWireGuardBackend(currentBackend)
-			wrapped := fmt.Errorf("关闭旧 WireGuard 会话失败: %w", err)
-			c.setWireGuardError(wrapped)
-			return wrapped
-		}
-	}
-	if currentBackend != nil {
-		if err := closeWireGuardBackend(currentBackend); err != nil {
-			wrapped := fmt.Errorf("释放旧 WireGuard backend 失败: %w", err)
-			c.setWireGuardError(wrapped)
-			return wrapped
-		}
+	if err := c.disconnectWireGuardLocked(context.WithoutCancel(ctx)); err != nil {
+		return fmt.Errorf("关闭旧 WireGuard 会话失败: %w", err)
 	}
 
 	factory := c.newWireGuardBackend
@@ -593,12 +586,15 @@ func (c *Client) connectWireGuardLocked(ctx context.Context, cfg config.ClientCo
 		err = session.Connect(ctx, wgConfig, plan)
 	}
 	if err != nil {
-		if session != nil {
-			_ = session.Close(context.Background())
-		} else {
-			_ = wgClient.Close(context.Background())
+		if session != nil && session.RestoreError() != nil {
+			return c.retainWireGuardCleanup(session, backend, err)
 		}
-		_ = closeWireGuardBackend(backend)
+		if session != nil {
+			err = errors.Join(err, session.Close(context.Background()))
+		} else {
+			err = errors.Join(err, wgClient.Close(context.Background()))
+		}
+		err = errors.Join(err, closeWireGuardBackend(backend))
 		c.setWireGuardError(err)
 		return err
 	}
@@ -789,6 +785,24 @@ func (c *Client) DisconnectWireGuard(ctx context.Context) error {
 	return c.disconnectWireGuardLocked(context.WithoutCancel(ctx))
 }
 
+func (c *Client) hasPendingWireGuardRestore() bool {
+	c.wireguardMu.Lock()
+	session := c.wireguardSession
+	c.wireguardMu.Unlock()
+	return session != nil && session.RestoreError() != nil
+}
+
+// 只保留恢复原网络所需的句柄，不将待清理网卡标记为活动会话。
+func (c *Client) retainWireGuardCleanup(session *wireguard.ClientSession, backend wireguard.ClientBackend, err error) error {
+	err = fmt.Errorf("VPN 网络设置尚未恢复，请再次断开以重试: %w", err)
+	c.wireguardMu.Lock()
+	c.wireguardSession = session
+	c.wireguardBackend = backend
+	c.wireguardLastErr = err.Error()
+	c.wireguardMu.Unlock()
+	return err
+}
+
 func (c *Client) disconnectWireGuardLocked(ctx context.Context) error {
 	c.wireguardMu.Lock()
 	wgClient := c.wireguardClient
@@ -803,25 +817,18 @@ func (c *Client) disconnectWireGuardLocked(ctx context.Context) error {
 	c.wireguardLastErr = ""
 	c.wireguardMu.Unlock()
 
-	var firstErr error
+	var err error
 	if session != nil {
-		if err := session.Close(ctx); err != nil {
-			firstErr = err
+		err = session.Close(ctx)
+		if session.RestoreError() != nil {
+			return c.retainWireGuardCleanup(session, backend, err)
 		}
 	} else if wgClient != nil {
-		if err := wgClient.Close(ctx); err != nil {
-			firstErr = err
-		}
+		err = wgClient.Close(ctx)
 	}
-	if backend != nil {
-		if err := closeWireGuardBackend(backend); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-	if firstErr != nil {
-		c.setWireGuardError(firstErr)
-	}
-	return firstErr
+	err = errors.Join(err, closeWireGuardBackend(backend))
+	c.setWireGuardError(err)
+	return err
 }
 
 // RunID 当前会话 ID。
@@ -1633,7 +1640,14 @@ func (c *Client) Close() {
 		// readLoop 退出前可能正在启动工作协程；先等它退出，之后再 Wait workerWg。
 		c.sessionWg.Wait()
 		c.workerWg.Wait()
-		_ = c.DisconnectWireGuard(context.Background())
+		if err := c.DisconnectWireGuard(context.Background()); err != nil {
+			log.Warnf("退出时清理 WireGuard 失败: %v", err)
+			if c.hasPendingWireGuardRestore() {
+				if err := c.DisconnectWireGuard(context.Background()); err != nil {
+					log.Warnf("退出时重试恢复网络失败: %v", err)
+				}
+			}
+		}
 		c.setStatus(StatusDisconnected, "")
 		log.Infof("客户端已关闭")
 	})

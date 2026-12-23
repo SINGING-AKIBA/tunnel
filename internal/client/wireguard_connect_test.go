@@ -2,7 +2,9 @@ package client
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
@@ -34,6 +36,7 @@ func (b *fakeWireGuardBackend) Close() error {
 type fakeWireGuardNetworkBackend struct {
 	applyCalls   int
 	restoreCalls int
+	restoreErr   error
 }
 
 func (b *fakeWireGuardNetworkBackend) Apply(context.Context, wireguard.GlobalPlan) (wireguard.NetworkSnapshot, error) {
@@ -47,7 +50,7 @@ type fakeWireGuardNetworkSnapshot struct {
 
 func (s *fakeWireGuardNetworkSnapshot) Restore(context.Context) error {
 	s.backend.restoreCalls++
-	return nil
+	return s.backend.restoreErr
 }
 
 type fakeWireGuardAppProxy struct{}
@@ -152,5 +155,52 @@ func TestConnectWireGuardReplacesChangedEndpoint(t *testing.T) {
 	if factoryCalls != 2 || first.disconnectCalls != 1 || first.closeCalls != 1 || second.connectCalls != 1 {
 		t.Fatalf("factory=%d first disconnect/close=%d/%d second connect=%d",
 			factoryCalls, first.disconnectCalls, first.closeCalls, second.connectCalls)
+	}
+}
+
+func TestWireGuardFailedRestoreCanBeRetried(t *testing.T) {
+	c := newClientForLifecycleTest(t)
+	backend := &fakeWireGuardBackend{}
+	client, err := wireguard.NewClient(backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restoreErr := errors.New("network restore failed")
+	network := &fakeWireGuardNetworkBackend{restoreErr: restoreErr}
+	manager, err := wireguard.NewGlobalManager(network)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := wireguard.NewClientSession(client, manager, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := session.Connect(t.Context(), wireguard.ClientConfig{}, &wireguard.GlobalPlan{}); err != nil {
+		t.Fatal(err)
+	}
+	c.wireguardClient, c.wireguardSession, c.wireguardBackend = client, session, backend
+	if err := c.DisconnectWireGuard(t.Context()); !errors.Is(err, restoreErr) {
+		t.Fatalf("disconnect lost restore error: %v", err)
+	}
+	if status := c.WireGuardStatus(); status.State != wireguard.ClientError || !status.CleanupPending || !strings.Contains(status.LastError, restoreErr.Error()) {
+		t.Fatalf("cleanup failure missing from status: %+v", status)
+	}
+	if err := c.ConnectWireGuard(t.Context()); !errors.Is(err, restoreErr) {
+		t.Fatalf("reconnect skipped pending cleanup: %v", err)
+	}
+	if network.restoreCalls != 2 || backend.disconnectCalls != 0 || backend.closeCalls != 0 {
+		t.Fatalf("pending cleanup: restores=%d backend=%+v", network.restoreCalls, backend)
+	}
+	network.restoreErr = nil
+	for range 2 {
+		if err := c.DisconnectWireGuard(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if network.restoreCalls != 3 || backend.disconnectCalls != 1 || backend.closeCalls != 1 {
+		t.Fatalf("after cleanup: restores=%d backend=%+v", network.restoreCalls, backend)
+	}
+	if status := c.WireGuardStatus(); status.State != wireguard.ClientDisconnected || status.CleanupPending || status.LastError != "" {
+		t.Fatalf("stale cleanup error: %+v", status)
 	}
 }

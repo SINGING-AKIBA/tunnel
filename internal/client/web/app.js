@@ -1071,7 +1071,7 @@
     next.textContent = !ready ? '连接成功后，这里会显示下一步。'
       : global ? 'IPv4 全局代理已开启，无需单独设置应用。请验证实际访问，切换网络前先断开 VPN。'
       : '打开应用的「网络」或「代理」设置，选择手动代理。下面两种任选一种。若地址和端口分开填写，冒号后面的数字就是端口。';
-    disconnectBtn.hidden = !['connecting', 'reconnecting', 'connected'].includes(vpn.state) &&
+    disconnectBtn.hidden = !vpn.cleanupPending && !['connecting', 'reconnecting', 'connected'].includes(vpn.state) &&
       !(configBaseline.wireguardAutoConnect && vpn.state === 'error');
     connectBtn.disabled = !!capabilities.needsElevation || vpnBusy || !configLoaded;
     if (vpnBusy) return;
@@ -1083,7 +1083,8 @@
     const reason = ['retrying', 'disconnected'].includes(server.status) && server.lastError;
     const failedChange = ready && vpn.lastError;
     let text = '';
-    if (pending) text = server.wireguardOnly
+    if (vpn.cleanupPending) text = 'VPN 网络设置尚未恢复，请再次点击「断开 VPN」重试。';
+    else if (pending) text = server.wireguardOnly
       ? '已注册，等待管理员批准。客户端每 30 秒自动重试，无需再次扫码。'
       : '已注册，等待管理员批准。为保持服务分享在线，批准后请再次点击连接。';
     else if (failedChange) text = '连接设置未生效，当前仍使用' + (global ? '全局代理' : '应用代理') + '。' + vpn.lastError;
