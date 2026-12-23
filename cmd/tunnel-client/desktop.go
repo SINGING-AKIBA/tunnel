@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -128,13 +129,20 @@ func setupDesktopLog(dir string) (func(), error) {
 		return nil, err
 	}
 	path := filepath.Join(dir, "client.log")
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	log.SetOutput(io.MultiWriter(os.Stdout, f))
+	// Windows GUI 未必有可写的 stdout。MultiWriter 遇到第一个错误就停止。
+	log.SetOutput(io.MultiWriter(f, os.Stdout))
+	if err := debug.SetCrashOutput(f, debug.CrashOptions{}); err != nil {
+		log.Warnf("无法记录桌面程序崩溃信息: %v", err)
+	}
 	log.Infof("日志文件 %s", path)
-	return func() { _ = f.Close() }, nil
+	return func() {
+		_ = debug.SetCrashOutput(nil, debug.CrashOptions{})
+		_ = f.Close()
+	}, nil
 }
 
 // ============================================================
