@@ -158,17 +158,18 @@ systemd 服务都使用专用 `tunnel` 账户，服务单元通过
 如果服务器已经在运行旧版 Tunnel，且已有 `server.json`，**不要再次执行 `-gen-config`**：
 它会拒绝覆盖；另建默认配置再替换也可能改变全局令牌、面板密码或 TLS 身份。
 
-先停止服务，并在 systemd 的 `WorkingDirectory`（通常是 `/opt/tunnel`）下执行：
+先按[升级](#升级)中的前三步停服备份并核对地址，再在 systemd 的 `WorkingDirectory`（通常是 `/opt/tunnel`）下执行以下命令。已启用 WireGuard 的服务仅升级程序时，无需重复初始化。
 
 ```bash
-sudo systemctl stop tunnel-server
 cd /opt/tunnel
 sudo -u tunnel ./tunnel-server -setup-wireguard -c /opt/tunnel/server.json -wireguard-host vpn.example.com
 sudo systemctl start tunnel-server
 journalctl -u tunnel-server -n 50 --no-pager
 ```
 
-该命令只补齐/启用 WireGuard 数据面配置，保留现有全局 Token、面板凭据、控制 TLS 证书路径、已配置的设备状态文件路径和已存在的服务端私钥；私钥文件不存在时才生成新密钥，已存在时只校验、不覆盖。若此前没有配置 WireGuard 私钥，会在配置文件旁生成 `server.json.wireguard.key`，权限为 `0600`。
+该命令补齐 WireGuard 配置，保留现有全局 Token、面板凭据、控制 TLS 证书路径、已配置的设备状态文件路径和已有的服务端私钥。仅当私钥文件不存在时生成新密钥。若此前没有配置私钥路径，会在配置文件旁生成 `server.json.wireguard.key`，权限为 `0600`。
+
+新建 WireGuard 配置时，默认 IPv4 网关为 `10.240.0.1/16`，客户端地址池为 `10.240.1.0/24`。对尚未启用 WireGuard、没有状态文件且仍使用出厂地址的旧配置，初始化也采用这个客户端池并清空未使用的 IPv6 默认值。已有设备不会自动迁移到新池。
 
 如果原配置没有 `wireguardStatePath`，旧版本运行期间创建的邀请码/设备状态没有持久化，重启后需要重新生成邀请码。若原配置已有状态路径，命令会保留它。重启后确认日志没有 WireGuard 初始化错误，并确认云安全组及主机防火墙放行控制 TCP 端口和 `wireguardListenPort` 对应的 UDP 端口。已有邀请码绑定原控制 TLS 证书指纹；保留原 TLS 路径和状态文件时无需重新签发。
 
@@ -190,6 +191,12 @@ journalctl -u tunnel-server -n 50 --no-pager
 服务端原子消费邀请码、创建设备并签发设备级凭证（服务端只保存哈希）；客户端保存凭证、清除邀请码，
 并自动接收服务端公钥、UDP endpoint、带 CIDR 前缀的隧道地址及服务端网关路由。后续重连使用设备级凭证，
 不需要重新输入邀请码、复制公钥或执行 ip route。该身份仅有 WireGuard 权限，不能创建反向隧道端口映射。
+
+### 核实设备撤销
+
+撤销已注册设备和撤销未消费的邀请码是两个操作。撤销设备时，服务端先更新注册表，再同步 Linux WireGuard peer。若接口返回 HTTP 503 并提示 `wireguard data plane sync failed`，撤销可能已写入注册表。服务端会关闭相关控制连接，运行中的同步任务每 5 秒检查一次待重试状态，按最新注册表重试。
+
+**内核同步成功前，旧 peer 仍可能转发流量。** 请同时核对设备状态和内核 peer 列表。已安装 `wireguard-tools` 时，可用 `sudo wg show wg-tunnel-srv peers` 在本机核对目标公钥是否已移除，接口名按实际配置替换。若日志持续显示“重试同步 WireGuard peer 失败”，检查网卡、服务权限和内核状态。5 秒是检查间隔，无法保证在 5 秒内撤销完成。
 
 ### WireGuard 服务端数据面
 
@@ -320,12 +327,23 @@ stream {
 ### Windows（普通用户 + UAC）
 
 使用原生 WireGuard 发布包 `dist/tunnel-windows-amd64.zip`，完整解压到用户可写目录。
-只分享服务时双击 `tunnel-client.exe`。使用 VPN 时先退出已有实例，双击 `run-client-as-admin.cmd`，在 Windows UAC 对话框中允许创建 VPN 网卡。
+只分享服务时双击 `tunnel-client.exe`。使用 VPN 时需要以管理员身份运行整个客户端。普通桌面实例可在「应用代理」页选择「以管理员身份重启客户端」并确认 UAC。此操作会暂时中断分享，未保存的输入会丢失。取消授权时原客户端保留运行。
+
+快捷重启要求同一账户能通过 UAC 提权，且使用默认桌面配置。指定 `-c`、设置 `TUNNEL_HOME` 或无法使用同账户提权时不会提供该按钮。可先在原面板点「退出客户端」，再用同一账户运行 `run-client-as-admin.cmd` 或右键原程序选「以管理员身份运行」。自定义配置须沿用原启动参数和数据目录。换用另一账户时不能直接解密原账户的 Windows DPAPI 私钥。
 
 原生打包脚本校验 Wintun 0.14.1 压缩包后将 `wintun.dll` 放在 EXE 同目录。
 客户端配置、日志和私钥默认保存在当前用户的 `%APPDATA%\TunnelClient\`。登录页需要的本机账号、密码和实际面板 URL 可在该目录的 `dashboard-access.txt` 查看，请勿转发。首次从默认桌面配置自动打开浏览器时支持一次性本机登录。
 
 再次启动会检测已有实例并打开现有面板。不要只复制 EXE；必须保留同目录的 `wintun.dll`。
+
+#### Windows 全局 IPv4 试用
+
+**仅在能直接操作的测试机上试用，请勿通过远程桌面开启。** 默认模式仍为应用代理。Windows 全局模式对整机生效，局域网、其他 VPN、入站服务和远程管理都可能受阻。需要保持这些连接时使用应用代理。操作与退出步骤见[客户端使用说明](../docs/user-guide/getting-started.md#试用-windows-全局-ipv4)。
+
+- 客户端需要管理员权限、Wintun 和可用的 Windows 基本筛选引擎（BFE）。TCP 控制连接和 WireGuard UDP 端点都须使用可达的 IPv4 地址。域名须能解析到合适的 IPv4。若控制连接实际走 IPv6，当前全局策略会拒绝应用。
+- Linux 服务端需具备可用的 IPv4 转发、NAT 或等效出口路由，防火墙允许目标流量与 DNS。客户端 `wireguardDnsServers` 接受 1 至 4 个隧道内可达的 IPv4 DNS 地址，默认 `1.1.1.1` 和 `1.0.0.1`。不要填本机回环、控制服务器或 WireGuard 端点的直连地址。
+- 完成 WireGuard 握手后，客户端安装 WFP 动态规则，再配置 Wintun 路由、优先级、MTU 和 DNS。常规 IPv4 经隧道转发，非回环 IPv6 和隧道外的普通连接被阻断。例外包括本机回环、DHCPv4 和 Tunnel 程序到指定控制与 VPN 端点的连接。其他应用直连相同服务器 IP 也可能被阻断。系统防火墙的拒绝规则仍然有效。
+- 策略约束常规 TCP/UDP 53 查询。浏览器可能自行选择加密 DNS，上游是否符合要求需另行验证。首次握手前没有全局断线保护。正常断开或退出会按相反顺序清理策略，WFP 动态规则随会话或进程退出释放。进程退出后不提供持续阻断。启用全局模式后，下次以管理员身份启动时还会尝试自动连接。试用结束后先点「断开 VPN」关闭自动连接。实机验收应包括出口、DNS、IPv6、断网、重启、网络切换和退出恢复。
 
 ### macOS（管理员授权原型）
 
@@ -350,8 +368,8 @@ sudo bash ./install-client-linux.sh ./tunnel-client
 tunnel-client -desktop
 ```
 
-安装脚本只给客户端二进制授予 `CAP_NET_ADMIN`，配置和私钥保存在当前用户的
-`~/.config/TunnelClient/`。日常启动不需要 sudo；替换二进制升级后重新运行安装脚本，
+安装脚本给客户端二进制授予 `CAP_NET_ADMIN` 和 `CAP_NET_RAW`，配置和私钥保存在当前用户的
+`~/.config/TunnelClient/`。应用代理日常启动不需要 sudo，全局模式需要 root 权限。替换二进制升级后重新运行安装脚本，
 以恢复 Linux file capability。可用 `TUNNEL_HOME` 覆盖用户数据目录。
 
 需要后台常驻时，使用仓库提供的 `deploy/tunnel-client.service`。它以专用 `tunnel`
@@ -586,15 +604,22 @@ DNS 上把 `*.example.com` 解析到服务端公网 IP 即可。
 
 ### 升级
 
+安排可中断服务的维护窗口。运行 WireGuard 的服务器按以下顺序操作。
+
+1. 核对 systemd 的工作目录和配置路径，记录现用二进制版本及校验值。用 `sudo systemctl stop tunnel-server` 停服，确认进程退出。
+2. 备份原二进制、`server.json` 和实际配置路径指向的文件，包括 `controlTLSCertPath`、`controlTLSKeyPath`、`wireguardPrivateKeyPath`、`wireguardStatePath`。相对路径按服务的工作目录解析。保留属主与权限，限制备份读取权限。若旧配置无持久化状态文件，先评估重新注册设备的影响。
+3. 核对 `wireguardIPv4Pool`、`wireguardIPv6Pool`、`wireguardIPv4Address` 和 `wireguardIPv6Address`。分配器会保留服务端网关，排除适用的 IPv4 网络地址和广播地址。已启用 WireGuard 时，如果未撤销设备地址重复、超出相应地址池或占用了网关、保留地址，服务端会在修改内核网卡前拒绝启动。请依据日志中的设备 ID 和地址检查备份与配置，修正错误配置或安排地址迁移。不要删除状态文件或随意替换密钥。
+4. 备份和检查完成后替换二进制。示例使用 `tools/pack` 生成的 Linux amd64 服务端文件名。
+
 ```bash
-sudo systemctl stop tunnel-server
 sudo cp tunnel-server-linux-amd64 /opt/tunnel/tunnel-server
 sudo systemctl start tunnel-server
+sudo systemctl status tunnel-server --no-pager
 ```
 
-配置文件不会被覆盖，令牌保持不变，客户端重连后自动恢复全部隧道。
+确认设备状态、双方近期握手、代理出口、DNS 和服务分享可用。自动分配的分享端口可能改变。若启动失败，停止服务，保留故障现场并核对日志。回退前检查升级后新增的撤销、密钥轮换或注册，避免恢复旧状态重新授权已撤销设备。
 
-客户端升级直接替换二进制/`.app`，配置在数据目录里，不受影响。
+客户端先断开 VPN 并退出进程，保留数据目录再替换完整客户端包。Windows 保留同一账户和配套 Wintun，Linux 重新执行安装脚本，重连时使用已有设备身份。
 
 ### 面板改配置
 

@@ -56,15 +56,14 @@ build_target() {
     test -s "${package_dir}/wintun.dll"
     cp "${root_dir}/deploy/run-client-as-admin.ps1" "${package_dir}/run-client-as-admin.ps1"
     cp "${root_dir}/deploy/run-client-as-admin.cmd" "${package_dir}/run-client-as-admin.cmd"
-    if [[ -f /usr/share/common-licenses/GPL-2 ]]; then
-      cp /usr/share/common-licenses/GPL-2 "${package_dir}/WINTUN-COPYING"
-    fi
+    cp "${stage_dir}/wintun/wintun/LICENSE.txt" "${package_dir}/WINTUN-COPYING"
+    test -s "${package_dir}/WINTUN-COPYING"
     cat > "${package_dir}/WINTUN-NOTICE.txt" <<EOF
 Wintun ${WINTUN_VERSION}
 Upstream: https://www.wintun.net/
 Source: https://git.zx2c4.com/wintun/
 Archive SHA-256: ${WINTUN_SHA256}
-License: GPL-2.0-only (see WINTUN-COPYING)
+Prebuilt Binaries License: see WINTUN-COPYING from the verified upstream archive
 EOF
   fi
 
