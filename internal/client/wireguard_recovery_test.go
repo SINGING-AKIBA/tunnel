@@ -233,7 +233,10 @@ func TestWindowsGlobalCapability(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), `"global"`) || c.Config().WireGuardMode != "app-proxy" {
 		t.Fatal("Windows 应提供全局选项并默认使用应用代理")
 	}
-	if err := c.store.Update(func(cfg *config.ClientConfig) { cfg.WireGuardMode = "global" }); err != nil {
+	if err := c.store.Update(func(cfg *config.ClientConfig) {
+		cfg.WireGuardMode = "global"
+		cfg.WireGuardWindowsGlobalConfirmed = true
+	}); err != nil {
 		t.Fatal(err)
 	}
 	c.newWireGuardBackend = func(string) (wireguard.ClientBackend, error) { return nil, errors.New("backend") }
@@ -241,6 +244,28 @@ func TestWindowsGlobalCapability(t *testing.T) {
 	if err == nil || (!hasAdminPrivileges() && !strings.Contains(err.Error(), "管理员")) ||
 		(hasAdminPrivileges() && err.Error() != "backend") {
 		t.Fatalf("全局模式权限判断不符合预期: %v", err)
+	}
+}
+
+func TestStopAutomaticVPNWhileOfflineOrPending(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		c := newWireGuardTestClient(t)
+		if err := c.store.Update(func(cfg *config.ClientConfig) {
+			cfg.WireGuardDeviceToken = "existing-device"
+			cfg.WireGuardApprovalPending = pending
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !c.WireGuardStatus().AutoConnect {
+			t.Fatal("missing automatic connection status")
+		}
+		rec := httptest.NewRecorder()
+		NewDashboard(c).handleWireGuardDisconnect(rec, httptest.NewRequest(http.MethodPost, "/api/wireguard/disconnect", nil))
+		cfg := c.Config()
+		if rec.Code != http.StatusOK || c.WireGuardStatus().AutoConnect || cfg.WireGuardAutoConnect ||
+			cfg.WireGuardDeviceToken != "existing-device" || cfg.WireGuardApprovalPending != pending {
+			t.Fatalf("failed to cancel automatic connection while preserving registration, pending=%t", pending)
+		}
 	}
 }
 
@@ -261,6 +286,11 @@ func TestWindowsGlobalUpgradeRequiresConfirmation(t *testing.T) {
 		return nil, nil
 	}
 	old := c.Config()
+	rec := httptest.NewRecorder()
+	NewDashboard(c).handleWireGuardConnect(rec, httptest.NewRequest(http.MethodPost, "/api/wireguard/connect", nil))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "确认") {
+		t.Fatal("直接调用连接接口不应跳过全局确认")
+	}
 	c.autoConnectWireGuard(t.Context(), old)
 	if !strings.Contains(c.WireGuardStatus().LastError, "确认") {
 		t.Fatal("missing confirmation prompt")

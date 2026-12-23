@@ -45,6 +45,7 @@ var errWireGuardRateLimited = errors.New("wireguard authentication rate limited"
 var ErrWireGuardApprovalPending = errors.New("设备等待管理员批准")
 var errWireGuardEnrollmentNeedsInput = errors.New("WireGuard 注册需要处理")
 var errWireGuardNeedsElevation = errors.New("请以管理员或 root 权限重新启动客户端")
+var errWindowsGlobalConfirmation = errors.New("升级后首次使用 Windows 全局代理，请在面板重新点击连接并确认对整机网络的影响")
 
 // Client 客户端实例。
 type Client struct {
@@ -172,6 +173,7 @@ func closeWireGuardBackend(backend wireguard.ClientBackend) error {
 // WireGuardStatus 是客户端面板展示用的本地 WireGuard 状态。
 type WireGuardStatus struct {
 	Enabled        bool                  `json:"enabled"`
+	AutoConnect    bool                  `json:"autoConnect"`
 	State          wireguard.ClientState `json:"state"`
 	Interface      string                `json:"interface"`
 	Mode           string                `json:"mode"`
@@ -239,6 +241,7 @@ func (c *Client) WireGuardStatus() WireGuardStatus {
 	proxySOCKS5, proxyHTTP := wireGuardProxyAddresses(cfg)
 	status := WireGuardStatus{
 		Enabled:     cfg.WireGuardEnabled,
+		AutoConnect: cfg.WireGuardAutoConnect,
 		State:       state,
 		Interface:   cfg.WireGuardInterface,
 		Mode:        mode,
@@ -331,16 +334,11 @@ func (c *Client) autoConnectWireGuard(ctx context.Context, authorized config.Cli
 			c.wireguardOpMu.Unlock()
 			return
 		}
-		// 旧版 Windows 允许保存 global，但没有实现。仅凭旧配置不能在升级时改变整机网络。
-		if runtime.GOOS == "windows" && strings.TrimSpace(cfg.WireGuardMode) == "global" && !cfg.WireGuardWindowsGlobalConfirmed {
-			c.setWireGuardError(errors.New("升级后首次使用 Windows 全局代理，请在面板重新点击连接并确认对整机网络的影响"))
-			c.wireguardOpMu.Unlock()
-			return
-		}
 		err := c.connectWireGuardLocked(ctx, cfg)
 		pendingRestore := err != nil && c.hasPendingWireGuardRestore()
 		c.wireguardOpMu.Unlock()
-		if err == nil || ctx.Err() != nil || errors.Is(err, errWireGuardNeedsElevation) || pendingRestore {
+		if err == nil || ctx.Err() != nil || errors.Is(err, errWireGuardNeedsElevation) ||
+			errors.Is(err, errWindowsGlobalConfirmation) || pendingRestore {
 			return
 		}
 		delay := reconnectDelay(attempt, err)
@@ -399,6 +397,11 @@ func (c *Client) connectWireGuardLocked(ctx context.Context, cfg config.ClientCo
 		err := fmt.Errorf("当前平台 %s 尚未实现全局代理；请先使用应用代理模式", runtime.GOOS)
 		c.setWireGuardError(err)
 		return err
+	}
+	// 旧版 Windows 允许保存 global。自动连接和面板直接连接都需要先确认。
+	if runtime.GOOS == "windows" && mode == "global" && !cfg.WireGuardWindowsGlobalConfirmed {
+		c.setWireGuardError(errWindowsGlobalConfirmation)
+		return errWindowsGlobalConfirmation
 	}
 	if mode == "global" && !hasAdminPrivileges() {
 		err := fmt.Errorf("全局代理需要配置系统 DNS、默认路由和 Kill Switch，%w", errWireGuardNeedsElevation)

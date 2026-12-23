@@ -1071,23 +1071,25 @@
     next.textContent = !ready ? '连接成功后，这里会显示下一步。'
       : global ? 'IPv4 全局代理已开启，无需单独设置应用。请验证实际访问，切换网络前先断开 VPN。'
       : '打开应用的「网络」或「代理」设置，选择手动代理。下面两种任选一种。若地址和端口分开填写，冒号后面的数字就是端口。';
-    disconnectBtn.hidden = !vpn.cleanupPending && !['connecting', 'reconnecting', 'connected'].includes(vpn.state) &&
-      !(configBaseline.wireguardAutoConnect && vpn.state === 'error');
+    const autoConnect = vpn.autoConnect ?? configBaseline.wireguardAutoConnect;
+    const canStopRetry = autoConnect && (server.enrolled || vpn.state === 'error');
+    disconnectBtn.hidden = !vpn.cleanupPending && !canStopRetry && !['connecting', 'reconnecting', 'connected'].includes(vpn.state);
     connectBtn.disabled = !!capabilities.needsElevation || vpnBusy || !configLoaded;
     if (vpnBusy) return;
     if (!ready) editingVPN = false;
     editVPN.hidden = !ready;
     showVPNFields(!ready || editingVPN);
     document.getElementById('vpnTitle').textContent = ready ? '1　VPN 已连接' : '1　连接服务器';
-    const waiting = configBaseline.wireguardAutoConnect && !ready;
+    const waiting = autoConnect && !ready;
     const reason = ['retrying', 'disconnected'].includes(server.status) && server.lastError;
     const failedChange = ready && vpn.lastError;
     let text = '';
     if (vpn.cleanupPending) text = 'VPN 网络设置尚未恢复，请再次点击「断开 VPN」重试。';
+    else if (pending && !autoConnect) text = '等待管理员批准。VPN 自动连接已关闭，批准后请手动连接。';
     else if (pending) text = server.wireguardOnly
       ? '已注册，等待管理员批准。客户端每 30 秒自动重试，无需再次扫码。'
       : '已注册，等待管理员批准。为保持服务分享在线，批准后请再次点击连接。';
-    else if (failedChange) text = '连接设置未生效，当前仍使用' + (global ? '全局代理' : '应用代理') + '。' + vpn.lastError;
+    else if (failedChange) text = '当前仍使用' + (global ? '全局代理' : '应用代理') + '。' + vpn.lastError;
     else if (ready) text = global ? 'VPN 已握手，全局 IPv4 代理已开启。' : 'VPN 已握手。请继续设置应用，其他应用的网络不会改变。';
     else if (vpn.state === 'reconnecting') text = vpn.lastError || '正在等待 VPN 重新握手。';
     else if (waiting && reason) text = guide.connectionIssue(reason);
