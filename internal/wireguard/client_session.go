@@ -69,10 +69,16 @@ func (s *ClientSession) Connect(ctx context.Context, clientConfig ClientConfig, 
 		return err
 	}
 	if s.network != nil {
-		if err := s.network.Apply(ctx, *plan); err != nil {
-			return errors.Join(fmt.Errorf("apply global network policy: %w", err), s.disconnectLocked(context.Background(), false))
+		var err error
+		s.applied, err = s.network.apply(ctx, *plan)
+		if err != nil {
+			err = fmt.Errorf("apply global network policy: %w", err)
+			if s.applied {
+				s.restoreErr = err
+				return err
+			}
+			return errors.Join(err, s.disconnectLocked(context.Background(), false))
 		}
-		s.applied = true
 	}
 
 	if starter, ok := s.proxy.(interface{ Start() error }); ok {

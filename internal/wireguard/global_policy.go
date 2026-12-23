@@ -115,6 +115,8 @@ type NetworkSnapshot interface {
 }
 
 type NetworkBackend interface {
+	// If setup fails and rollback is incomplete, return the remaining snapshot
+	// alongside the error so the caller can retry Restore on the same interface.
 	Apply(context.Context, GlobalPlan) (NetworkSnapshot, error)
 }
 
@@ -132,17 +134,21 @@ func NewGlobalManager(backend NetworkBackend) (*GlobalManager, error) {
 }
 
 func (m *GlobalManager) Apply(ctx context.Context, plan GlobalPlan) error {
+	_, err := m.apply(ctx, plan)
+	return err
+}
+
+// apply reports whether this invocation installed a snapshot. A rejected
+// second caller must never take ownership of another session's cleanup.
+func (m *GlobalManager) apply(ctx context.Context, plan GlobalPlan) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.snapshot != nil {
-		return errors.New("global network policy is already applied")
+		return false, errors.New("global network policy is already applied")
 	}
 	snapshot, err := m.backend.Apply(ctx, plan)
-	if err != nil {
-		return err
-	}
 	m.snapshot = snapshot
-	return nil
+	return snapshot != nil, err
 }
 
 func (m *GlobalManager) Restore(ctx context.Context) error {

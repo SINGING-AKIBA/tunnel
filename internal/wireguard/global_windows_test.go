@@ -157,6 +157,9 @@ func TestWindowsGlobalRollback(t *testing.T) {
 		if (err != nil) != (fail >= 0) {
 			t.Fatal("unexpected result", err)
 		}
+		if err != nil && snapshot != nil {
+			t.Fatal("successful rollback should not retain the network snapshot")
+		}
 		if err == nil {
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
@@ -170,6 +173,77 @@ func TestWindowsGlobalRollback(t *testing.T) {
 		if len(live) > 0 {
 			t.Errorf("step %d left %+v", fail, live)
 		}
+	}
+}
+
+type windowsTestSteps []windowsStep
+
+func (steps windowsTestSteps) Apply(ctx context.Context, _ GlobalPlan) (NetworkSnapshot, error) {
+	return applyWindowsSteps(ctx, steps)
+}
+
+func TestWindowsGlobalFailedApplyRetainsUnfinishedCleanup(t *testing.T) {
+	for _, stage := range []string{"previous step", "partial step", "canceled"} {
+		t.Run(stage, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			applyErr := errors.New("install failed")
+			restoreErr := errors.New("restore failed")
+			released, attempts := 0, 0
+			undo := func() error {
+				attempts++
+				if attempts <= 2 {
+					return restoreErr
+				}
+				return nil
+			}
+			steps := windowsTestSteps{
+				func() (func() error, error) {
+					return func() error { released++; return nil }, nil
+				},
+				func() (func() error, error) {
+					switch stage {
+					case "partial step":
+						return undo, applyErr
+					case "canceled":
+						cancel()
+						applyErr = context.Canceled
+					}
+					return undo, nil
+				},
+			}
+			if stage == "previous step" {
+				steps = append(steps, func() (func() error, error) { return nil, applyErr })
+			}
+			manager, err := NewGlobalManager(steps)
+			if err != nil {
+				t.Fatal(err)
+			}
+			device := &globalFakeClientBackend{}
+			client, err := NewClient(device)
+			if err != nil {
+				t.Fatal(err)
+			}
+			session, err := NewClientSession(client, manager, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = session.Connect(ctx, ClientConfig{}, &GlobalPlan{})
+			if !errors.Is(err, applyErr) || !errors.Is(err, restoreErr) || !errors.Is(session.RestoreError(), restoreErr) {
+				t.Fatalf("lost apply or rollback error: connect=%v pending=%v", err, session.RestoreError())
+			}
+			if device.disconnects != 0 || attempts != 2 || released != 1 || manager.snapshot == nil {
+				t.Fatalf("premature cleanup: disconnects=%d attempts=%d released=%d", device.disconnects, attempts, released)
+			}
+			for range 2 {
+				if err := session.Close(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if device.disconnects != 1 || attempts != 3 || released != 1 || session.RestoreError() != nil || manager.snapshot != nil {
+				t.Fatalf("incomplete cleanup: disconnects=%d attempts=%d released=%d", device.disconnects, attempts, released)
+			}
+		})
 	}
 }
 

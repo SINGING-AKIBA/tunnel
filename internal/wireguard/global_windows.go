@@ -131,7 +131,7 @@ func (b *windowsGlobalBackend) Apply(ctx context.Context, p GlobalPlan) (Network
 	steps = append(steps, func() (func() error, error) {
 		undo := func() error { return setWindowsIPv4DNS(*guid, dns) }
 		if err := setWindowsIPv4DNS(*guid, p.DNSServers); err != nil {
-			return nil, errors.Join(fmt.Errorf("设置 Wintun DNS: %w", err), undo())
+			return undo, fmt.Errorf("设置 Wintun DNS: %w", err)
 		}
 		return undo, nil
 	})
@@ -157,6 +157,7 @@ func setWindowsIPv4DNS(guid windows.GUID, servers []netip.Addr) error {
 	})
 }
 
+// 部分生效后失败的步骤也要返回 undo，交给同一份快照回滚。
 type windowsStep func() (undo func() error, err error)
 type windowsGlobalSnapshot struct {
 	mu   sync.Mutex
@@ -165,18 +166,24 @@ type windowsGlobalSnapshot struct {
 
 func applyWindowsSteps(ctx context.Context, steps []windowsStep) (NetworkSnapshot, error) {
 	s := &windowsGlobalSnapshot{}
+	rollback := func(cause error) (NetworkSnapshot, error) {
+		if err := s.Restore(context.Background()); err != nil {
+			return s, errors.Join(cause, fmt.Errorf("恢复 Windows 网络设置失败: %w", err))
+		}
+		return nil, cause
+	}
 	for _, step := range steps {
 		if err := ctx.Err(); err != nil {
-			return nil, errors.Join(err, s.Restore(context.Background()))
+			return rollback(err)
 		}
 		undo, err := step()
-		if err != nil {
-			return nil, errors.Join(err, s.Restore(context.Background()))
-		}
 		s.undo = append(s.undo, undo)
+		if err != nil {
+			return rollback(err)
+		}
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, errors.Join(err, s.Restore(context.Background()))
+		return rollback(err)
 	}
 	return s, nil
 }

@@ -3,10 +3,10 @@
 package wireguard
 
 import (
-	"errors"
 	"fmt"
 	"net/netip"
 	"os"
+	"sync"
 
 	"golang.org/x/sys/windows"
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
@@ -31,22 +31,29 @@ func protectWindowsTraffic(luid winipcfg.LUID, p GlobalPlan, control netip.AddrP
 	if err != nil {
 		return nil, fmt.Errorf("打开 WFP 动态会话失败，请检查管理员权限和 BFE 服务: %w", err)
 	}
+	// wf.Session.Close 即使出错也会清空句柄。保留首次错误，避免再次调用误报成功。
+	closeSession := sync.OnceValue(func() error {
+		if err := s.Close(); err != nil {
+			return fmt.Errorf("关闭 WFP 动态会话失败，请退出客户端以释放规则: %w", err)
+		}
+		return nil
+	})
 	layer := &wf.Sublayer{ID: wf.SublayerID(guid), Name: "Tunnel VPN", Weight: 0xffff}
 	if err = s.AddSublayer(layer); err != nil {
-		return nil, errors.Join(err, s.Close())
+		return closeSession, err
 	}
 	for _, r := range windowsGlobalRules(uint64(luid), appID, p, control) {
 		id, err := windows.GenerateGUID()
 		if err != nil {
-			return nil, errors.Join(err, s.Close())
+			return closeSession, err
 		}
 		r.ID = wf.RuleID(id)
 		r.Sublayer = layer.ID
 		if err = s.AddRule(r); err != nil {
-			return nil, errors.Join(fmt.Errorf("安装 WFP 规则 %s: %w", r.Name, err), s.Close())
+			return closeSession, fmt.Errorf("安装 WFP 规则 %s: %w", r.Name, err)
 		}
 	}
-	return s.Close, nil
+	return closeSession, nil
 }
 
 func windowsGlobalRules(luid uint64, appID string, p GlobalPlan, control netip.AddrPort) []*wf.Rule {
