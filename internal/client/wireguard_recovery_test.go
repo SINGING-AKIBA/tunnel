@@ -21,6 +21,61 @@ import (
 	"tunnel/internal/wireguard"
 )
 
+func TestDeviceReauthenticationPreservesPolicyOnTemporaryErrors(t *testing.T) {
+	c := newWireGuardTestClient(t)
+	if err := c.store.Update(func(cfg *config.ClientConfig) {
+		cfg.WireGuardDeviceToken = "registered-device"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	network := injectFakeWireGuardSession(c)
+	backend := &fakeWireGuardBackend{}
+	c.newWireGuardBackend = func(string) (wireguard.ClientBackend, error) { return backend, nil }
+	if err := c.ConnectWireGuard(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	defer c.DisconnectWireGuard(context.Background())
+	reject := func(code, reason string) error {
+		t.Helper()
+		conn, peer := net.Pipe()
+		defer conn.Close()
+		defer peer.Close()
+		done := make(chan error, 1)
+		go func() { done <- c.login(conn, c.Config()) }()
+		if err := peer.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := msg.ReadMsg(peer); err != nil {
+			t.Fatal(err)
+		}
+		if err := msg.WriteMsg(peer, &msg.Message{Type: msg.TypeLoginResp, ErrorCode: code, Error: reason}); err != nil {
+			t.Fatal(err)
+		}
+		return <-done
+	}
+	for _, reply := range []struct{ code, reason string }{
+		{msg.ErrorCodeWireGuardServerNotReady, "WireGuard 服务端数据面未启用"},
+		{msg.ErrorCodeWireGuardRateLimited, "rate limit reached"},
+		{"", "WireGuard 注册/设备认证尝试过多，请 20 秒后重试"},
+	} {
+		err := reject(reply.code, reply.reason)
+		if err == nil || reconnectDelay(1, err) != 30*time.Second {
+			t.Fatalf("expected slow retry on temporary failure, got %v", err)
+		}
+		status := c.WireGuardStatus()
+		if status.LastError != reply.reason || network.restoreCalls != 0 || backend.disconnectCalls != 0 {
+			t.Fatalf("temporary failure should retain network policy and report error, restore=%d disconnect=%d error=%q",
+				network.restoreCalls, backend.disconnectCalls, status.LastError)
+		}
+		if err := c.ConnectWireGuard(t.Context()); err != nil || c.WireGuardStatus().LastError != "" || network.applyCalls != 1 {
+			t.Fatalf("recovery should reuse policy and clear error, got %v", err)
+		}
+	}
+	if err := reject("", wireguard.ErrInvalidDeviceToken.Error()); err == nil || network.restoreCalls != 1 || backend.disconnectCalls != 1 {
+		t.Fatalf("rejected credentials must still close the session, got %v", err)
+	}
+}
+
 func TestEnrollmentKeepsExistingDeviceOnSameServer(t *testing.T) {
 	t.Setenv("TUNNEL_HOME", t.TempDir())
 	c := newWireGuardTestClient(t)

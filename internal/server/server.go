@@ -612,8 +612,9 @@ func (s *Server) handleLogin(conn net.Conn, m *msg.Message) {
 	if usesWireGuardCredential {
 		if allowed, wait := s.wireGuardAuthLimiter.allow(remoteIP); !allowed {
 			_ = msg.WriteMsg(conn, &msg.Message{
-				Type:  msg.TypeLoginResp,
-				Error: fmt.Sprintf("WireGuard 注册/设备认证尝试过多，请 %d 秒后重试", int(wait.Seconds())+1),
+				Type:      msg.TypeLoginResp,
+				Error:     fmt.Sprintf("WireGuard 注册/设备认证尝试过多，请 %d 秒后重试", int(wait.Seconds())+1),
+				ErrorCode: msg.ErrorCodeWireGuardRateLimited,
 			})
 			_ = conn.Close()
 			return

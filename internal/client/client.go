@@ -41,6 +41,7 @@ const (
 )
 
 var ErrWireGuardServerNotReady = errors.New("wireguard server data plane is not ready")
+var errWireGuardRateLimited = errors.New("wireguard authentication rate limited")
 var ErrWireGuardApprovalPending = errors.New("设备等待管理员批准")
 var errWireGuardEnrollmentNeedsInput = errors.New("WireGuard 注册需要处理")
 var errWireGuardNeedsElevation = errors.New("请以管理员或 root 权限重新启动客户端")
@@ -963,9 +964,8 @@ func reconnectDelay(retry int, err error) time.Duration {
 	if errors.Is(err, ErrWireGuardApprovalPending) {
 		return 30 * time.Second
 	}
-	if errors.Is(err, ErrWireGuardServerNotReady) {
-		// Server configuration failures are not credential failures. Poll slowly
-		// while the administrator enables the data plane, without retry storms.
+	if errors.Is(err, ErrWireGuardServerNotReady) || errors.Is(err, errWireGuardRateLimited) {
+		// Give the server time to recover before attempting authentication again.
 		return 30 * time.Second
 	}
 	delay := time.Duration(1<<minInt(retry, 5)) * time.Second
@@ -1126,6 +1126,21 @@ func (c *Client) login(conn net.Conn, cfg config.ClientConfig) error {
 		return errors.New("连接设置已更新，忽略旧服务器的登录响应")
 	}
 	if resp.Error != "" {
+		// 服务端尚未校验设备凭据。保留现有会话，避免重试期间撤销全局断线保护。
+		var temporary error
+		switch {
+		case resp.ErrorCode == msg.ErrorCodeWireGuardServerNotReady:
+			temporary = ErrWireGuardServerNotReady
+		case resp.ErrorCode == msg.ErrorCodeWireGuardRateLimited,
+			resp.ErrorCode == "" && strings.HasPrefix(resp.Error, "WireGuard 注册/设备认证尝试过多，"):
+			temporary = errWireGuardRateLimited
+		}
+		if temporary != nil {
+			if strings.TrimSpace(cfg.WireGuardDeviceToken) != "" {
+				c.setWireGuardError(errors.New(resp.Error))
+			}
+			return fmt.Errorf("%w: %s", temporary, resp.Error)
+		}
 		if strings.TrimSpace(cfg.WireGuardDeviceToken) != "" {
 			_ = c.store.Update(func(next *config.ClientConfig) {
 				next.WireGuardApprovalPending = false
@@ -1134,9 +1149,6 @@ func (c *Client) login(conn net.Conn, cfg config.ClientConfig) error {
 				log.Warnf("设备认证失败后清理本地 WireGuard 数据面失败: %v", disconnectErr)
 			}
 			c.setWireGuardError(errors.New(resp.Error))
-		}
-		if resp.ErrorCode == msg.ErrorCodeWireGuardServerNotReady {
-			return fmt.Errorf("%w: %s", ErrWireGuardServerNotReady, resp.Error)
 		}
 		if err := wireGuardEnrollmentRejection(enrollmentToken != "", resp.Error); err != nil {
 			return err
