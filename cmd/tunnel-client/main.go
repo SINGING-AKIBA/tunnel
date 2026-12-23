@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"tunnel/internal/client"
@@ -35,6 +36,22 @@ import (
 // 就只是静默跑在后台，既无窗口也无提示，看起来像「点了没反应」。
 // 因此打包版必须默认就是桌面模式（想关掉仍可传 -desktop=false）。
 var defaultDesktop = "false"
+
+func ensureDashboardCredentials(cfg *config.ClientConfig) (bool, error) {
+	missingUser := strings.TrimSpace(cfg.DashboardUser) == ""
+	if missingUser {
+		cfg.DashboardUser = config.DefaultClientConfig().DashboardUser
+	}
+	if cfg.DashboardPwd != "" {
+		return missingUser, nil
+	}
+	password, err := util.SecureRandomToken(8)
+	if err != nil {
+		return false, err
+	}
+	cfg.DashboardPwd = password
+	return true, nil
+}
 
 func main() {
 	var (
@@ -143,7 +160,7 @@ func main() {
 		cfg.DashboardPort = *dashPort
 		changed = true
 	}
-	if *dashUser != "" && *dashUser != cfg.DashboardUser {
+	if strings.TrimSpace(*dashUser) != "" && *dashUser != cfg.DashboardUser {
 		cfg.DashboardUser = *dashUser
 		changed = true
 	}
@@ -163,14 +180,14 @@ func main() {
 
 	cfg = store.Get()
 	firstDesktopLaunch = firstDesktopLaunch && cfg.DashboardPwd == ""
-	if cfg.DashboardPwd == "" {
-		cfg.DashboardPwd, err = util.SecureRandomToken(8)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "生成面板密码失败: %v\n", err)
-			os.Exit(1)
-		}
+	credentialsChanged, err := ensureDashboardCredentials(&cfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "生成面板密码失败: %v\n", err)
+		os.Exit(1)
+	}
+	if credentialsChanged {
 		if err := store.Set(cfg); err != nil {
-			fmt.Fprintf(os.Stderr, "保存面板密码失败: %v\n", err)
+			fmt.Fprintf(os.Stderr, "保存面板登录信息失败: %v\n", err)
 			os.Exit(1)
 		}
 	}

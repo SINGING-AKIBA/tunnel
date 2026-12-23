@@ -1036,6 +1036,10 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "面板端口非法"})
 			return
 		}
+		if strings.TrimSpace(incoming.DashboardUser) == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "面板用户名不能为空"})
+			return
+		}
 
 		// 只更新面板管理的连接设置，不把快照中的 Proxies 整体 Set 回去。
 		// 这样并发保存隧道时，配置更新不会覆盖刚写入的隧道列表。
