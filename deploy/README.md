@@ -73,7 +73,8 @@ sudo -u tunnel ./tunnel-server -gen-config -c /opt/tunnel/server.json
 `-gen-config server.json` 时 `server.json` 会被当成多余的位置参数忽略，
 结果是在当前目录生成配置。
 
-命令会打印随机生成的**面板密码**与**接入令牌**，请立刻记下：
+显式执行 `-gen-config` 成功后，命令会显示新生成的**面板密码**与**接入令牌**。
+请在受信任的终端运行并妥善保管凭据，避免将输出写入系统日志或流水线日志。
 
 ```
 已生成默认服务端配置: /opt/tunnel/server.json
@@ -81,10 +82,10 @@ sudo -u tunnel ./tunnel-server -gen-config -c /opt/tunnel/server.json
   客户端接入令牌 xxxxxxxxxxxxxxxxxxxxxx
 ```
 
-> 配置已存在时该命令拒绝覆盖。令牌一旦被换掉，所有已接入的客户端都会连不上。
+> 配置已存在时该命令拒绝覆盖。更换全局令牌后，使用它的反向隧道客户端需要同步更新。普通 VPN 用户通过邀请码注册，无需全局令牌。
 >
 > **凭据轮换要求：** 仓库历史版本曾提交过运行配置，相关 Token 和面板密码应视为已泄露。
-> 升级部署前必须在服务端重新生成并设置新的接入令牌与面板密码，同时更新所有客户端的 Token；
+> 旧版本还会将全局令牌写入启动日志。升级部署前必须在服务端重新生成并设置新的接入令牌与面板密码，同时更新使用该令牌的客户端。
 > 不要复用旧值。仅从当前分支删除配置文件不能清除 Git 历史中的旧凭据，且本项目不以改写 Git 历史替代凭据轮换。
 
 ### 3. 配置文件
@@ -212,7 +213,7 @@ journalctl -u tunnel-server -n 50 --no-pager
 }
 ```
 
-服务端启动时会保存并修改 forwarding sysctl，安装 nftables masquerade 规则；服务端退出时按快照恢复 sysctl 并删除 Tunnel 创建的 NAT 表。NAT backend 使用固定参数和校验后的接口/CIDR，不通过 shell 拼接执行。启用前确认系统已安装 `nft`，服务进程拥有 root 或 `CAP_NET_ADMIN`。IPv6 默认保持关闭，开启前必须同时验证上游路由、DNS 和 Kill Switch。
+服务端启动时会检查转发开关，仅在尚未开启时修改相应 sysctl，并安装 nftables masquerade 规则。正常退出时只还原本次改动过的 sysctl，并删除 Tunnel 创建的 NAT 表。NAT backend 使用固定参数和校验后的接口/CIDR，不通过 shell 拼接执行。启用前确认系统已安装 `nft`，服务进程拥有 root 或 `CAP_NET_ADMIN`。IPv6 默认保持关闭，开启前必须同时验证上游路由、DNS 和 Kill Switch。
 
 ### 4. systemd 托管
 
@@ -224,6 +225,9 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now tunnel-server
 journalctl -u tunnel-server -n 20
 ```
+
+服务首次启动时会自动生成缺失的全局令牌和面板密码，保存到 `/opt/tunnel/server.json`。
+首次启动及重启日志均不显示凭据。管理员可在受信任的终端查看配置文件中的 `token` 和 `dashboardPwd`，请勿分享整个配置文件。
 
 单元里 `Restart=always` + `RestartSec=3`，崩溃会自动拉起。配置文件解析失败时
 程序会把坏文件留档为 `.bad` 并回落默认配置，不会陷入每 3 秒一次的崩溃循环。

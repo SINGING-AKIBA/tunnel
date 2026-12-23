@@ -281,7 +281,7 @@ func banner(cfg config.ServerConfig, panelURL string) {
 	fmt.Printf(" Tunnel Server v%s\n", server.Version)
 	fmt.Printf(" 客户端接入  %s:%d   （所有隧道流量复用此端口）\n", cfg.BindAddr, cfg.BindPort)
 	fmt.Printf(" 管理面板    %s\n", panelURL)
-	fmt.Printf(" 接入令牌    %s\n", cfg.Token)
+	fmt.Println(" 接入令牌和面板密码请在服务端配置文件中查看")
 	if cfg.WireGuardInterface == "" {
 		fmt.Println(" WireGuard 数据面 未启用（当前普通用户邀请码注册不可用）")
 	} else {

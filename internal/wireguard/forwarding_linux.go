@@ -56,15 +56,21 @@ func (f *LinuxForwarding) Apply(ctx context.Context, enableIPv6 bool) (NetworkSn
 		}
 		previous[path] = value
 	}
+	// 容器可能只允许读取宿主预设的转发开关，只恢复本次确实改动的项。
+	changed := &sysctlSnapshot{store: f.store, values: make(map[string]string, len(paths))}
 	for _, path := range paths {
-		if err := f.store.Write(path, "1"); err != nil {
-			for restorePath, restoreValue := range previous {
-				_ = f.store.Write(restorePath, restoreValue)
-			}
-			return nil, fmt.Errorf("enable forwarding sysctl %s: %w", path, err)
+		if previous[path] == "1" {
+			continue
 		}
+		if err := f.store.Write(path, "1"); err != nil {
+			return nil, errors.Join(
+				fmt.Errorf("enable forwarding sysctl %s: %w", path, err),
+				changed.Restore(context.Background()),
+			)
+		}
+		changed.values[path] = previous[path]
 	}
-	return &sysctlSnapshot{store: f.store, values: previous}, nil
+	return changed, nil
 }
 
 type sysctlSnapshot struct {

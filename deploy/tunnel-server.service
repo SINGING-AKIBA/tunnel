@@ -6,7 +6,10 @@
 #   sudo cp tunnel-server-linux-amd64 /opt/tunnel/tunnel-server
 #   sudo cp tunnel-server.service /etc/systemd/system/
 #   sudo systemctl daemon-reload && sudo systemctl enable --now tunnel-server
-#   journalctl -u tunnel-server -n 20    # 首启会打印随机生成的接入令牌，客户端要用它
+#   journalctl -u tunnel-server -n 20    # 查看启动状态和监听地址
+#
+# 首次启动会将缺失的接入令牌和面板密码写入 /opt/tunnel/server.json。
+# 请在受信任的终端查看该文件。服务日志不显示凭据，普通 VPN 用户无需全局令牌。
 #
 # 默认配置只监听 7000（客户端接入）与 7500（管理面板，仅 127.0.0.1）。
 # 面板要对外访问时，改 server.json 的 dashboardAddr，并自行加认证/防火墙。
