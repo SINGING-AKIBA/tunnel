@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -231,10 +232,10 @@ func TestWireGuardAutoRetryRespectsDisconnect(t *testing.T) {
 	for _, disconnect := range []bool{false, true} {
 		c := newWireGuardTestClient(t)
 		injectFakeWireGuardSession(c)
-		calls := 0
+		// synctest.Wait 能等到本次尝试结束，但推进虚拟时间不会同步下一次写入。
+		var calls atomic.Int32
 		c.newWireGuardBackend = func(string) (wireguard.ClientBackend, error) {
-			calls++
-			if calls == 1 {
+			if calls.Add(1) == 1 {
 				return nil, errors.New("temporary failure")
 			}
 			return &fakeWireGuardBackend{}, nil
@@ -244,7 +245,7 @@ func TestWireGuardAutoRetryRespectsDisconnect(t *testing.T) {
 			defer cancel()
 			go c.autoConnectWireGuard(ctx, c.Config())
 			synctest.Wait()
-			if calls != 1 {
+			if calls.Load() != 1 {
 				t.Fatal("应立即尝试建立数据面")
 			}
 			if disconnect {
@@ -256,8 +257,9 @@ func TestWireGuardAutoRetryRespectsDisconnect(t *testing.T) {
 			}
 			time.Sleep(4 * time.Second)
 			synctest.Wait()
-			if disconnect && calls != 1 || !disconnect && (calls != 2 || c.WireGuardStatus().State != wireguard.ClientConnected) {
-				t.Fatalf("主动断开=%v，连接尝试次数=%d", disconnect, calls)
+			attempts := calls.Load()
+			if disconnect && attempts != 1 || !disconnect && (attempts != 2 || c.WireGuardStatus().State != wireguard.ClientConnected) {
+				t.Fatalf("主动断开=%v，连接尝试次数=%d", disconnect, attempts)
 			}
 			if err := c.DisconnectWireGuard(context.Background()); err != nil {
 				t.Fatal(err)
