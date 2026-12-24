@@ -8,9 +8,8 @@
 //	tunnel-server -gen-config -c server.json  # 生成默认配置（随机口令）后退出，已存在则不覆盖
 //	tunnel-server -setup-wireguard -c server.json -wireguard-host vpn.example.com # 为现有配置启用 WireGuard
 //
-// 注意：-gen-config 是布尔开关，配置文件路径要用 -c 指定。
-// 写成「-gen-config server.json」时 server.json 只会被当成多余的位置参数忽略掉，
-// 结果是在当前目录生成/覆盖 server.json。
+//	tunnel-server install                     # Linux 安装并启用 systemd 服务
+//	tunnel-server start|stop|restart|status   # 管理已安装的服务
 package main
 
 import (
@@ -32,6 +31,10 @@ import (
 )
 
 func main() {
+	flag.Usage = func() {
+		fmt.Fprintln(flag.CommandLine.Output(), "用法: tunnel-server [选项]\nLinux 服务管理: tunnel-server install|start|stop|restart|status")
+		flag.PrintDefaults()
+	}
 	var (
 		configPath     = flag.String("c", "server.json", "配置文件路径")
 		genConfig      = flag.Bool("gen-config", false, "生成默认配置文件后退出")
@@ -45,6 +48,19 @@ func main() {
 		logLevel       = flag.String("log-level", "", "日志级别 debug/info/warn/error")
 	)
 	flag.Parse()
+	if flag.NArg() != 0 {
+		if len(os.Args) != 2 {
+			flag.Usage()
+			os.Exit(2)
+		}
+		switch flag.Arg(0) {
+		case "install", "start", "stop", "restart", "status":
+			os.Exit(serviceCommand(flag.Arg(0)))
+		default:
+			flag.Usage()
+			os.Exit(2)
+		}
+	}
 	if *wireguardHost != "" && !*genConfig && !*setupWireGuard {
 		fmt.Fprintln(os.Stderr, "-wireguard-host 需要与 -gen-config 或 -setup-wireguard 一起使用")
 		os.Exit(2)

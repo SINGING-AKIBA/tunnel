@@ -53,6 +53,27 @@ Linux 包含 CAP_NET_ADMIN 安装脚本与 systemd unit，macOS 包含管理员�
 
 ## 二、部署服务端（Linux）
 
+### 使用内置命令管理 systemd 服务
+
+在运行 systemd 的 Linux 上，将对应架构的程序命名为 `tunnel-server`。若已有前台运行的服务，先正常停止旧进程并备份配置和密钥。以下命令可在解压目录中执行。
+
+```bash
+chmod +x ./tunnel-server
+sudo ./tunnel-server install
+sudo ./tunnel-server start
+./tunnel-server status
+# sudo ./tunnel-server restart
+# sudo ./tunnel-server stop
+```
+
+最后两行是按需执行的管理操作。安装会创建缺失的 `tunnel` 系统账户，将程序安装到 `/opt/tunnel/tunnel-server`，注册 `tunnel-server.service` 并启用开机自启。安装不会启动或重启进程。重复执行 `install` 会更新程序，保留已有的服务单元、配置和密钥。自定义单元请核对 `ExecStart`。
+
+安装时，若 `/opt/tunnel` 归 root 所有，安装程序会把该目录的所有者和组改为 `tunnel:tunnel`。目录内已有数据文件的属主和权限保持不变。
+
+默认使用 `/opt/tunnel/server.json`。若迁移旧服务，请在首次启动前妥善迁移配置、证书、私钥和设备状态，并确认 `tunnel` 用户可读写数据目录。安装命令不会导入当前目录里的配置。新部署可直接启动以生成默认配置，或在启动前按下文生成 VPN 配置。
+
+管理命令单独使用，`status` 返回 systemctl 的退出码。停止或重启会中断当前客户端连接。无参数运行仍以前台模式启动。下文提供手动部署步骤。
+
 ### 1. 上传与授权
 
 ```bash
@@ -69,9 +90,7 @@ cd /opt/tunnel
 sudo -u tunnel ./tunnel-server -gen-config -c /opt/tunnel/server.json
 ```
 
-注意 `-gen-config` 是布尔开关，配置路径必须用 `-c` 指定。写成
-`-gen-config server.json` 时 `server.json` 会被当成多余的位置参数忽略，
-结果是在当前目录生成配置。
+注意 `-gen-config` 是布尔开关，配置路径必须用 `-c` 指定。多余的位置参数会被拒绝。
 
 显式执行 `-gen-config` 成功后，命令会显示新生成的**面板密码**与**接入令牌**。
 请在受信任的终端运行并妥善保管凭据，避免将输出写入系统日志或流水线日志。

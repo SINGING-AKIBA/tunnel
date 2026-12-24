@@ -1,6 +1,7 @@
 # Tunnel 服务端 systemd 单元
 #
-# 安装：
+# 内置安装命令：sudo ./tunnel-server install，然后 sudo ./tunnel-server start
+# 手动安装：
 #   sudo useradd -r -s /usr/sbin/nologin tunnel
 #   sudo mkdir -p /opt/tunnel && sudo chown tunnel:tunnel /opt/tunnel
 #   sudo cp tunnel-server-linux-amd64 /opt/tunnel/tunnel-server

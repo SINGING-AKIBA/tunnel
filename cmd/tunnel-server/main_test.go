@@ -40,6 +40,19 @@ func runServerCommand(t *testing.T, path string, args ...string) (string, error)
 	return string(output), err
 }
 
+func TestServiceCommandRejectsMixedArguments(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.json")
+	for _, action := range []string{"start", "stop", "restart", "status", "install", "statuz"} {
+		out, err := runServerCommand(t, path, action)
+		if err == nil || !strings.Contains(out, "install|start|stop|restart|status") {
+			t.Fatalf("unexpected result for -c path %s: %v %s", action, err, out)
+		}
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("invalid command must not create server configuration")
+		}
+	}
+}
+
 func savedServerConfig(t *testing.T, path string) config.ServerConfig {
 	t.Helper()
 	store, err := config.NewStore(path, config.DefaultServerConfig)
