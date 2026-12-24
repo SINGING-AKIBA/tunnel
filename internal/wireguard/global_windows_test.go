@@ -11,7 +11,7 @@ import (
 	"slices"
 	"testing"
 
-	"inet.af/wf"
+	"github.com/tailscale/wf"
 )
 
 func windowsTestPlan(t *testing.T) GlobalPlan {

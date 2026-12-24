@@ -44,16 +44,28 @@ func TestClientConfigGetReturnsDeepSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Set(ClientConfig{Proxies: []*msg.ProxyConf{{Name: "ssh", Type: "tcp", LocalPort: 22}}}); err != nil {
+	dns := []string{"10.0.0.53"}
+	if err := store.Set(ClientConfig{
+		Proxies:             []*msg.ProxyConf{{Name: "ssh", Type: "tcp", LocalPort: 22}},
+		WireGuardDNSServers: dns,
+	}); err != nil {
 		t.Fatal(err)
 	}
 
+	dns[0] = "10.0.0.54"
 	snapshot := store.Get()
+	if len(snapshot.WireGuardDNSServers) != 1 || snapshot.WireGuardDNSServers[0] != "10.0.0.53" {
+		t.Fatal("修改 Set 入参影响了 Store 中的 DNS")
+	}
+	snapshot.WireGuardDNSServers[0] = "10.0.0.55"
 	snapshot.Proxies[0].Name = "mutated"
 	snapshot.Proxies[0].LocalPort = 9999
 	snapshot.Proxies[0] = nil
 
 	got := store.Get()
+	if len(got.WireGuardDNSServers) != 1 || got.WireGuardDNSServers[0] != "10.0.0.53" {
+		t.Fatal("修改 Get 快照影响了 Store 中的 DNS")
+	}
 	if len(got.Proxies) != 1 || got.Proxies[0] == nil {
 		t.Fatalf("快照修改影响了 Store 切片: %+v", got.Proxies)
 	}
@@ -69,6 +81,7 @@ func TestStoreUpdateFailureDoesNotCommitMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := store.Get()
+	beforeDNS := before.WireGuardDNSServers[0]
 	if err := os.Mkdir(path, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -76,11 +89,15 @@ func TestStoreUpdateFailureDoesNotCommitMemory(t *testing.T) {
 	err = store.Update(func(cfg *ClientConfig) {
 		cfg.ServerAddr = "changed.example.test"
 		cfg.ServerPort = 7001
+		cfg.WireGuardDNSServers[0] = "10.0.0.53"
 	})
 	if err == nil {
 		t.Fatal("目标路径无法替换为配置文件时，Update 必须返回持久化错误")
 	}
 	after := store.Get()
+	if after.WireGuardDNSServers[0] != beforeDNS {
+		t.Fatal("落盘失败后 DNS 不应改变")
+	}
 	if after.ServerAddr != before.ServerAddr || after.ServerPort != before.ServerPort {
 		t.Fatalf("持久化失败后内存配置不应提交: before=%+v after=%+v", before, after)
 	}

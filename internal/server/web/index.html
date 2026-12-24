@@ -174,8 +174,10 @@
           <div class="form-grid">
             <label class="field"><span class="field__label">TCP 端口</span><input class="input input--mono" name="tcp" placeholder="例如 80,443" maxlength="120"></label>
             <label class="field"><span class="field__label">UDP 端口</span><input class="input input--mono" name="udp" placeholder="例如 443" maxlength="120"></label>
+            <label class="field"><span class="field__label">允许访问的 DNS（可选）</span><input class="input input--mono" name="dns" placeholder="与客户端的隧道 DNS 一致" maxlength="96" autocomplete="off" spellcheck="false"></label>
           </div>
-          <p class="field__hint" id="wgEgressStatus" aria-live="polite">正在读取放行设置。DNS、客户端 MTU 和应用协议能力不由此修改。</p>
+          <p class="field__hint">网页通常需要 TCP 80、443。DNS 只向指定的 1 至 4 个公网 IPv4 地址放行 UDP 和 TCP 53，用逗号分隔。留空并确认会移除本策略中的 DNS 放行。</p>
+          <p class="field__hint" id="wgEgressStatus" aria-live="polite">正在读取放行设置。</p>
           <button type="submit" class="btn btn--primary" disabled>预览并放行</button>
           <button type="button" class="btn btn--secondary" id="wgEgressRevoke" disabled>撤销托管放行</button>
         </form>

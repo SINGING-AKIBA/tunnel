@@ -11,9 +11,11 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -86,6 +88,7 @@ func (d *Dashboard) routes() {
 	d.mux.HandleFunc("/api/status", d.auth(d.handleStatus))
 	d.mux.HandleFunc("/api/diagnostics", d.auth(d.handleDiagnostics))
 	d.mux.HandleFunc("/api/wireguard/status", d.auth(d.handleWireGuardStatus))
+	d.mux.HandleFunc("/api/wireguard/check", d.auth(d.handleWireGuardCheck))
 	d.mux.HandleFunc("/api/wireguard/capabilities", d.auth(d.handleWireGuardCapabilities))
 	d.mux.HandleFunc("/api/wireguard/connect", d.auth(d.handleWireGuardConnect))
 	d.mux.HandleFunc("/api/wireguard/keygen", d.auth(d.handleWireGuardKeygen))
@@ -776,7 +779,7 @@ func clientConnectionSettingsChanged(before, after config.ClientConfig) bool {
 		before.WireGuardProxyHTTPAddr != after.WireGuardProxyHTTPAddr ||
 		before.WireGuardKillSwitch != after.WireGuardKillSwitch ||
 		before.WireGuardIPv6Policy != after.WireGuardIPv6Policy ||
-		len(before.WireGuardDNSServers) != len(after.WireGuardDNSServers) ||
+		!slices.Equal(before.WireGuardDNSServers, after.WireGuardDNSServers) ||
 		before.WireGuardInterface != after.WireGuardInterface ||
 		before.WireGuardPrivateKeyPath != after.WireGuardPrivateKeyPath ||
 		before.WireGuardServerKey != after.WireGuardServerKey ||
@@ -797,20 +800,43 @@ func clientConnectionSettingsChanged(before, after config.ClientConfig) bool {
 			return true
 		}
 	}
-	for i := range before.WireGuardDNSServers {
-		if before.WireGuardDNSServers[i] != after.WireGuardDNSServers[i] {
-			return true
-		}
-	}
 	return false
 }
 
 var errAlreadyEnrolled = errors.New("本机已在这台服务器注册。请留空邀请码，使用现有设备身份重新连接。")
+var errInvalidTunnelDNS = errors.New("隧道 DNS 配置无效")
+
+func normalizeTunnelDNS(values []string, mode, ipv6Policy string) ([]string, error) {
+	if len(values) == 0 {
+		return config.DefaultClientConfig().WireGuardDNSServers, nil
+	}
+	if len(values) > 4 {
+		return nil, fmt.Errorf("%w，请最多填写 4 个地址", errInvalidTunnelDNS)
+	}
+	// 只有 Linux 全局模式显式启用 IPv6 隧道路由时才能使用 IPv6 DNS。
+	allowIPv6 := runtime.GOOS == "linux" && strings.TrimSpace(mode) == "global" && wireguard.IPv6Policy(ipv6Policy) == wireguard.IPv6Tunnel
+	servers := make([]string, 0, len(values))
+	for i, raw := range values {
+		ip, err := netip.ParseAddr(strings.TrimSpace(raw))
+		if err != nil || !ip.IsGlobalUnicast() || ip.Zone() != "" || ip.Is4In6() {
+			return nil, fmt.Errorf("%w，第 %d 项应为可用的 IP 地址", errInvalidTunnelDNS, i+1)
+		}
+		if !ip.Is4() && !allowIPv6 {
+			return nil, fmt.Errorf("%w，当前代理模式和 IPv6 策略只支持 IPv4 地址", errInvalidTunnelDNS)
+		}
+		if ip.Is4() && (ip.As4()[0] == 0 || ip.As4()[0] >= 224) {
+			return nil, fmt.Errorf("%w，第 %d 项属于保留网段", errInvalidTunnelDNS, i+1)
+		}
+		servers = append(servers, ip.String())
+	}
+	return servers, nil
+}
 
 // updateClientSettings 仅更新连接与面板设置，保留并发更新的隧道配置。
 func updateClientSettings(store *config.Store[config.ClientConfig], baseline, incoming clientSettingsInput) (bool, error) {
+	dnsChanged := incoming.WireGuardDNSServers != nil && !slices.Equal(incoming.WireGuardDNSServers, baseline.WireGuardDNSServers)
 	needRestart := false
-	var conflict bool
+	var validationErr error
 	invitation := strings.TrimSpace(incoming.WireGuardEnrollmentToken)
 	updateInvitation := invitation != baseline.WireGuardEnrollmentToken && invitation != "********"
 	err := store.Update(func(cfg *config.ClientConfig) {
@@ -821,10 +847,30 @@ func updateClientSettings(store *config.Store[config.ClientConfig], baseline, in
 			_, pin, _ = wireguard.ParseEnrollmentCode(invitation)
 			if cfg.WireGuardDeviceToken != "" && (strings.EqualFold(cfg.WireGuardServerFingerprint, pin) ||
 				(strings.EqualFold(cfg.ServerAddr, strings.TrimSpace(incoming.ServerAddr)) && cfg.ServerPort == incoming.ServerPort)) {
-				conflict = true
+				validationErr = errAlreadyEnrolled
 				return
 			}
 		}
+		// 在锁内按合并后的模式和本机的 IPv6 策略校验，旧表单未编辑的 DNS 沿用最新值。
+		mode := cfg.WireGuardMode
+		if incoming.WireGuardMode != baseline.WireGuardMode {
+			mode = strings.TrimSpace(incoming.WireGuardMode)
+		}
+		if dnsChanged || mode != cfg.WireGuardMode {
+			servers := cfg.WireGuardDNSServers
+			if dnsChanged {
+				servers = incoming.WireGuardDNSServers
+			}
+			dns, err := normalizeTunnelDNS(servers, mode, cfg.WireGuardIPv6Policy)
+			if err != nil {
+				validationErr = err
+				return
+			}
+			if dnsChanged {
+				cfg.WireGuardDNSServers = dns
+			}
+		}
+		cfg.WireGuardMode = mode
 		if incoming.ServerAddr != baseline.ServerAddr {
 			if serverAddr := strings.TrimSpace(incoming.ServerAddr); serverAddr != "" {
 				cfg.ServerAddr = serverAddr
@@ -856,17 +902,11 @@ func updateClientSettings(store *config.Store[config.ClientConfig], baseline, in
 		if incoming.WireGuardEnabled != baseline.WireGuardEnabled {
 			cfg.WireGuardEnabled = incoming.WireGuardEnabled
 		}
-		if incoming.WireGuardMode != baseline.WireGuardMode {
-			cfg.WireGuardMode = strings.TrimSpace(incoming.WireGuardMode)
-		}
 		if incoming.WireGuardProxySOCKS5Addr != baseline.WireGuardProxySOCKS5Addr && strings.TrimSpace(incoming.WireGuardProxySOCKS5Addr) != "" {
 			cfg.WireGuardProxySOCKS5Addr = strings.TrimSpace(incoming.WireGuardProxySOCKS5Addr)
 		}
 		if incoming.WireGuardProxyHTTPAddr != baseline.WireGuardProxyHTTPAddr && strings.TrimSpace(incoming.WireGuardProxyHTTPAddr) != "" {
 			cfg.WireGuardProxyHTTPAddr = strings.TrimSpace(incoming.WireGuardProxyHTTPAddr)
-		}
-		if incoming.WireGuardDNSServers != nil {
-			cfg.WireGuardDNSServers = append([]string(nil), incoming.WireGuardDNSServers...)
 		}
 		if incoming.WireGuardInterface != baseline.WireGuardInterface {
 			cfg.WireGuardInterface = strings.TrimSpace(incoming.WireGuardInterface)
@@ -880,7 +920,7 @@ func updateClientSettings(store *config.Store[config.ClientConfig], baseline, in
 		if incoming.WireGuardEndpoint != baseline.WireGuardEndpoint {
 			cfg.WireGuardEndpoint = strings.TrimSpace(incoming.WireGuardEndpoint)
 		}
-		if incoming.WireGuardAllowedIPs != nil {
+		if incoming.WireGuardAllowedIPs != nil && !slices.Equal(incoming.WireGuardAllowedIPs, baseline.WireGuardAllowedIPs) {
 			cfg.WireGuardAllowedIPs = append([]string(nil), incoming.WireGuardAllowedIPs...)
 		}
 		if incoming.WireGuardAddress4 != baseline.WireGuardAddress4 {
@@ -924,6 +964,20 @@ func updateClientSettings(store *config.Store[config.ClientConfig], baseline, in
 		if incoming.WireGuardAutoConnect != baseline.WireGuardAutoConnect {
 			cfg.WireGuardAutoConnect = incoming.WireGuardAutoConnect
 		}
+		// Windows 的控制端和隧道端点经原出口直连，不能同时作为隧道 DNS。
+		// 域名解析后的地址仍由网络后端在建立会话时核对。
+		if runtime.GOOS == "windows" && mode == "global" &&
+			(dnsChanged || before.WireGuardMode != mode || cfg.WireGuardEndpoint != before.WireGuardEndpoint || cfg.ServerAddr != before.ServerAddr) {
+			control, _ := netip.ParseAddr(cfg.ServerAddr)
+			endpoint, _ := netip.ParseAddrPort(cfg.WireGuardEndpoint)
+			for _, value := range cfg.WireGuardDNSServers {
+				if ip, err := netip.ParseAddr(value); err == nil && (ip == control.Unmap() || ip == endpoint.Addr().Unmap()) {
+					*cfg = before
+					validationErr = fmt.Errorf("%w，请使用控制地址和 VPN 端点以外的地址", errInvalidTunnelDNS)
+					return
+				}
+			}
+		}
 		if cfg.WireGuardMode != "global" || !cfg.WireGuardEnabled {
 			cfg.WireGuardWindowsGlobalConfirmed = false
 		} else if runtime.GOOS == "windows" && incoming.ConfirmWindowsGlobal && incoming.WireGuardMode == "global" {
@@ -931,8 +985,8 @@ func updateClientSettings(store *config.Store[config.ClientConfig], baseline, in
 		}
 		needRestart = cfg.DashboardPort != before.DashboardPort
 	})
-	if conflict {
-		return false, errAlreadyEnrolled
+	if validationErr != nil {
+		return false, validationErr
 	}
 	return needRestart, err
 }
@@ -961,6 +1015,10 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, view)
 
 	case http.MethodPost:
+		if err := http.NewCrossOriginProtection().Check(r); err != nil {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "请从本机客户端操作"})
+			return
+		}
 		var raw json.RawMessage
 		if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "配置解析失败: " + err.Error()})
@@ -982,6 +1040,7 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 			DashboardUser: current.DashboardUser, DashboardPwd: current.DashboardPwd,
 			LogLevel:                  current.LogLevel,
 			WireGuardEnabled:          current.WireGuardEnabled,
+			WireGuardDNSServers:       current.WireGuardDNSServers,
 			WireGuardInterface:        current.WireGuardInterface,
 			WireGuardPrivateKeyPath:   current.WireGuardPrivateKeyPath,
 			WireGuardServerKey:        current.WireGuardServerKey,
@@ -1045,6 +1104,10 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 		// 这样并发保存隧道时，配置更新不会覆盖刚写入的隧道列表。
 		before := d.client.Config()
 		needRestart, err := updateClientSettings(d.client.store, baseline, incoming)
+		if errors.Is(err, errInvalidTunnelDNS) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
 		if errors.Is(err, errAlreadyEnrolled) {
 			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 			return

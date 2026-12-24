@@ -45,6 +45,7 @@ async function checkVPN(page, png) {
     proxySocks5: '127.0.0.1:19808', proxyHttp: '127.0.0.1:19809' };
   let caps = { platform: 'linux', supportedModes: ['app-proxy', 'global'] };
   const elevationRequests = [];
+  const webChecks = [];
   const submissions = [];
   const visible = (selector) => page.locator(selector).waitFor({ state: 'visible' });
   const click = (selector) => page.locator(selector).click();
@@ -59,6 +60,10 @@ async function checkVPN(page, png) {
     const send = (json) => route.fulfill({ json });
     if (path === '/api/status') return send(status);
     if (path === '/api/wireguard/status') return send(vpn);
+    if (path === '/api/wireguard/check') {
+      webChecks.push(req.method());
+      return send({ ok: false, message: '隧道 DNS 未响应' });
+    }
     if (path === '/api/wireguard/capabilities') return send(caps);
     if (path === '/api/wireguard/elevate') {
       elevationRequests.push(req.method());
@@ -136,6 +141,22 @@ async function checkVPN(page, png) {
   await visible('#proxyAddresses');
   await hidden('#vpnInviteFields');
   await checkLayout(page, 1366, 820, false, 'vpn-ready');
+  check(await page.evaluate(() => {
+    const main = document.querySelector('.main');
+    const style = getComputedStyle(main);
+    const available = main.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    const cards = document.querySelectorAll('[data-view-panel="wireguard"] > .card');
+    return cards.length >= 3 && Array.from(cards).every(card =>
+      Math.abs(card.getBoundingClientRect().width - available) <= 1);
+  }), '已连接页面卡片未占满桌面可用内容区');
+  await click('#wireguardStatusCard summary');
+  await checkLayout(page, 320, 720, false, 'vpn-ready-small');
+  check(await page.locator('#wireguardStatusBody tr:has-text("SOCKS5") td:last-child').evaluate(cell => {
+    const text = document.createRange();
+    text.selectNodeContents(cell);
+    return text.getClientRects().length === 1 && cell.scrollWidth <= cell.clientWidth;
+  }), '小屏状态表中的代理地址被截断或拆行');
+  await click('#wireguardStatusCard summary');
   await checkLayout(page, 375, 812, true, 'vpn-ready-mobile');
   for (const [id, value] of [['socksAddress', vpn.proxySocks5], ['httpAddress', vpn.proxyHttp]]) {
     await click('[data-copy-field="' + id + '"]');
@@ -216,6 +237,17 @@ async function checkVPN(page, png) {
   await visible('#vpnNextHint:has-text("全局代理已开启")');
   check(submissions[3]?.wireguardMode === 'global' && submissions[3].confirmWindowsGlobal && !submissions[3].wireguardEnrollmentToken,
     'Windows 试用全局模式没有使用现有设备身份');
+  await visible('#vpnCheckBtn');
+  check(webChecks.length === 0, '握手不应自动向外部站点发送检测请求');
+  await click('#vpnCheckBtn');
+  await visible('#vpnCheckResult[data-tone="error"]:has-text("隧道 DNS 未响应")');
+  await checkLayout(page, 320, 720, false, 'vpn-check-small');
+  check(webChecks.length === 1 && webChecks[0] === 'POST', '手动检测应只发送一次 POST');
+  Object.assign(vpn, { state: 'reconnecting', hasHandshake: false });
+  await refresh();
+  await visible('#wireguardConnectHint:has-text("重新握手")');
+  await hidden('#vpnCheckBtn');
+  check(await page.locator('#vpnCheckResult').textContent() === '', '连接中断后应清除上次检测结果');
   await hidden('#proxyAddresses');
 }
 
@@ -254,6 +286,20 @@ async function run() {
     check(await user.locator('#cfgQuickServerAddr').inputValue() === '', '首次启动不应显示默认回环服务器');
     await checkLayout(user, 375, 812, true, 'vpn-mobile');
     await checkLayout(user, 1366, 820, false, 'vpn');
+    step('通过真实配置接口保存隧道 DNS，检查回显及清空恢复默认值');
+    const dns = user.locator('#cfgWireGuardDNSServers');
+    await click('#vpnAdvanced summary');
+    const defaultDNS = await dns.inputValue();
+    check(defaultDNS, '首次加载未显示默认 DNS');
+    await dns.fill('10.0.0.53，10.0.0.54 10.0.0.55,10.0.0.56');
+    await click('#saveWireGuardBtn');
+    await visible('#saveWireGuardBtn:enabled');
+    check(await dns.inputValue() === '10.0.0.53, 10.0.0.54, 10.0.0.55, 10.0.0.56', '保存后 DNS 顺序或分隔符错误');
+    await dns.fill('');
+    await click('#saveWireGuardBtn');
+    await visible('#saveWireGuardBtn:enabled');
+    check(await dns.inputValue() === defaultDNS, '清空后未恢复默认 DNS');
+    await click('#vpnAdvanced summary');
     await home();
 
     step('管理员在未启用 MCP 时读取控制指纹');
@@ -284,8 +330,12 @@ async function run() {
     await fill('#cfgQuickServerAddr', '127.0.0.1');
     await fill('#cfgQuickServerPort', fixture.controlPort);
     await fill('#cfgWireGuardEnrollmentToken', 'wg1.' + pin + '.' + 'A'.repeat(43));
+    await click('#vpnAdvanced summary');
+    await dns.fill('10.0.0.57 10.0.0.58');
+    await click('#vpnAdvanced summary');
     await click('#connectWireGuardBtn');
     await visible('#wireguardConnectHint:has-text("还没有准备好 VPN")');
+    check(await dns.inputValue() === '10.0.0.57, 10.0.0.58', '连接时未保存高级配置中的 DNS');
     await click('[data-view="proxies"]');
     await visible('#shareLocked:has-text("注册还没有完成")');
     await click('#backToInvite');

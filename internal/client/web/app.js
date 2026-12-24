@@ -681,6 +681,7 @@
       document.getElementById('cfgWireGuardServerKey').value = c.wireguardServerKey || '';
       document.getElementById('cfgWireGuardEndpoint').value = c.wireguardEndpoint || '';
       document.getElementById('cfgWireGuardAllowedIPs').value = (c.wireguardAllowedIps || []).join(', ');
+      document.getElementById('cfgWireGuardDNSServers').value = (c.wireguardDnsServers || []).join(', ');
       document.getElementById('cfgWireGuardAddress4').value = c.wireguardAddress4 || '';
       document.getElementById('cfgWireGuardAddress6').value = c.wireguardAddress6 || '';
       document.getElementById('cfgWireGuardPrivateKeyPath').value = c.wireguardPrivateKeyPath || 'wireguard-client.key';
@@ -810,6 +811,11 @@
     return window.confirm('开启全局代理会影响整台电脑，可能中断远程桌面和局域网连接。握手后会阻止隧道外的普通流量和 IPv6。启用自动连接后，下次启动客户端会再次尝试连接。确认开启？');
   }
 
+  function wireGuardDNSServers() {
+    const value = document.getElementById('cfgWireGuardDNSServers').value.trim();
+    return value ? value.split(/[,，\s]+/) : [];
+  }
+
   document.getElementById('saveWireGuardBtn').addEventListener('click', async (event) => {
     const btn = event.currentTarget;
     const value = (name) => document.getElementById('cfgWireGuard' + name).value.trim();
@@ -824,6 +830,7 @@
         wireguardInterface: value('Interface'), wireguardPrivateKeyPath: value('PrivateKeyPath'),
         wireguardServerKey: value('ServerKey'), wireguardEndpoint: value('Endpoint'),
         wireguardAllowedIps: value('AllowedIPs').split(',').map((x) => x.trim()).filter(Boolean),
+        wireguardDnsServers: wireGuardDNSServers(),
         wireguardAddress4: value('Address4'), wireguardAddress6: value('Address6'),
         wireguardKeepaliveSeconds: Number(value('Keepalive')),
       });
@@ -989,7 +996,7 @@
     }[state] || [state, 'badge--neutral'];
     wireguardStatusBody.innerHTML =
       '<table class="ui-table"><tbody>' +
-      '<tr><td style="width:150px">状态</td><td><span class="badge ' + meta[1] + '">' + meta[0] + '</span></td></tr>' +
+      '<tr><td>状态</td><td><span class="badge ' + meta[1] + '">' + meta[0] + '</span></td></tr>' +
       '<tr><td>接口</td><td class="mono">' + A.escapeHtml(status.interface || '—') + '</td></tr>' +
       '<tr><td>代理模式</td><td>' + (status.mode === 'global' ? '全局代理' : '应用代理') + '</td></tr>' +
       (status.mode === 'app-proxy' && state === 'connected' ? '<tr><td>SOCKS5</td><td class="mono">' + A.escapeHtml(status.proxySocks5 || '127.0.0.1:10808') + '</td></tr><tr><td>HTTP CONNECT</td><td class="mono">' + A.escapeHtml(status.proxyHttp || '127.0.0.1:10809') + '</td></tr>' : '') +
@@ -1056,12 +1063,43 @@
     }
   });
 
+  const checkBtn = document.getElementById('vpnCheckBtn');
+  const checkResult = document.getElementById('vpnCheckResult');
+  const checkBox = document.getElementById('vpnCheck');
+  let checkRequest = 0;
+  let checkedMode = '';
+  checkBtn.addEventListener('click', async () => {
+    const request = ++checkRequest;
+    checkBtn.disabled = true;
+    checkResult.dataset.done = 'false';
+    guide.feedback('vpnCheckResult', '正在通过 VPN 访问微软 HTTPS 站点…');
+    try {
+      const result = await A.api('/api/wireguard/check', { method: 'POST' });
+      if (request === checkRequest) guide.feedback('vpnCheckResult', result.message, result.ok ? 'success' : 'error');
+    } catch (err) {
+      if (request === checkRequest && !handleAuthError(err)) guide.feedback('vpnCheckResult', err.message, 'error');
+    } finally {
+      if (request === checkRequest) {
+        checkBtn.disabled = false;
+        checkResult.dataset.done = 'true';
+      }
+    }
+  });
+
   function renderVPN(server, vpn) {
     renderWireGuardStatus(vpn);
     const ready = vpn.state === 'connected' && vpn.hasHandshake;
     const global = vpn.mode === 'global';
     const pending = vpn.state === 'pending';
     const showAddresses = ready && !global;
+    checkBox.hidden = !ready || capabilities.platform !== 'windows';
+    if ((checkBox.hidden || checkedMode !== vpn.mode) && checkResult.textContent) {
+      ++checkRequest;
+      checkBtn.disabled = false;
+      delete checkResult.dataset.done;
+      guide.feedback('vpnCheckResult', '');
+    }
+    checkedMode = vpn.mode;
     cancelEnrollment.hidden = !configBaseline.wireguardEnrollmentToken || server.enrolled || pending || ready;
     const next = document.getElementById('vpnNextHint');
     document.getElementById('proxyAddresses').hidden = !showAddresses;
@@ -1069,7 +1107,7 @@
     document.getElementById('httpAddress').textContent = showAddresses ? vpn.proxyHttp : '';
     document.getElementById('vpnNextTitle').textContent = ready && global ? '2　验证全局代理' : '2　在应用里设置代理';
     next.textContent = !ready ? '连接成功后，这里会显示下一步。'
-      : global ? 'IPv4 全局代理已开启，无需单独设置应用。请验证实际访问，切换网络前先断开 VPN。'
+      : global ? 'IPv4 全局代理已开启。请验证网页访问，并检查系统和浏览器是否仍在使用其他代理。切换网络前先断开 VPN。'
       : '打开应用的「网络」或「代理」设置，选择手动代理。下面两种任选一种。若地址和端口分开填写，冒号后面的数字就是端口。';
     const autoConnect = vpn.autoConnect ?? configBaseline.wireguardAutoConnect;
     const canStopRetry = autoConnect && (server.enrolled || vpn.state === 'error');
@@ -1185,7 +1223,10 @@
       vpnBusy = true;
       A.btnLoading(connectBtn, true);
       guide.feedback('wireguardConnectHint', '正在提交连接设置…');
-      const changes = { ...address, wireguardMode: mode, wireguardEnabled: true, wireguardAutoConnect: true, confirmWindowsGlobal: global };
+      const changes = {
+        ...address, wireguardMode: mode, wireguardEnabled: true, wireguardAutoConnect: true,
+        confirmWindowsGlobal: global, wireguardDnsServers: wireGuardDNSServers(),
+      };
       if (invitation) {
         changes.wireguardEnrollmentToken = invitation;
         changes.wireguardUserId = '';

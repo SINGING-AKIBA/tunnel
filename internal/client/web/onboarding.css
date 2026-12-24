@@ -89,7 +89,6 @@ summary { cursor: pointer; padding-block: 10px; overflow-wrap: anywhere; }
 .btn--ghost-danger { color: var(--guide-error); }
 .btn--ghost-danger:hover:not(:disabled) { color: #991b1b; }
 .input-group .input, .field, .form-grid > * { min-width: 0; }
-.main > .guided { max-width: 812px; }
 .main > .share-page { max-width: 1024px; }
 .back-home, .text-action {
   display: inline-flex; gap: 10px; align-items: center; background: none;
@@ -113,6 +112,8 @@ summary { cursor: pointer; padding-block: 10px; overflow-wrap: anywhere; }
 .technical > summary { font: var(--font-subhead); line-height: 24px; color: var(--text-secondary); }
 .guided > .technical { padding-block: 10px; }
 .technical .ui-table td { overflow-wrap: anywhere; }
+#wireguardStatusBody .ui-table { table-layout: fixed; }
+#wireguardStatusBody td:first-child { width: 150px; }
 .guide-feedback:not(:empty), .guide-note, #startError:not([hidden]) {
   margin-top: 16px; padding: 12px 16px; border-radius: 10px; overflow-wrap: anywhere;
   color: var(--text-secondary); background: var(--bg-muted); font: var(--font-callout); line-height: 1.6;
@@ -194,6 +195,7 @@ summary { cursor: pointer; padding-block: 10px; overflow-wrap: anywhere; }
   .guided .topbar__spacer { display: none; }
   .guided > .card { padding: 18px; }
   .guided > .technical { padding-block: 6px; }
+  #wireguardStatusBody td { padding-inline: 4px; }
   .guided .input-group { flex-wrap: wrap; }
   .guided .input-group .input { flex-basis: 150px; }
   .share-fields, .server-fields { grid-template-columns: 1fr; }
@@ -205,6 +207,9 @@ summary { cursor: pointer; padding-block: 10px; overflow-wrap: anywhere; }
   .login-card { padding: 20px; }
   .login-card__brand { margin-bottom: 18px; }
   .back-home { margin-bottom: 4px; }
+}
+@media (max-width: 500px) {
+  #wireguardStatusBody td:first-child { width: 35%; }
 }
 @media (max-width: 380px) {
   .choice { grid-template-columns: 60px minmax(0, 1fr); }

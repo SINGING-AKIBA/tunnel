@@ -215,6 +215,10 @@ journalctl -u tunnel-server -n 50 --no-pager
 
 服务端启动时会检查转发开关，仅在尚未开启时修改相应 sysctl，并安装 nftables masquerade 规则。正常退出时只还原本次改动过的 sysctl，并删除 Tunnel 创建的 NAT 表。NAT backend 使用固定参数和校验后的接口/CIDR，不通过 shell 拼接执行。启用前确认系统已安装 `nft`，服务进程拥有 root 或 `CAP_NET_ADMIN`。IPv6 默认保持关闭，开启前必须同时验证上游路由、DNS 和 Kill Switch。
 
+如果客户端可以访问隧道网关，但指定网站 IPv4 地址和通过域名访问都超时，先在服务端「WireGuard 设备」检查 IPv4 转发、实际 WAN 出口、NAT 和防火墙。确认云侧出站和回程策略后，再按需授权网页和 DNS 访问。
+
+在启用托管 NAT、`FORWARD` 默认为 `DROP` 且存在受支持的 `DOCKER-USER` 链时，可使用「应用端口放行」。网页通常需要 TCP `80,443`。在 DNS 一栏填入与客户端一致的公网 IPv4 地址，例如 `1.1.1.1,1.0.0.1`。预览并核对网卡、地址池、端口和 DNS 后确认。DNS 放行只覆盖到指定地址的 UDP/TCP 53 和已建立连接的回程。清空此栏并确认将移除托管 DNS 放行。「撤销托管放行」会移除整个托管策略。其他防火墙拓扑应按实际环境单独配置，保留原有默认策略。
+
 ### 4. systemd 托管
 
 仓库里已有 `deploy/tunnel-server.service`：

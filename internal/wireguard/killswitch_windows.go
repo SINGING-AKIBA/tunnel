@@ -8,9 +8,9 @@ import (
 	"os"
 	"sync"
 
+	"github.com/tailscale/wf"
 	"golang.org/x/sys/windows"
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
-	"inet.af/wf"
 )
 
 // WFP 动态会话随进程退出释放。所有允许规则只作用于当前子层，保留系统防火墙的拒绝权。

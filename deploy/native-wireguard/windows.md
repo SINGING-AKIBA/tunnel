@@ -29,6 +29,8 @@ The button requires a Windows account that can elevate its own token and a deskt
 
 An older configuration containing `global` cannot start the preview automatically until you confirm the mode in the Windows dashboard. Switching back to the application proxy clears the confirmation.
 
+If the handshake succeeds but websites time out, disconnect global mode to restore normal access. In application proxy mode, select “通过 VPN 检测微软 HTTPS” to test the tunnel without changing system traffic. This optional check requests https://www.microsoft.com/ through the VPN interface using the tunnel DNS settings and skips system proxies. If it fails, verify IPv4 forwarding, NAT or return routing, TCP 443 and DNS on the server. Set “隧道 DNS” to the resolvers allowed by the server. A successful check only confirms access to this test site.
+
 See `使用说明.txt` for the user workflows. The preview still needs physical-device testing for routing, DNS, disconnections and recovery.
 
 ## Runtime dependency

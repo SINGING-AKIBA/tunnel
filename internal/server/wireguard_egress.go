@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,10 +34,11 @@ type egressState struct {
 	lastApplied config.WireGuardEgressPolicy
 }
 type egressRequest struct {
-	Action       string `json:"action"`
-	TCP          string `json:"tcp"`
-	UDP          string `json:"udp"`
-	Confirmation string `json:"confirmation"`
+	Action       string  `json:"action"`
+	TCP          string  `json:"tcp"`
+	UDP          string  `json:"udp"`
+	DNS          *string `json:"dns,omitempty"`
+	Confirmation string  `json:"confirmation"`
 }
 type egressPlan struct {
 	Policy       config.WireGuardEgressPolicy `json:"policy"`
@@ -88,7 +90,41 @@ func normalizeEgressPorts(raw string) (string, error) {
 	return strings.Join(items, ","), nil
 }
 
-func makeEgressPolicy(cfg config.ServerConfig, tcp, udp string) (config.WireGuardEgressPolicy, error) {
+// DNS 还应排除专用服务及过渡协议网段，不影响已有应用端口策略。
+var excludedEgressDNSIPv4 = append(slices.Clone(excludedEgressIPv4),
+	"192.31.196.0/24", "192.52.193.0/24", "192.88.99.0/24", "192.175.48.0/24",
+)
+
+func normalizeEgressDNS(raw string) (string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return "", nil
+	}
+	parts := strings.Split(raw, ",")
+	if len(parts) > 4 {
+		return "", errors.New("最多指定 4 个公网 IPv4 DNS 地址。")
+	}
+	ips := make([]netip.Addr, 0, len(parts))
+	for _, item := range parts {
+		ip, err := netip.ParseAddr(strings.TrimSpace(item))
+		if err != nil || !ip.Is4() || !ip.IsGlobalUnicast() {
+			return "", errors.New("DNS 只能填写公网 IPv4 地址，多个地址用英文逗号分隔。")
+		}
+		for _, block := range excludedEgressDNSIPv4 {
+			if netip.MustParsePrefix(block).Contains(ip) {
+				return "", errors.New("DNS 不能使用私网、保留或特殊用途地址。")
+			}
+		}
+		ips = append(ips, ip)
+	}
+	slices.SortFunc(ips, netip.Addr.Compare)
+	ips = slices.Compact(ips)
+	for i, ip := range ips {
+		parts[i] = ip.String()
+	}
+	return strings.Join(parts[:len(ips)], ","), nil
+}
+
+func makeEgressPolicy(cfg config.ServerConfig, tcp, udp, dns string) (config.WireGuardEgressPolicy, error) {
 	var p config.WireGuardEgressPolicy
 	var err error
 	if p.TCP, err = normalizeEgressPorts(tcp); err != nil {
@@ -99,6 +135,9 @@ func makeEgressPolicy(cfg config.ServerConfig, tcp, udp string) (config.WireGuar
 	}
 	if p.TCP == "" && p.UDP == "" {
 		return p, errors.New("至少选择一个应用端口；清空请用撤销。")
+	}
+	if p.DNS, err = normalizeEgressDNS(dns); err != nil {
+		return p, err
 	}
 	p.WireGuard, p.WAN = cfg.WireGuardInterface, cfg.WireGuardWANInterface
 	prefix, err := netip.ParsePrefix(cfg.WireGuardIPv4Pool)
@@ -238,6 +277,16 @@ func egressRestoreScript(p config.WireGuardEgressPolicy, layout firewallLayout, 
 					chain, p.WAN, p.WireGuard, p.Pool, entry.proto, port, marker)
 			}
 		}
+		if p.DNS != "" {
+			for _, dns := range strings.Split(p.DNS, ",") {
+				for _, proto := range []string{"udp", "tcp"} {
+					fmt.Fprintf(&b, "-A %s -i %s -o %s -s %s -d %s/32 -p %s --dport 53 -m conntrack --ctstate NEW,ESTABLISHED%s -j ACCEPT\n",
+						chain, p.WireGuard, p.WAN, p.Pool, dns, proto, marker)
+					fmt.Fprintf(&b, "-A %s -i %s -o %s -s %s/32 -d %s -p %s --sport 53 -m conntrack --ctstate ESTABLISHED%s -j ACCEPT\n",
+						chain, p.WAN, p.WireGuard, dns, p.Pool, proto, marker)
+				}
+			}
+		}
 	}
 	fmt.Fprintln(&b, "COMMIT")
 	return b.String()
@@ -293,7 +342,7 @@ func savedEgressPolicy(cfg config.ServerConfig) (config.WireGuardEgressPolicy, e
 	}
 	// 撤销时使用已经保存的范围，不使用可能已修改的网卡设置。
 	savedCfg := config.ServerConfig{WireGuardInterface: p.WireGuard, WireGuardWANInterface: p.WAN, WireGuardIPv4Pool: p.Pool, WireGuardEnableNAT: true}
-	valid, err := makeEgressPolicy(savedCfg, p.TCP, p.UDP)
+	valid, err := makeEgressPolicy(savedCfg, p.TCP, p.UDP, p.DNS)
 	if err != nil || valid != p {
 		return p, errors.New("保存的放行策略无效，未修改防火墙。")
 	}
@@ -303,7 +352,16 @@ func sameEgressScope(a, b config.WireGuardEgressPolicy) bool {
 	return a.WireGuard == b.WireGuard && a.WAN == b.WAN && a.Pool == b.Pool
 }
 
+type egressFirewall struct {
+	read  func(context.Context, config.WireGuardEgressPolicy, bool) (string, firewallLayout, error)
+	apply func(context.Context, string) error
+}
+
 func (s *Server) handleWireGuardEgress(w http.ResponseWriter, r *http.Request) {
+	s.serveWireGuardEgress(w, r, egressFirewall{read: readEgressFirewall, apply: applyEgressScript})
+}
+
+func (s *Server) serveWireGuardEgress(w http.ResponseWriter, r *http.Request, firewall egressFirewall) {
 	w.Header().Set("Cache-Control", "no-store")
 	fail := func(code int, err error) { writeJSON(w, code, map[string]any{"error": err.Error()}) }
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
@@ -353,7 +411,12 @@ func (s *Server) handleWireGuardEgress(w http.ResponseWriter, r *http.Request) {
 	removing := request.Action == "preview-revoke" || request.Action == "revoke"
 	switch request.Action {
 	case "preview", "apply":
-		p, err = makeEgressPolicy(cfg, request.TCP, request.UDP)
+		// 旧版面板不提交 DNS，只有显式传入空字符串才清空已确认的解析器。
+		dns := previous.DNS
+		if request.DNS != nil {
+			dns = *request.DNS
+		}
+		p, err = makeEgressPolicy(cfg, request.TCP, request.UDP, dns)
 		if err == nil && previous.WireGuard != "" && !sameEgressScope(previous, p) {
 			err = errors.New("现有策略的网络范围已变，先撤销旧策略。")
 		}
@@ -370,7 +433,7 @@ func (s *Server) handleWireGuardEgress(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	raw, layout, err := readEgressFirewall(ctx, p, removing)
+	raw, layout, err := firewall.read(ctx, p, removing)
 	if err != nil {
 		fail(http.StatusConflict, err)
 		return
@@ -390,7 +453,7 @@ func (s *Server) handleWireGuardEgress(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusConflict, errors.New("规则已变化或未预览，请重新预览后确认。"))
 		return
 	}
-	if err = applyEgressScript(ctx, script); err != nil {
+	if err = firewall.apply(ctx, script); err != nil {
 		fail(http.StatusConflict, err)
 		return
 	}
@@ -406,9 +469,9 @@ func (s *Server) handleWireGuardEgress(w http.ResponseWriter, r *http.Request) {
 		if removeNew {
 			restore = p
 		}
-		_, l, readErr := readEgressFirewall(rollbackCtx, restore, removeNew)
+		_, l, readErr := firewall.read(rollbackCtx, restore, removeNew)
 		if readErr == nil {
-			readErr = applyEgressScript(rollbackCtx, egressRestoreScript(restore, l, removeNew))
+			readErr = firewall.apply(rollbackCtx, egressRestoreScript(restore, l, removeNew))
 		}
 		if readErr != nil {
 			s.egress.lastApplied = config.WireGuardEgressPolicy{}
@@ -420,7 +483,7 @@ func (s *Server) handleWireGuardEgress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.egress.lastApplied = next
-	log.Infof("WireGuard 应用端口策略：%s，TCP %s，UDP %s", action, p.TCP, p.UDP)
+	log.Infof("WireGuard 应用端口策略：%s，TCP %s，UDP %s，DNS %s", action, p.TCP, p.UDP, p.DNS)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "policy": next})
 }
 
@@ -433,7 +496,7 @@ func (s *Server) reconcileWireGuardEgress(removing bool) {
 	}
 	p, err := savedEgressPolicy(cfg)
 	if err == nil && !removing {
-		current, validation := makeEgressPolicy(cfg, p.TCP, p.UDP)
+		current, validation := makeEgressPolicy(cfg, p.TCP, p.UDP, p.DNS)
 		if validation != nil || current != p {
 			err = errors.New("网卡或地址池已修改，需重新确认放行范围。")
 		}

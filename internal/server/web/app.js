@@ -2,7 +2,7 @@
    Tunnel 服务端控制台 · 交互逻辑
    严格遵循 Aurora DS 状态规范：
    - 首屏骨架屏（结构已知）
-   - 后台刷新用顶部细进度条（Stale-While-Revalidate）
+   - 自动轮询保留现有内容，手动刷新时显示进度
    - 空状态区分「首次无客户端」与「筛选无结果」
    - 错误按层级：页面级 error-state / 区块级 inline-error / 操作级 toast
    - 离线自动检测，恢复后自动刷新
@@ -62,24 +62,113 @@
     return false;
   }
 
+  // 只对轮询读取设置超时。取消未完成的读取也能释放连接，避免后续轮询一直排队。
+  async function readDashboard(path) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    try {
+      return await A.api(path, { signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // 慢请求未完成时跳过轮询。手动刷新或写入后的刷新合并为一次，避免旧数据覆盖新状态。
+  function refreshable(load, showProgress = true) {
+    let first = true;
+    let pending = null;
+    let queued = false;
+    async function run() {
+      do {
+        queued = false;
+        await load(first);
+        first = false;
+      } while (queued);
+    }
+    return function refresh({ background = false } = {}) {
+      if (pending) {
+        if (!background) queued = true;
+        return pending;
+      }
+      const progress = showProgress && !first && !background;
+      if (progress) A.progressStart();
+      pending = run().finally(() => {
+        pending = null;
+        if (progress) A.progressEnd();
+      });
+      return pending;
+    };
+  }
+
+  function setText(node, value) {
+    if (node.textContent !== value) node.textContent = value;
+  }
+
+  // 写入期间保留同一条记录的禁用状态，即使刷新替换了按钮或重建了整张表。
+  const pendingRows = new Map();
+  function setRowBusy(row, busy) {
+    const buttons = row.querySelectorAll('button');
+    if (buttons.length === 1) A.btnLoading(buttons[0], busy);
+    else buttons.forEach(button => { button.disabled = busy; });
+  }
+
+  function beginRowAction(button) {
+    const row = button.closest('tr');
+    const key = row.dataset.key;
+    pendingRows.set(key, row);
+    setRowBusy(row, true);
+    return () => {
+      setRowBusy(pendingRows.get(key), false);
+      pendingRows.delete(key);
+    };
+  }
+
+  function rowStart(...key) {
+    return '<tr data-key="' + A.escapeHtml(JSON.stringify(key)) + '">';
+  }
+
+  // 交互表格按记录标识复用行，纯展示的审计表按位置更新。增删其他行不会打断复制或键盘操作。
+  function renderTable(host, headings, rows) {
+    let body = host.querySelector('tbody');
+    if (!body) {
+      host.innerHTML = '<div class="table-wrap"><table class="ui-table"><thead><tr>' +
+        headings + '</tr></thead><tbody></tbody></table></div>';
+      body = host.querySelector('tbody');
+    }
+    const next = document.createElement('tbody');
+    next.innerHTML = rows;
+    const existing = new Map(Array.from(body.rows, (row, i) => [row.dataset.key ?? i, row]));
+    const incoming = Array.from(next.rows, (row, index) => {
+      const key = row.dataset.key ?? index;
+      const current = existing.get(key);
+      if (pendingRows.has(key)) {
+        setRowBusy(row, true);
+        pendingRows.set(key, current || row);
+      }
+      if (!current) return row;
+      existing.delete(key);
+      Array.from(row.cells).forEach((cell, i) => {
+        const old = current.cells[i];
+        if (!old.isEqualNode(cell)) old.replaceWith(cell);
+      });
+      return current;
+    });
+    existing.forEach(row => row.remove());
+    incoming.forEach((row, i) => {
+      if (row !== body.rows[i]) body.insertBefore(row, body.rows[i] || null);
+    });
+  }
+
   /* ============================================================
      概览
      ============================================================ */
   const statGrid = document.getElementById('statGrid');
-  let overviewFirst = true;
-
-  async function loadOverview() {
-    if (overviewFirst) {
-      statGrid.innerHTML = A.skeletonStats(4);
-    } else {
-      A.progressStart();
-    }
+  const loadOverview = refreshable(async first => {
+    if (first) statGrid.innerHTML = A.skeletonStats(4);
     try {
-      const s = await A.api('/api/stats');
-      overviewFirst = false;
+      const s = await readDashboard('/api/stats');
       renderOverview(s);
     } catch (err) {
-      overviewFirst = false;
       if (handleAuthError(err)) return;
       statGrid.innerHTML = '';
       const card = document.createElement('div');
@@ -91,13 +180,11 @@
       });
       card.querySelector('[data-retry]').addEventListener('click', loadOverview);
       statGrid.appendChild(card);
-    } finally {
-      A.progressEnd();
     }
-  }
+  });
 
   function renderOverview(s) {
-    document.getElementById('versionTag').textContent = 'v' + s.version;
+    setText(document.getElementById('versionTag'), 'v' + s.version);
 
     const stats = [
       { icon: 'users', label: '在线客户端', value: String(s.clients), hint: '已建立控制连接', color: 'var(--action-primary)' },
@@ -106,54 +193,51 @@
       { icon: 'activity', label: '累计连接', value: String(s.conns), hint: '运行 ' + s.uptime, color: 'var(--color-success)' },
     ];
 
-    statGrid.innerHTML = stats.map((x) =>
-      '<div class="stat">' +
-      '<div class="stat__row">' +
-      '<div class="stat__icon" style="background:color-mix(in srgb,' + (x.color || 'var(--action-primary)') + ' 12%,transparent);color:' + (x.color || 'var(--action-primary)') + '">' + A.svg(x.icon, 19) + '</div>' +
-      '<div style="flex:1;min-width:0">' +
-      '<div class="stat__label">' + x.label + '</div>' +
-      '<div class="stat__value' + (x.mono ? ' stat__value--mono' : '') + '">' + A.escapeHtml(x.value) + '</div>' +
-      '</div></div>' +
-      '<div class="stat__hint">' + A.escapeHtml(x.hint) + '</div>' +
-      '</div>'
-    ).join('');
+    if (!statGrid.querySelector('.stat__value')) {
+      statGrid.innerHTML = stats.map((x) =>
+        '<div class="stat">' +
+        '<div class="stat__row">' +
+        '<div class="stat__icon" style="background:color-mix(in srgb,' + (x.color || 'var(--action-primary)') + ' 12%,transparent);color:' + (x.color || 'var(--action-primary)') + '">' + A.svg(x.icon, 19) + '</div>' +
+        '<div style="flex:1;min-width:0">' +
+        '<div class="stat__label">' + x.label + '</div>' +
+        '<div class="stat__value' + (x.mono ? ' stat__value--mono' : '') + '"></div>' +
+        '</div></div>' +
+        '<div class="stat__hint"></div>' +
+        '</div>'
+      ).join('');
+    }
 
-    // Hero 徽章
-    document.getElementById('heroBadges').innerHTML =
-      '<span class="hero__badge">接入端口 ' + A.escapeHtml(s.bindAddr) + '</span>' +
-      '<span class="hero__badge">运行 ' + A.escapeHtml(s.uptime) + '</span>' +
-      '<span class="hero__badge">上行 ' + A.escapeHtml(s.trafficInFmt) + '</span>' +
-      '<span class="hero__badge">下行 ' + A.escapeHtml(s.trafficOutFmt) + '</span>';
+    stats.forEach((x, i) => {
+      const card = statGrid.children[i];
+      setText(card.querySelector('.stat__value'), x.value);
+      setText(card.querySelector('.stat__hint'), x.hint);
+    });
+    const badges = document.getElementById('heroBadges');
+    const labels = ['接入端口 ' + s.bindAddr, '运行 ' + s.uptime, '上行 ' + s.trafficInFmt, '下行 ' + s.trafficOutFmt];
+    if (!badges.children.length) badges.innerHTML = '<span class="hero__badge"></span>'.repeat(labels.length);
+    labels.forEach((label, i) => setText(badges.children[i], label));
 
     // 拓扑
-    document.getElementById('topoServer').innerHTML = '服务端<small>' + A.escapeHtml(s.bindAddr) + '</small>';
-    const cls = s.clients > 0 ? 'topo__node topo__node--ok' : 'topo__node topo__node--err';
-    document.getElementById('topoClients').className = cls;
-    document.getElementById('topoClients').innerHTML = '客户端<small>' + s.clients + ' 在线</small>';
-    document.getElementById('topoProxies').innerHTML = '内网服务<small>' + s.proxies + ' 隧道</small>';
-
-    document.getElementById('navClients').textContent = String(s.clients);
-    document.getElementById('navProxies').textContent = String(s.proxies);
+    setText(document.querySelector('#topoServer small'), s.bindAddr);
+    const clients = document.getElementById('topoClients');
+    clients.classList.toggle('topo__node--ok', s.clients > 0);
+    clients.classList.toggle('topo__node--err', !s.clients);
+    setText(clients.querySelector('small'), s.clients + ' 在线');
+    setText(document.querySelector('#topoProxies small'), s.proxies + ' 隧道');
+    setText(document.getElementById('navClients'), String(s.clients));
+    setText(document.getElementById('navProxies'), String(s.proxies));
   }
 
   /* ============================================================
      客户端
      ============================================================ */
   const clientsBody = document.getElementById('clientsBody');
-  let clientsFirst = true;
-
-  async function loadClients() {
-    if (clientsFirst) {
-      clientsBody.innerHTML = '<div class="table-wrap">' + A.skeletonRows(3) + '</div>';
-    } else {
-      A.progressStart();
-    }
+  const loadClients = refreshable(async first => {
+    if (first) clientsBody.innerHTML = '<div class="table-wrap">' + A.skeletonRows(3) + '</div>';
     try {
-      const d = await A.api('/api/clients');
-      clientsFirst = false;
+      const d = await readDashboard('/api/clients');
       renderClients(d.clients || []);
     } catch (err) {
-      clientsFirst = false;
       if (handleAuthError(err)) return;
       clientsBody.innerHTML = A.errorState({
         title: '客户端列表加载失败',
@@ -162,13 +246,12 @@
       });
       const r = clientsBody.querySelector('[data-retry]');
       if (r) r.addEventListener('click', loadClients);
-    } finally {
-      A.progressEnd();
     }
-  }
+  });
 
   function renderClients(list) {
     if (!list.length) {
+      if (clientsBody.querySelector('.empty')) return;
       clientsBody.innerHTML = A.emptyState({
         icon: 'users',
         title: '还没有客户端接入',
@@ -182,7 +265,7 @@
       const badge = c.proxies > 0
         ? '<span class="badge badge--success"><span class="badge__dot"></span>在线</span>'
         : '<span class="badge badge--info"><span class="badge__dot"></span>已连接</span>';
-      return '<tr>' +
+      return rowStart('client', c.runId) +
         '<td><div class="strong">' + A.escapeHtml(c.hostname) + '</div>' +
         '<div class="muted mono" style="font-size:11px">' + A.escapeHtml(c.runId) + '</div></td>' +
         '<td>' + A.escapeHtml(c.ip) + '</td>' +
@@ -198,28 +281,28 @@
         '</td></tr>';
     }).join('');
 
-    clientsBody.innerHTML =
-      '<div class="table-wrap"><table class="ui-table"><thead><tr>' +
+    renderTable(clientsBody,
       '<th>客户端</th><th>公网 IP</th><th>系统</th><th class="num">隧道</th>' +
-      '<th class="num">上行</th><th class="num">下行</th><th>在线时长</th><th>状态</th><th>操作</th>' +
-      '</tr></thead><tbody>' + rows + '</tbody></table></div>';
-
-    clientsBody.querySelectorAll('[data-kick]').forEach((btn) => {
-      btn.addEventListener('click', () => kickClient(btn.dataset.kick, btn.dataset.host, btn));
-    });
+      '<th class="num">上行</th><th class="num">下行</th><th>在线时长</th><th>状态</th><th>操作</th>', rows);
   }
+
+  clientsBody.addEventListener('click', event => {
+    const btn = event.target.closest('[data-kick]');
+    if (btn && !btn.disabled) kickClient(btn.dataset.kick, btn.dataset.host, btn);
+  });
 
   async function kickClient(runId, host, btn) {
     if (!confirm('确定要断开客户端「' + host + '」吗？\n该客户端的所有隧道将立即关闭。')) return;
-    A.btnLoading(btn, true);
+    const finish = beginRowAction(btn);
     try {
       await A.api('/api/kick?runId=' + encodeURIComponent(runId), { method: 'POST' });
       A.toast('已断开客户端 ' + host, 'success');
-      loadClients();
+      await loadClients();
     } catch (err) {
-      A.btnLoading(btn, false);
       if (handleAuthError(err)) return;
       A.toast('操作失败：' + err.message, 'error');
+    } finally {
+      finish();
     }
   }
 
@@ -227,20 +310,12 @@
      隧道
      ============================================================ */
   const proxiesBody = document.getElementById('proxiesBody');
-  let proxiesFirst = true;
-
-  async function loadProxies() {
-    if (proxiesFirst) {
-      proxiesBody.innerHTML = '<div class="table-wrap">' + A.skeletonRows(4) + '</div>';
-    } else {
-      A.progressStart();
-    }
+  const loadProxies = refreshable(async first => {
+    if (first) proxiesBody.innerHTML = '<div class="table-wrap">' + A.skeletonRows(4) + '</div>';
     try {
-      const d = await A.api('/api/proxies');
-      proxiesFirst = false;
+      const d = await readDashboard('/api/proxies');
       renderProxies(d.proxies || []);
     } catch (err) {
-      proxiesFirst = false;
       if (handleAuthError(err)) return;
       proxiesBody.innerHTML = A.errorState({
         title: '隧道列表加载失败',
@@ -249,10 +324,8 @@
       });
       const r = proxiesBody.querySelector('[data-retry]');
       if (r) r.addEventListener('click', loadProxies);
-    } finally {
-      A.progressEnd();
     }
-  }
+  });
 
   function typeBadge(t) {
     const map = {
@@ -264,6 +337,7 @@
 
   function renderProxies(list) {
     if (!list.length) {
+      if (proxiesBody.querySelector('.empty')) return;
       proxiesBody.innerHTML = A.emptyState({
         icon: 'tunnel',
         title: '还没有建立任何隧道',
@@ -272,12 +346,14 @@
       return;
     }
 
+    // 同一客户端的隧道来自 Go map，遍历顺序不固定。
+    list.sort((a, b) => String(a.clientRunId).localeCompare(b.clientRunId) || String(a.name).localeCompare(b.name));
     const rows = list.map((p) => {
       const remote = p.domain
         ? '<span class="mono">' + A.escapeHtml(p.domain) + '</span>'
         : '<span class="mono">' + A.escapeHtml(p.remoteAddr) + '</span>' +
           (p.remotePort ? '<button class="btn btn--tertiary btn--sm" style="height:24px;padding:0 6px;margin-left:4px" data-copy="' + A.escapeHtml(p.remoteAddr) + '">' + A.svg('copy', 13) + '</button>' : '');
-      return '<tr>' +
+      return rowStart('proxy', p.clientRunId, p.name) +
         '<td><div class="strong">' + A.escapeHtml(p.name) + '</div>' +
         '<div class="muted" style="font-size:11px">来自 ' + A.escapeHtml(p.clientHost) + '</div></td>' +
         '<td>' + typeBadge(p.type) + '</td>' +
@@ -290,16 +366,15 @@
         '</tr>';
     }).join('');
 
-    proxiesBody.innerHTML =
-      '<div class="table-wrap"><table class="ui-table"><thead><tr>' +
+    renderTable(proxiesBody,
       '<th>隧道名称</th><th>类型</th><th>内网地址</th><th>公网访问地址</th>' +
-      '<th class="num">上行</th><th class="num">下行</th><th class="num">连接数</th><th>存活</th>' +
-      '</tr></thead><tbody>' + rows + '</tbody></table></div>';
-
-    proxiesBody.querySelectorAll('[data-copy]').forEach((b) => {
-      b.addEventListener('click', () => A.copyText(b.dataset.copy));
-    });
+      '<th class="num">上行</th><th class="num">下行</th><th class="num">连接数</th><th>存活</th>', rows);
   }
+
+  proxiesBody.addEventListener('click', event => {
+    const button = event.target.closest('[data-copy]');
+    if (button) A.copyText(button.dataset.copy);
+  });
 
   /* ============================================================
      WireGuard 设备
@@ -308,18 +383,16 @@
   const wireguardForm = document.getElementById('wireguardDeviceForm');
   const wireguardAuditBody = document.getElementById('wireguardAuditBody');
   const wireguardEnrollmentsBody = document.getElementById('wireguardEnrollmentsBody');
-  let wireguardFirst = true;
 
   function wgField(device, upper, lower) {
     return device[upper] !== undefined ? device[upper] : (device[lower] !== undefined ? device[lower] : '');
   }
 
-  async function loadWireGuardDiagnostics() {
+  const loadWireGuardDiagnostics = refreshable(async () => {
     const body = document.getElementById('wireguardDiagnosticsBody');
     if (!body) return;
-    body.textContent = '正在检查服务端配置…';
     try {
-      const report = await A.api('/api/wireguard/diagnostics');
+      const report = await readDashboard('/api/wireguard/diagnostics');
       const list = document.createElement('ul');
       const labels = { ok: '通过', warning: '需检查', unknown: '未核实', skipped: '跳过' };
       for (const check of report.checks || []) {
@@ -327,24 +400,29 @@
         entry.textContent = (labels[check.state] || '未核实') + '：' + check.message;
         list.appendChild(entry);
       }
-      const stamp = document.createElement('div');
-      stamp.className = 'field__hint';
-      stamp.textContent = '检查时间：' + new Date(report.checkedAt).toLocaleString();
-      body.replaceChildren(list, stamp);
+      if (!body.querySelector('ul')) {
+        const stamp = document.createElement('div');
+        stamp.className = 'field__hint';
+        body.replaceChildren(list, stamp);
+      } else if (!body.firstElementChild.isEqualNode(list)) {
+        body.firstElementChild.replaceWith(list);
+      }
+      setText(body.lastElementChild, '检查时间：' + new Date(report.checkedAt).toLocaleString());
     } catch (err) {
       if (!handleAuthError(err)) body.textContent = '无法读取服务端诊断；请确认已更新服务端并刷新。';
     }
-  }
+  }, false);
 
-  async function loadWireGuardEgress() {
+  const loadWireGuardEgress = refreshable(async () => {
     const form = document.getElementById('wgEgressForm');
     if (!form || form.dataset.loaded) return;
     const status = document.getElementById('wgEgressStatus');
     try {
-      const data = await A.api('/api/wireguard/egress-ports');
+      const data = await readDashboard('/api/wireguard/egress-ports');
       form.dataset.loaded = '1';
       form.elements.tcp.value = data.policy.tcp;
       form.elements.udp.value = data.policy.udp;
+      form.elements.dns.value = data.policy.dns || '';
       form.querySelector('[type=submit]').disabled = !data.linux;
       document.getElementById('wgEgressRevoke').disabled = !data.linux || !data.policy.wireguard;
       status.textContent = !data.linux ? '仅 Linux 服务端支持此操作。' :
@@ -353,7 +431,7 @@
     } catch (err) {
       if (!handleAuthError(err)) status.textContent = '读取放行设置失败：' + err.message;
     }
-  }
+  }, false);
 
   async function submitWireGuardEgress(revoke) {
     const form = document.getElementById('wgEgressForm');
@@ -367,15 +445,17 @@
       method: 'POST', headers: { 'X-Tunnel-Firewall-Action': '1' }, body: body,
     });
     try {
-      const ports = { tcp: form.elements.tcp.value, udp: form.elements.udp.value };
+      const ports = { tcp: form.elements.tcp.value, udp: form.elements.udp.value,
+        dns: form.elements.dns.value.trim().replace(/[,，\s]+/g, ',') };
       const plan = await call(Object.assign({ action: revoke ? 'preview-revoke' : 'preview' }, ports));
       const p = plan.policy;
       const label = revoke ? '撤销 Tunnel 托管放行' : '应用以下公网出站放行';
       const summary = [label, p.wireguard + ' → ' + p.wan, 'WireGuard 地址池：' + p.pool,
         'TCP：' + (p.tcp || '无'), 'UDP：' + (p.udp || '无'),
-        '不改默认防火墙策略，不由此放行私网或 DNS。'].join('\n');
+        'DNS（UDP 和 TCP 53）：' + (p.dns || '无'),
+        '保留防火墙默认策略，私网流量仍由原有规则处理。'].join('\n');
       if (!window.confirm(summary)) return;
-      const body = { action: revoke ? 'revoke' : 'apply', tcp: p.tcp, udp: p.udp, confirmation: plan.confirmation };
+      const body = { action: revoke ? 'revoke' : 'apply', tcp: p.tcp, udp: p.udp, dns: p.dns || '', confirmation: plan.confirmation };
       await call(body);
       changed = true;
       delete form.dataset.loaded;
@@ -399,26 +479,22 @@
     document.getElementById('wgEgressRevoke').addEventListener('click', () => void submitWireGuardEgress(true));
   }
 
-  async function loadWireGuard() {
+  // 分区轮询，慢诊断不阻塞设备表。写入成功后只需等待相关表格，不等待主机诊断。
+  function loadWireGuard(options) {
     if (!wireguardBody) return;
-    void loadWireGuardDiagnostics();
-    void loadWireGuardEgress();
-    if (wireguardFirst) {
-      wireguardBody.innerHTML = '<div class="table-wrap">' + A.skeletonRows(3) + '</div>';
-      if (wireguardEnrollmentsBody) wireguardEnrollmentsBody.innerHTML = '<div style="padding:var(--space-4)">' + A.skeletonRows(2) + '</div>';
-    } else {
-      A.progressStart();
-    }
+    loadWireGuardDiagnostics(options);
+    loadWireGuardEgress(options);
+    loadWireGuardAudit(options);
+    return Promise.all([loadWireGuardDevices(options), loadWireGuardEnrollments(options)]);
+  }
+
+  const loadWireGuardDevices = refreshable(async first => {
+    if (first) wireguardBody.innerHTML = '<div class="table-wrap">' + A.skeletonRows(3) + '</div>';
     try {
-      const list = await A.api('/api/wireguard/devices');
-      wireguardFirst = false;
+      const list = await readDashboard('/api/wireguard/devices');
       renderWireGuard(list || []);
     } catch (err) {
-      wireguardFirst = false;
-      if (handleAuthError(err)) {
-          A.progressEnd();
-          return;
-        }
+      if (handleAuthError(err)) return;
       wireguardBody.innerHTML = A.errorState({
         title: 'WireGuard 设备加载失败',
         desc: '无法读取设备注册表，请确认服务端 WireGuard 控制面已启用',
@@ -427,37 +503,36 @@
       const retry = wireguardBody.querySelector('[data-retry]');
       if (retry) retry.addEventListener('click', loadWireGuard);
     }
-    if (wireguardEnrollmentsBody) {
-      try {
-        const enrollments = await A.api('/api/wireguard/enrollments');
-        renderWireGuardEnrollments(enrollments || []);
-      } catch (err) {
-        if (handleAuthError(err)) {
-          A.progressEnd();
-          return;
-        }
-        wireguardEnrollmentsBody.innerHTML = A.inlineError('邀请码记录加载失败', err.message);
-      }
+  });
+
+  const loadWireGuardEnrollments = refreshable(async first => {
+    if (!wireguardEnrollmentsBody) return;
+    if (first) wireguardEnrollmentsBody.innerHTML = '<div style="padding:var(--space-4)">' + A.skeletonRows(2) + '</div>';
+    try {
+      const enrollments = await readDashboard('/api/wireguard/enrollments');
+      renderWireGuardEnrollments(enrollments || []);
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      wireguardEnrollmentsBody.innerHTML = A.inlineError('邀请码记录加载失败', err.message);
     }
-    if (wireguardAuditBody) {
-      try {
-        const audit = await A.api('/api/wireguard/audit?limit=50');
-        renderWireGuardAudit(audit || []);
-      } catch (auditError) {
-        if (handleAuthError(auditError)) {
-          A.progressEnd();
-          return;
-        }
-        wireguardAuditBody.innerHTML = A.inlineError('审计记录加载失败', auditError.message);
-      }
+  }, false);
+
+  const loadWireGuardAudit = refreshable(async () => {
+    if (!wireguardAuditBody) return;
+    try {
+      const audit = await readDashboard('/api/wireguard/audit?limit=50');
+      renderWireGuardAudit(audit || []);
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      wireguardAuditBody.innerHTML = A.inlineError('审计记录加载失败', err.message);
     }
-    A.progressEnd();
-  }
+  }, false);
 
   function renderWireGuard(list) {
     const navCount = document.getElementById('navWireGuard');
-    if (navCount) navCount.textContent = String(list.length);
+    if (navCount) setText(navCount, String(list.length));
     if (!list.length) {
+      if (wireguardBody.querySelector('.empty')) return;
       wireguardBody.innerHTML = A.emptyState({
         icon: 'link',
         title: '还没有 WireGuard 设备',
@@ -465,8 +540,10 @@
       });
       return;
     }
+    const idOf = device => String(wgField(device, 'ID', 'id'));
+    list.sort((a, b) => idOf(a).localeCompare(idOf(b)));
     const rows = list.map((device) => {
-      const id = String(wgField(device, 'ID', 'id'));
+      const id = idOf(device);
       const user = String(wgField(device, 'UserID', 'userId'));
       const name = String(wgField(device, 'Name', 'name') || id);
       const publicKey = String(wgField(device, 'PublicKey', 'publicKey'));
@@ -495,7 +572,7 @@
           : '<button class="btn btn--secondary btn--sm" data-wg-action="toggle" data-wg-id="' + A.escapeHtml(id) + '"' + actionDisabled + '>' + (enabled ? '停用' : '启用') + '</button> ' +
             '<button class="btn btn--secondary btn--sm" data-wg-action="rotate" data-wg-id="' + A.escapeHtml(id) + '"' + actionDisabled + '>轮换公钥</button> ' +
             '<button class="btn btn--ghost-danger btn--sm" data-wg-action="revoke" data-wg-id="' + A.escapeHtml(id) + '">撤销</button>';
-      return '<tr>' +
+      return rowStart('device', id) +
         '<td><div class="strong">' + A.escapeHtml(name) + '</div><div class="muted mono">' + A.escapeHtml(id) + '</div><div class="muted">' + A.escapeHtml(user) + '</div></td>' +
         '<td><div class="mono" style="font-size:11px;max-width:260px;overflow:hidden;text-overflow:ellipsis">' + A.escapeHtml(publicKey) + '</div></td>' +
         '<td><div class="mono">' + A.escapeHtml(address4) + '</div><div class="mono muted">' + A.escapeHtml(address6) + '</div></td>' +
@@ -503,12 +580,13 @@
         '<td style="white-space:nowrap">' + actions + '</td>' +
       '</tr>';
     }).join('');
-    wireguardBody.innerHTML = '<div class="table-wrap"><table class="ui-table"><thead><tr><th>设备</th><th>公钥</th><th>隧道地址</th><th>状态</th><th>操作</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+    renderTable(wireguardBody, '<th>设备</th><th>公钥</th><th>隧道地址</th><th>状态</th><th>操作</th>', rows);
   }
 
   function renderWireGuardEnrollments(items) {
     if (!wireguardEnrollmentsBody) return;
     if (!items.length) {
+      if (wireguardEnrollmentsBody.querySelector('.empty')) return;
       wireguardEnrollmentsBody.innerHTML = A.emptyState({
         icon: 'ticket',
         title: '暂无邀请码记录',
@@ -535,7 +613,7 @@
             ? '<span class="badge badge--warning">已过期，待清理</span>'
             : '<span class="badge badge--info">待使用</span>';
       const canRevoke = !usedAt && !revokedAt;
-      return '<tr>' +
+      return rowStart('enrollment', id) +
         '<td><div class="strong">' + A.escapeHtml(deviceName) + '</div><div class="muted mono">' + A.escapeHtml(deviceID) + '</div></td>' +
         '<td><div class="muted">用户</div><div class="mono">' + A.escapeHtml(userID) + '</div></td>' +
         '<td><div>' + A.escapeHtml(createdAt ? new Date(createdAt).toLocaleString() : '—') + '</div><div class="muted">到期：' + A.escapeHtml(expiresAt ? new Date(expiresAt).toLocaleString() : '—') + '</div></td>' +
@@ -545,14 +623,13 @@
           : '<span class="muted">—</span>') + '</td>' +
       '</tr>';
     }).join('');
-    wireguardEnrollmentsBody.innerHTML =
-      '<div class="table-wrap"><table class="ui-table"><thead><tr><th>设备</th><th>归属用户</th><th>创建 / 到期时间</th><th>状态</th><th>操作</th></tr></thead><tbody>' +
-      rows + '</tbody></table></div>';
+    renderTable(wireguardEnrollmentsBody, '<th>设备</th><th>归属用户</th><th>创建 / 到期时间</th><th>状态</th><th>操作</th>', rows);
   }
 
   function renderWireGuardAudit(events) {
     if (!wireguardAuditBody) return;
     if (!events.length) {
+      if (wireguardAuditBody.querySelector('.empty')) return;
       wireguardAuditBody.innerHTML = A.emptyState({
         icon: 'activity',
         title: '暂无审计记录',
@@ -577,14 +654,13 @@
           (reason ? '<div class="muted">' + A.escapeHtml(reason) + '</div>' : '') + '</td>' +
       '</tr>';
     }).join('');
-    wireguardAuditBody.innerHTML =
-      '<div class="table-wrap"><table class="ui-table"><thead><tr><th>时间</th><th>操作</th><th>用户</th><th>设备</th><th>结果</th></tr></thead><tbody>' +
-      rows + '</tbody></table></div>';
+    renderTable(wireguardAuditBody, '<th>时间</th><th>操作</th><th>用户</th><th>设备</th><th>结果</th>', rows);
   }
 
-  async function mutateWireGuardDevice(deviceID, method, body, successMessage) {
+  async function mutateWireGuardDevice(button, method, body, successMessage) {
+    const finish = beginRowAction(button);
     try {
-      await A.api('/api/wireguard/devices/' + encodeURIComponent(deviceID), {
+      await A.api('/api/wireguard/devices/' + encodeURIComponent(button.dataset.wgId), {
         method,
         body,
       });
@@ -592,6 +668,8 @@
       await loadWireGuard();
     } catch (err) {
       if (!handleAuthError(err)) A.toast('WireGuard 操作失败：' + err.message, 'error');
+    } finally {
+      finish();
     }
   }
 
@@ -599,22 +677,21 @@
     wireguardBody.addEventListener('click', (event) => {
       const button = event.target.closest('[data-wg-action]');
       if (!button || button.disabled) return;
-      const deviceID = button.dataset.wgId;
       const action = button.dataset.wgAction;
       if (action === 'approve') {
-        mutateWireGuardDevice(deviceID, 'PATCH', { approved: true }, '设备已批准，客户端将在下次重连时自动接入');
+        mutateWireGuardDevice(button, 'PATCH', { approved: true }, '设备已批准，客户端将在下次重连时自动接入');
       } else if (action === 'reject' && window.confirm('拒绝后该设备凭证将失效，确认继续吗？')) {
-        mutateWireGuardDevice(deviceID, 'PATCH', { approved: false }, '设备注册已拒绝');
+        mutateWireGuardDevice(button, 'PATCH', { approved: false }, '设备注册已拒绝');
       } else if (action === 'toggle') {
         const enable = button.textContent.trim() === '启用';
-        mutateWireGuardDevice(deviceID, 'PATCH', { enabled: enable }, enable ? '设备已启用' : '设备已停用');
+        mutateWireGuardDevice(button, 'PATCH', { enabled: enable }, enable ? '设备已启用' : '设备已停用');
       } else if (action === 'rotate') {
         const publicKey = window.prompt('输入新的 WireGuard 公钥（Base64）');
         if (publicKey && publicKey.trim()) {
-          mutateWireGuardDevice(deviceID, 'PATCH', { publicKey: publicKey.trim() }, '公钥已轮换');
+          mutateWireGuardDevice(button, 'PATCH', { publicKey: publicKey.trim() }, '公钥已轮换');
         }
       } else if (action === 'revoke' && window.confirm('撤销后该设备将无法重新建立隧道，确认继续吗？')) {
-        mutateWireGuardDevice(deviceID, 'DELETE', undefined, '设备已撤销');
+        mutateWireGuardDevice(button, 'DELETE', undefined, '设备已撤销');
       }
     });
   }
@@ -654,7 +731,7 @@
       if (!button || button.disabled) return;
       const id = button.dataset.wgEnrollmentRevoke;
       if (!window.confirm('确定撤销这个尚未使用的邀请码吗？撤销后无法恢复。')) return;
-      button.disabled = true;
+      const finish = beginRowAction(button);
       try {
         await A.api('/api/wireguard/enrollments/' + encodeURIComponent(id), { method: 'DELETE' });
         A.toast('邀请码已撤销', 'success');
@@ -662,7 +739,7 @@
       } catch (err) {
         if (!handleAuthError(err)) A.toast('撤销邀请码失败：' + err.message, 'error');
       } finally {
-        button.disabled = false;
+        finish();
       }
     });
   }
@@ -1048,33 +1125,34 @@
      日志
      ============================================================ */
   const logViewer = document.getElementById('logViewer');
-  let logsFirst = true;
-
-  async function loadLogs() {
-    if (logsFirst) {
+  const autoScrollLogs = document.getElementById('autoScrollLogs');
+  function scrollLogsToEnd() {
+    if (autoScrollLogs.checked) logViewer.scrollTop = logViewer.scrollHeight;
+  }
+  autoScrollLogs.addEventListener('change', scrollLogsToEnd);
+  let previousLogLines = [];
+  const loadLogs = refreshable(async first => {
+    if (first) {
       logViewer.innerHTML = '<div class="skeleton sk-line" style="height:12px"></div>'.repeat(12);
-    } else {
-      A.progressStart();
     }
     try {
-      const d = await A.api('/api/logs?n=500');
-      logsFirst = false;
+      const d = await readDashboard('/api/logs?n=500');
       renderLogs(d.logs || []);
     } catch (err) {
-      logsFirst = false;
       if (handleAuthError(err)) return;
+      previousLogLines = [];
       logViewer.innerHTML = '<div style="color:#FCA5A5;padding:12px">日志加载失败：' + A.escapeHtml(err.message) + '</div>';
-    } finally {
-      A.progressEnd();
     }
-  }
+  });
 
   function renderLogs(list) {
     if (!list.length) {
+      previousLogLines = [];
+      if (logViewer.textContent === '暂无日志输出') return;
       logViewer.innerHTML = '<div style="color:#64748B;padding:12px">暂无日志输出</div>';
       return;
     }
-    const html = list.map((l) => {
+    const lines = list.map((l) => {
       const t = new Date(l.time);
       const ts = String(t.getHours()).padStart(2, '0') + ':' +
         String(t.getMinutes()).padStart(2, '0') + ':' +
@@ -1083,10 +1161,19 @@
         '<span class="log-line__time">' + ts + '</span>' +
         '<span class="log-line__level">' + A.escapeHtml(l.level) + '</span>' +
         '<span class="log-line__msg">' + A.escapeHtml(l.msg) + '</span></div>';
-    }).join('');
-    const autoScroll = document.getElementById('autoScrollLogs').checked;
-    logViewer.innerHTML = html;
-    if (autoScroll) logViewer.scrollTop = logViewer.scrollHeight;
+    });
+    // 日志接口只返回最近 500 条。窗口前移时保留重叠内容，避免重复滚动和朗读。
+    const offset = previousLogLines.indexOf(lines[0]);
+    const retained = offset < 0 ? [] : previousLogLines.slice(offset);
+    if (retained.length && retained.every((line, i) => lines[i] === line)) {
+      if (!offset && retained.length === lines.length) return;
+      for (let i = 0; i < offset; i++) logViewer.firstElementChild.remove();
+      logViewer.insertAdjacentHTML('beforeend', lines.slice(retained.length).join(''));
+    } else {
+      logViewer.innerHTML = lines.join('');
+    }
+    previousLogLines = lines;
+    scrollLogsToEnd();
   }
 
   /* ============================================================
@@ -1095,11 +1182,12 @@
   setInterval(() => {
     if (document.hidden) return;
     if (!navigator.onLine) return;
-    if (currentView === 'overview') loadOverview();
-    else if (currentView === 'clients' && document.getElementById('autoRefreshClients').checked) loadClients();
-    else if (currentView === 'proxies') loadProxies();
-    else if (currentView === 'wireguard') loadWireGuard();
-    else if (currentView === 'logs') loadLogs();
+    const poll = { background: true };
+    if (currentView === 'overview') loadOverview(poll);
+    else if (currentView === 'clients' && document.getElementById('autoRefreshClients').checked) loadClients(poll);
+    else if (currentView === 'proxies') loadProxies(poll);
+    else if (currentView === 'wireguard') loadWireGuard(poll);
+    else if (currentView === 'logs') loadLogs(poll);
   }, 5000);
 
   // 网络恢复后自动刷新当前视图（无需用户操作）

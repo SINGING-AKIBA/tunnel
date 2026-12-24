@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -131,6 +132,161 @@ func TestConfigRejectsBlankDashboardUser(t *testing.T) {
 			after.DashboardUser != before.DashboardUser || after.DashboardPwd != before.DashboardPwd || after.ServerPort != before.ServerPort {
 			t.Errorf("blank dashboard user should reject the entire update, got HTTP %d", rec.Code)
 		}
+	}
+}
+
+func TestConfigRejectsCrossOriginPost(t *testing.T) {
+	t.Setenv("TUNNEL_HOME", t.TempDir())
+	c := newClientForLifecycleTest(t)
+	before := c.Config()
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7400/api/config",
+		strings.NewReader(`{"serverPort":7001,"dashboardPort":7400,"dashboardUser":"changed","wireguardDnsServers":["10.0.0.53"]}`))
+	req.Header.Set("Origin", "https://other.example.test")
+	rec := httptest.NewRecorder()
+	NewDashboard(c).handleConfig(rec, req)
+	after := c.Config()
+	if rec.Code != http.StatusForbidden || after.DashboardUser != before.DashboardUser ||
+		!slices.Equal(after.WireGuardDNSServers, before.WireGuardDNSServers) || len(c.reloadCh) != 0 {
+		t.Fatalf("cross-origin update should be rejected without changing settings, got HTTP %d", rec.Code)
+	}
+}
+
+func TestWireGuardDNSSettings(t *testing.T) {
+	t.Setenv("TUNNEL_HOME", t.TempDir())
+	c := newClientForLifecycleTest(t)
+	d := NewDashboard(c)
+	read := func() clientSettingsInput {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		d.handleConfig(rec, httptest.NewRequest(http.MethodGet, "/api/config", nil))
+		var cfg clientSettingsInput
+		if err := json.Unmarshal(rec.Body.Bytes(), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	write := func(base, next clientSettingsInput, want int) {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{"baseline": base, "config": next})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		d.handleConfig(rec, httptest.NewRequest(http.MethodPost, "/api/config", strings.NewReader(string(body))))
+		if rec.Code != want || (want == http.StatusBadRequest && !strings.Contains(rec.Body.String(), "DNS")) {
+			t.Fatalf("DNS update returned HTTP %d, want %d. %s", rec.Code, want, rec.Body.String())
+		}
+	}
+
+	base := read()
+	next := base
+	next.WireGuardDNSServers = []string{" 10.0.0.53 ", "10.0.0.54", "10.0.0.55", "10.0.0.56"}
+	write(base, next, http.StatusOK)
+	saved := read()
+	if !slices.Equal(saved.WireGuardDNSServers, []string{"10.0.0.53", "10.0.0.54", "10.0.0.55", "10.0.0.56"}) || len(c.reloadCh) != 1 {
+		t.Fatalf("DNS not saved or reconnect not requested: %v", saved.WireGuardDNSServers)
+	}
+	<-c.reloadCh
+	// Another tab saves an unrelated setting from an older snapshot.
+	next = base
+	next.DashboardUser = "updated"
+	write(base, next, http.StatusOK)
+	if !slices.Equal(read().WireGuardDNSServers, saved.WireGuardDNSServers) || len(c.reloadCh) != 0 {
+		t.Fatal("stale snapshot replaced the chosen DNS servers")
+	}
+
+	base = read()
+	next = base
+	next.ServerPort++
+	for _, dns := range [][]string{
+		{"10.0.0.53", "10.0.0.54", "10.0.0.55", "10.0.0.56", "10.0.0.57"},
+		{"0.1.2.3"}, {"240.0.0.1"},
+		{"10.0.0.53", ""}, {"127.0.0.1"}, {"0.0.0.0"}, {"224.0.0.1"}, {"resolver.test"}, {"10.0.0.53:53"}, {"2001:db8::53"},
+	} {
+		next.WireGuardDNSServers = dns
+		write(base, next, http.StatusBadRequest)
+		if c.Config().ServerPort != base.ServerPort || len(c.reloadCh) != 0 || !slices.Equal(c.Config().WireGuardDNSServers, base.WireGuardDNSServers) {
+			t.Fatalf("invalid DNS partially changed the configuration: %v", dns)
+		}
+	}
+	next = base
+	next.WireGuardDNSServers = []string{}
+	write(base, next, http.StatusOK)
+	if !slices.Equal(read().WireGuardDNSServers, config.DefaultClientConfig().WireGuardDNSServers) {
+		t.Fatal("empty input should restore client defaults")
+	}
+
+	base = read()
+	next = base
+	next.WireGuardMode = "global"
+	if runtime.GOOS == "windows" {
+		conflict := next
+		conflict.ServerAddr = "192.0.2.11"
+		conflict.WireGuardEndpoint = "192.0.2.22:51820"
+		for _, ip := range []string{"192.0.2.11", "192.0.2.22"} {
+			conflict.WireGuardDNSServers = []string{ip}
+			write(base, conflict, http.StatusBadRequest)
+			if c.Config().ServerAddr != base.ServerAddr || c.Config().WireGuardMode != base.WireGuardMode {
+				t.Fatal("DNS conflict should reject the entire update")
+			}
+		}
+	}
+	next.WireGuardDNSServers = []string{"2001:db8::53"}
+	// 提交的策略不能绕过本机正在使用的 IPv6 阻断策略。
+	next.WireGuardIPv6Policy = "tunnel"
+	for _, policy := range []string{"blocked", "", "tunnel"} {
+		if err := c.store.Update(func(cfg *config.ClientConfig) {
+			cfg.WireGuardIPv6Policy = policy
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS == "linux" && policy == "tunnel" {
+			write(base, next, http.StatusOK)
+			if !slices.Equal(read().WireGuardDNSServers, next.WireGuardDNSServers) {
+				t.Fatal("global IPv6 resolver was not preserved")
+			}
+		} else {
+			write(base, next, http.StatusBadRequest)
+		}
+	}
+
+	// 页面仍显示全局模式，但另一个页面已切换成应用代理。
+	base = next
+	if err := c.store.Update(func(cfg *config.ClientConfig) {
+		cfg.WireGuardMode = "app-proxy"
+		cfg.WireGuardDNSServers = []string{"10.0.0.53"}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	next.WireGuardDNSServers = []string{"2001:db8::54"}
+	write(base, next, http.StatusBadRequest)
+
+	// 切换模式也必须校验原有 DNS。可在同一次提交中显式改为 IPv4。
+	if err := c.store.Update(func(cfg *config.ClientConfig) {
+		cfg.WireGuardMode = "global"
+		cfg.WireGuardDNSServers = []string{"2001:db8::53"}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	base = read()
+	next = base
+	next.DashboardUser = "new-admin"
+	next.WireGuardDNSServers = nil
+	write(base, next, http.StatusOK)
+	if got := read(); got.DashboardUser != next.DashboardUser || !slices.Equal(got.WireGuardDNSServers, base.WireGuardDNSServers) {
+		t.Fatal("saving unrelated settings changed the existing IPv6 resolver")
+	}
+	next.WireGuardMode = "app-proxy"
+	write(base, next, http.StatusBadRequest)
+	next.WireGuardDNSServers = base.WireGuardDNSServers
+	write(base, next, http.StatusBadRequest)
+	if got := read(); got.WireGuardMode != "global" || !slices.Equal(got.WireGuardDNSServers, base.WireGuardDNSServers) {
+		t.Fatal("mode change partially applied with an incompatible DNS server")
+	}
+	next.WireGuardDNSServers = []string{"10.0.0.54"}
+	write(base, next, http.StatusOK)
+	if got := read(); got.WireGuardMode != "app-proxy" || !slices.Equal(got.WireGuardDNSServers, next.WireGuardDNSServers) {
+		t.Fatal("mode change with a compatible DNS server did not apply")
 	}
 }
 
@@ -289,8 +445,9 @@ func TestUpdateClientSettingsPreservesConcurrentStoreChanges(t *testing.T) {
 		ServerAddr: "old.example.test", ServerPort: 7000,
 		Token: "existing-token", DashboardPort: 7400,
 		DashboardUser: "admin", DashboardPwd: "existing-password",
-		LogLevel: "info",
-		Proxies:  []*msg.ProxyConf{{Name: "existing", Type: "tcp", LocalPort: 22}},
+		LogLevel:            "info",
+		WireGuardAllowedIPs: []string{"10.0.0.0/24"},
+		Proxies:             []*msg.ProxyConf{{Name: "existing", Type: "tcp", LocalPort: 22}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -299,7 +456,8 @@ func TestUpdateClientSettingsPreservesConcurrentStoreChanges(t *testing.T) {
 		ServerAddr: current.ServerAddr, ServerPort: current.ServerPort,
 		Token: current.Token, DashboardPort: current.DashboardPort,
 		DashboardUser: current.DashboardUser, DashboardPwd: current.DashboardPwd,
-		LogLevel: current.LogLevel,
+		LogLevel:            current.LogLevel,
+		WireGuardAllowedIPs: current.WireGuardAllowedIPs,
 	}
 
 	// 模拟其他请求先更新隧道列表和面板用户名；本次表单没有修改用户名，
@@ -309,6 +467,7 @@ func TestUpdateClientSettingsPreservesConcurrentStoreChanges(t *testing.T) {
 			Name: "concurrent", Type: "udp", LocalPort: 53,
 		})
 		cfg.DashboardUser = "concurrent-admin"
+		cfg.WireGuardAllowedIPs = []string{"10.1.0.0/24"}
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +476,8 @@ func TestUpdateClientSettingsPreservesConcurrentStoreChanges(t *testing.T) {
 		ServerAddr: "new.example.test", ServerPort: 7001,
 		Token: "********", DashboardPort: 7401,
 		DashboardUser: baseline.DashboardUser, DashboardPwd: "********",
-		LogLevel: "debug",
+		LogLevel:            "debug",
+		WireGuardAllowedIPs: baseline.WireGuardAllowedIPs,
 	})
 	if err != nil {
 		t.Fatalf("更新客户端设置失败: %v", err)
@@ -332,6 +492,9 @@ func TestUpdateClientSettingsPreservesConcurrentStoreChanges(t *testing.T) {
 	}
 	if got.DashboardUser != "concurrent-admin" {
 		t.Fatalf("旧页面快照覆盖了并发修改的面板用户名: %q", got.DashboardUser)
+	}
+	if !slices.Equal(got.WireGuardAllowedIPs, []string{"10.1.0.0/24"}) {
+		t.Fatalf("旧页面快照覆盖了服务器重新下发的路由: %v", got.WireGuardAllowedIPs)
 	}
 	if got.Token != "existing-token" || got.DashboardPwd != "existing-password" {
 		t.Fatal("未修改的凭据占位符应保留原值")

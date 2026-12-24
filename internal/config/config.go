@@ -17,10 +17,11 @@ import (
 // 服务端配置
 // ============================================================
 
-// WireGuardEgressPolicy 保存管理员明确批准的应用协议端口与网络范围。
+// WireGuardEgressPolicy 保存管理员明确批准的应用端口、DNS 解析器与网络范围。
 type WireGuardEgressPolicy struct {
 	TCP       string `json:"tcp"`
 	UDP       string `json:"udp"`
+	DNS       string `json:"dns,omitempty"`
 	WireGuard string `json:"wireguard"`
 	WAN       string `json:"wan"`
 	Pool      string `json:"pool"`
@@ -240,6 +241,7 @@ func cloneConfig[T any](cfg T) T {
 		return any(clone).(T)
 	case ClientConfig:
 		clone := value
+		clone.WireGuardDNSServers = append([]string(nil), value.WireGuardDNSServers...)
 		clone.WireGuardAllowedIPs = append([]string(nil), value.WireGuardAllowedIPs...)
 		clone.Proxies = make([]*msg.ProxyConf, len(value.Proxies))
 		for i, proxy := range value.Proxies {

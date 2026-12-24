@@ -103,6 +103,7 @@
       method: opts.method || 'GET',
       headers: Object.assign({}, opts.headers),
       credentials: 'same-origin',
+      signal: opts.signal,
     };
     if (opts.body !== undefined) {
       init.headers['Content-Type'] = 'application/json';

@@ -266,6 +266,11 @@
                 <label class="field__label" for="cfgWireGuardKeepalive">Keepalive 秒数</label>
                 <input class="input input--mono" id="cfgWireGuardKeepalive" type="number" min="0" max="65535">
               </div>
+              <div class="field">
+                <label class="field__label" for="cfgWireGuardDNSServers">隧道 DNS</label>
+                <input class="input input--mono" id="cfgWireGuardDNSServers" aria-describedby="wireguardDnsHint" placeholder="留空恢复默认 DNS" autocomplete="off" spellcheck="false">
+                <div class="field__hint" id="wireguardDnsHint">填写 1 至 4 个隧道内可达的 IPv4 地址，用逗号或空格分隔。留空恢复默认值。</div>
+              </div>
             </div>
             <div class="row" style="margin-top:var(--space-3)">
               <button class="btn btn--secondary" type="button" id="saveWireGuardBtn">保存高级配置</button>
@@ -278,6 +283,10 @@
       <div class="card guide-card" id="vpnNext">
         <h2 class="card__title" id="vpnNextTitle">2　在应用里设置代理</h2>
         <p class="card__sub" id="vpnNextHint">连接成功后，这里会显示可复制的本机代理地址。</p>
+        <div id="vpnCheck" hidden>
+          <button class="btn btn--secondary" type="button" id="vpnCheckBtn">通过 VPN 检测微软 HTTPS</button>
+          <div class="guide-feedback" id="vpnCheckResult" role="status"></div>
+        </div>
         <div id="proxyAddresses" hidden>
           <div class="copy-line"><span>SOCKS5</span><code id="socksAddress"></code><button class="btn btn--secondary" type="button" data-copy-field="socksAddress">复制 SOCKS5</button></div>
           <div class="copy-line"><span>HTTP CONNECT</span><code id="httpAddress"></code><button class="btn btn--secondary" type="button" data-copy-field="httpAddress">复制 HTTP</button></div>
