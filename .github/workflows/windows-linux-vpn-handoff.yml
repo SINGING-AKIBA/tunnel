@@ -17,12 +17,53 @@ on:
       - 'internal/server/**'
       - 'internal/wireguard/**'
   workflow_dispatch:
+    inputs:
+      lab_id:
+        description: '留空运行原有三组测试。smoke 验证 Linux 安装，其余由本机联调工具生成。'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 jobs:
+  desktop-lab:
+    name: Temporary Linux server for Windows app proxy
+    if: github.event_name == 'workflow_dispatch' && inputs.lab_id != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - name: Check test mode
+        shell: bash
+        env:
+          LAB_ID: ${{ inputs.lab_id }}
+        run: '[[ "$LAB_ID" == smoke || "$LAB_ID" =~ ^[0-9A-F]{32}$ ]]'
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Build and verify the isolated handoff
+        timeout-minutes: 7
+        run: |
+          bash -n tools/ci/vpn-lab.sh
+          go test -race ./tools/vpnlab
+          go build -trimpath -o "$RUNNER_TEMP/tunnel-server" ./cmd/tunnel-server
+          go build -trimpath -o "$RUNNER_TEMP/vpnlab" ./tools/vpnlab
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq iproute2 iptables nftables wireguard-tools dnsmasq-base dnsutils
+      - name: Install the systemd service and test the Windows link
+        timeout-minutes: 46
+        env:
+          LAB_ID: ${{ inputs.lab_id }}
+          LAB_HANDOFF: ${{ secrets[format('TUNNEL_VPN_LAB_{0}', inputs.lab_id)] }}
+        run: bash tools/ci/vpn-lab.sh
+
   handoff:
+    if: github.event_name != 'workflow_dispatch' || inputs.lab_id == ''
     name: Windows QR, Wintun and Linux / ${{ matrix.profile }}
     runs-on: windows-latest
     timeout-minutes: 18
