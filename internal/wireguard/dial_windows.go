@@ -10,7 +10,6 @@ import (
 	"net"
 	"strings"
 	"syscall"
-	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -41,20 +40,8 @@ func NewInterfaceDialContext(interfaceName string, dnsServers ...string) (func(c
 		}
 		return controlErr
 	}
-	resolverDialer := &net.Dialer{Timeout: 15 * time.Second, Control: control}
-	resolver, err := proxyResolver(dnsServers, resolverDialer.DialContext)
-	if err != nil {
-		return nil, err
-	}
-	dialer := &net.Dialer{Timeout: 15 * time.Second, Control: control, Resolver: resolver}
-	return func(ctx context.Context, network, address string) (net.Conn, error) {
-		if strings.HasPrefix(network, "tcp") {
-			network = "tcp4"
-		} else if strings.HasPrefix(network, "udp") {
-			network = "udp4"
-		}
-		return dialer.DialContext(ctx, network, address)
-	}, nil
+	dialer := &net.Dialer{Control: control}
+	return newProxyDialContext(dnsServers, dialer.DialContext)
 }
 
 func windowsUnicastInterfaceOption(index uint32, ipv6 bool) (level, option, value int) {

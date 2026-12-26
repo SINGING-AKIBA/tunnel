@@ -313,12 +313,28 @@ async function run() {
     await verifyProxies();
     console.log('CI_VPN_STAGE core_proxies_verified');
 
+    // 隔离环境中主 DNS 丢包，备用 DNS 指向测试区。只读取两条规则的包计数。
+    const dnsCounts = () => {
+      const { nftables } = JSON.parse(web.linux('/usr/sbin/nft', '-j', 'list', 'chain', 'inet', 'tunnel_ci_dns', 'failover'));
+      const counts = nftables.filter(item => item.rule)
+        .map(({ rule }) => rule.expr.find(expr => expr.counter)?.counter.packets);
+      need(counts.length === 2 && counts.every(Number.isSafeInteger));
+      return counts;
+    };
+    let [primary, backup] = dnsCounts();
     for (const [name, proxy, flags] of protocols) {
       begin('dns_' + name);
       const hostname = name + '.tunnel-ci.test';
       const payload = randomBytes(128).toString('hex');
+      const started = Date.now();
       const response = curl(['--noproxy', '', '--proxy', proxy, ...flags, '--data-binary', payload],
         'http://' + hostname + ':18080/echo');
+      const elapsed = Date.now() - started;
+      const [dropped, answered] = dnsCounts();
+      console.log('CI_VPN_DIAGNOSTIC ' + name + '_dns_drop,backup,http_ms=' +
+        [dropped - primary, answered - backup, elapsed].join(','));
+      need(answered > backup && (name === 'socks5' ? dropped > primary : dropped === primary));
+      [primary, backup] = [dropped, answered];
       need(response.status === 0);
       const echo = JSON.parse(response.stdout);
       need(echo.payload === payload && echo.source === '198.18.77.1');
@@ -327,6 +343,7 @@ async function run() {
       wsl(distro, 'grep', '-Fq', 'query[A] ' + hostname + ' from 198.18.77.1', runDir + '/resolver.log');
       console.log('CI_VPN_STAGE dns_' + name + '_resolved_over_tunnel');
     }
+    console.log('CI_VPN_STAGE dns_failover_and_cooldown_verified');
 
     await verifyGlobal(web, async () => {
       begin('global_isolated_dns_http');
@@ -337,6 +354,7 @@ async function run() {
       const echo = JSON.parse(response.stdout);
       need(echo.payload === payload && echo.source === '198.18.77.1');
       wsl(distro, 'grep', '-Fq', 'query[A] global.tunnel-ci.test from 198.18.77.1', runDir + '/resolver.log');
+      need(dnsCounts()[1] > backup);
       console.log('CI_VPN_STAGE global_dns_http_and_snat_verified');
     });
     begin('server_stop');

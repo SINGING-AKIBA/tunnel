@@ -350,6 +350,10 @@ done
 ip netns exec "$exit_netns" ss -H -lun 'sport = :53' | grep -F '198.18.77.2:53' >/dev/null
 nft -f - <<'NFT_DNS'
 add table inet tunnel_ci_dns
+# 仅在隔离环境的隧道入口模拟主 DNS 无响应，记录主备请求，再将备用请求转给本地测试区。
+add chain inet tunnel_ci_dns failover { type filter hook prerouting priority -110; policy accept; }
+add rule inet tunnel_ci_dns failover iifname "wg-tunnel-srv" ip daddr 1.1.1.1 meta l4proto { udp, tcp } th dport 53 counter drop
+add rule inet tunnel_ci_dns failover iifname "wg-tunnel-srv" ip daddr 1.0.0.1 meta l4proto { udp, tcp } th dport 53 counter
 add chain inet tunnel_ci_dns redirect_dns { type nat hook prerouting priority dstnat; policy accept; }
 add rule inet tunnel_ci_dns redirect_dns iifname "wg-tunnel-srv" meta nfproto ipv4 udp dport 53 dnat ip to 198.18.77.2
 add rule inet tunnel_ci_dns redirect_dns iifname "wg-tunnel-srv" meta nfproto ipv4 tcp dport 53 dnat ip to 198.18.77.2
