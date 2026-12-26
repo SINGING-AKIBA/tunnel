@@ -5,23 +5,46 @@ async function verifyGlobal(h, probe) {
   const { client, status, poll, need, begin } = h;
   need(process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted');
   const disconnect = async () => {
-    await client.locator('#disconnectWireGuardBtn').click();
+    const [response] = await Promise.all([
+      client.waitForResponse(r => r.url().endsWith('/api/wireguard/disconnect'), { timeout: 10000 }),
+      client.locator('#disconnectWireGuardBtn').click(),
+    ]);
+    need(response.ok());
     await poll(async () => {
       const s = await status();
       return s?.state === 'disconnected' && !s.cleanupPending;
     }, 8000);
-    await client.locator('#connectWireGuardBtn').waitFor();
+    // The dashboard reloads saved settings after disconnect. Wait for it
+    // before choosing the next mode, so the refresh cannot undo the selection.
+    await client.locator('#wireguardConnectHint').filter({ hasText: '代理已断开' }).waitFor();
+    await client.locator('#connectWireGuardBtn:enabled').waitFor();
   };
   const connect = async mode => {
     await client.locator('#cfgWireGuardMode').selectOption(mode);
     if (mode === 'global') {
       client.once('dialog', d => d.type() === 'confirm' && d.message().includes('全局代理') ? d.accept() : d.dismiss());
     }
-    await client.locator('#connectWireGuardBtn').click();
+    const [response] = await Promise.all([
+      client.waitForResponse(r => r.url().endsWith('/api/config') && r.request().method() === 'POST'),
+      client.locator('#connectWireGuardBtn').click(),
+    ]);
+    const sent = response.request().postDataJSON()?.config;
+    console.log('CI_VPN_DIAGNOSTIC switch_status,mode_match=' +
+      [response.status(), Number(sent?.wireguardMode === mode)].join(','));
+    need(response.ok() && sent?.wireguardMode === mode && !sent.wireguardEnrollmentToken);
+    let last = '';
     await poll(async () => {
       const s = await status();
+      const detail = String(s?.lastError || '');
+      const reason = !detail ? 'none' : /wintun|native tun/i.test(detail) ? 'wintun' :
+        /handshake|握手/i.test(detail) ? 'handshake' : /route|路由/i.test(detail) ? 'route' :
+          /listen|proxy|代理/i.test(detail) ? 'proxy' : /WFP/.test(detail) ? 'wfp' : 'other';
+      const state = ['connected', 'connecting', 'disconnected', 'reconnecting', 'error'].includes(s?.state) ? s.state : 'unknown';
+      const evidence = [state, reason, Number(s?.mode === mode), Number(!!s?.hasHandshake)].join(',');
+      if (last !== evidence) console.log('CI_VPN_DIAGNOSTIC switch_state,reason,mode_match,handshake=' + evidence);
+      last = evidence;
       return s?.state === 'connected' && s.hasHandshake && s.mode === mode && !s.lastError;
-    }, 12000);
+    }, 18000);
   };
   begin('disconnect_application_proxy');
   await disconnect();
@@ -105,8 +128,35 @@ async function verifyWeb(h) {
   console.log('CI_VPN_STAGE admin_confirmed_scoped_egress_default_drop_preserved');
 
   const site = 'https://example.com/';
+  function traffic() {
+    const totals = [0, 0, 0, 0];
+    const rules = linux('/usr/sbin/iptables-save', '-c', '-t', 'filter');
+    for (const line of rules.split('\n')) {
+      const match = line.match(/^\[(\d+):\d+\] -A TLSWG-.* --([ds])port (53|443)\b/);
+      if (!match) continue;
+      const i = (match[3] === '53' ? 0 : 2) + Number(match[2] === 's');
+      totals[i] += Number(match[1]);
+    }
+    return totals;
+  }
+  // In this nested deployment the Linux WAN uses the same hosted VM.
+  // Independently test the guest's own uplink, with DNS resolved before
+  // changing Windows routes. Never forward a test credential to the site.
+  const address = linux('python3', '-c', "import socket; print(socket.gethostbyname('example.com'))").trim();
+  need(/^\d{1,3}(\.\d{1,3}){3}$/.test(address));
+  const checkWAN = () => {
+    try {
+      linux('python3', '-c',
+        "import socket,ssl,sys; s=socket.create_connection((sys.argv[1],443),3); " +
+        "ssl.create_default_context().wrap_socket(s,server_hostname='example.com').close()", address);
+      console.log('CI_VPN_DIAGNOSTIC linux_wan_tls=ok');
+    } catch (_) {
+      console.log('CI_VPN_DIAGNOSTIC linux_wan_tls=failed');
+    }
+  };
   async function webpage(proxy) {
     const before = counters();
+    const packets = traffic();
     // Chromium uses SOCKS5 for proxy-side resolution. socks5h is curl syntax.
     const ctx = await browser.newContext(proxy ? { proxy: { server: proxy.replace('socks5h:', 'socks5:') } } : {});
     try {
@@ -116,12 +166,19 @@ async function verifyWeb(h) {
       need(response?.ok() && (await page.title()).includes('Example Domain'));
       const after = counters();
       need(after.rx > before.rx && after.tx > before.tx);
+    } catch (error) {
+      const code = String(error.message).match(/net::(ERR_[A-Z0-9_]+)/)?.[1]?.toLowerCase();
+      console.log('CI_VPN_DIAGNOSTIC edge_error=' + (code || (error.name === 'TimeoutError' ? 'timeout' : 'other')));
+      throw error;
     } finally {
       await ctx.close();
+      console.log('CI_VPN_DIAGNOSTIC dns_out,dns_back,https_out,https_back=' +
+        traffic().map((n, i) => n - packets[i]).join(','));
     }
   }
   begin('app_proxy_dashboard_https');
   await showCheck(true);
+  checkWAN();
   for (const [name, proxy] of protocols) {
     begin(name + '_edge_https');
     await webpage(proxy);
@@ -129,6 +186,9 @@ async function verifyWeb(h) {
   }
   await verifyGlobal(h, async () => {
     begin('global_edge_https');
+    checkWAN();
+    const direct = curl(['--noproxy', '*', '-4', '--max-time', '5'], site);
+    console.log('CI_VPN_DIAGNOSTIC global_curl=' + (direct.status ?? 'unknown'));
     await webpage();
     console.log('CI_VPN_STAGE global_edge_public_https_verified');
   });
