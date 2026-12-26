@@ -223,6 +223,43 @@ func TestWireGuardEgressDNSConfirmationAndRollback(t *testing.T) {
 	}
 }
 
+func TestWireGuardEgressPlainForward(t *testing.T) {
+	p := testEgressPolicy(t)
+	chain := egressChain(p)
+	base := "-P INPUT ACCEPT\n-P FORWARD DROP\n-P OUTPUT ACCEPT\n"
+	layout, err := inspectEgressLayout(base, chain, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jump := "FORWARD -m comment --comment " + egressRuleTag + " -j " + chain
+	script := egressRestoreScript(p, layout, false)
+	if !strings.Contains(script, "-A "+jump+"\n") || strings.Contains(script, "DOCKER-USER") ||
+		strings.Contains(script, "-P FORWARD") || strings.Contains(script, "-F FORWARD") {
+		t.Fatalf("未在默认丢弃的空转发链追加独立跳转：%s", script)
+	}
+	owned := "-N " + chain + "\n-A " + jump + "\n"
+	layout, err = inspectEgressLayout(base+owned, chain, false)
+	if err != nil || !layout.managed || strings.Contains(egressRestoreScript(p, layout, false), "-A FORWARD") {
+		t.Fatalf("重启时不应重复添加规则：%+v %v", layout, err)
+	}
+	// Even if the host policy subsequently changes, revoke only the jump we own.
+	changed := strings.Replace(base, "FORWARD DROP", "FORWARD ACCEPT", 1) + owned + "-A FORWARD -j DROP\n"
+	layout, err = inspectEgressLayout(changed, chain, true)
+	if err != nil || !strings.Contains(egressRestoreScript(p, layout, true), "-D "+jump+"\n") {
+		t.Fatalf("无法撤销托管规则：%+v %v", layout, err)
+	}
+	for _, unsafe := range []string{
+		changed, base + "-A FORWARD -j DROP\n", base + "-N DOCKER-USER\n",
+		base + "-A FORWARD -s 10.0.0.0/8 -j ACCEPT\n", base + owned + "-A FORWARD -j RETURN\n",
+		base + strings.Replace(owned, "-A FORWARD ", "-A FORWARD -i eth0 ", 1),
+		base + owned + "-N DOCKER-USER\n-A FORWARD -j DOCKER-USER\n",
+	} {
+		if _, err := inspectEgressLayout(unsafe, chain, false); err == nil {
+			t.Errorf("不应接管现有转发策略：%q", unsafe)
+		}
+	}
+}
+
 func TestWireGuardEgressPreservesDockerRules(t *testing.T) {
 	p := testEgressPolicy(t)
 	chain := egressChain(p)

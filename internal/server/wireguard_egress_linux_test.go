@@ -50,12 +50,9 @@ func TestWireGuardEgressLinuxNamespace(t *testing.T) {
 		return string(out)
 	}
 	iptables("-P", "FORWARD", "DROP")
-	iptables("-N", "DOCKER-USER")
-	iptables("-A", "FORWARD", "-j", "DOCKER-USER")
-	iptables("-A", "DOCKER-USER", "-s", "10.240.1.99/32", "-j", "DROP")
-	iptables("-A", "DOCKER-USER", "-j", "RETURN")
-	baseline := iptables("-S")
+	plain := iptables("-S")
 	p := testEgressPolicy(t)
+	p.DNS = "1.0.0.1,1.1.1.1"
 	update := func(remove bool) {
 		t.Helper()
 		layout, err := inspectEgressLayout(iptables("-S"), egressChain(p), remove)
@@ -66,6 +63,21 @@ func TestWireGuardEgressLinuxNamespace(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	update(false)
+	update(false)
+	if got := iptables("-S"); strings.Count(got, "-A FORWARD ") != 1 || !strings.Contains(got, "-P FORWARD DROP") ||
+		!strings.Contains(got, "--dport 443") || strings.Count(got, "--dport 53 ") != 4 {
+		t.Fatalf("独立主机的放行规则不正确：\n%s", got)
+	}
+	update(true)
+	if got := iptables("-S"); got != plain {
+		t.Fatalf("撤销后未还原独立主机防火墙：\n%s", got)
+	}
+	iptables("-N", "DOCKER-USER")
+	iptables("-A", "FORWARD", "-j", "DOCKER-USER")
+	iptables("-A", "DOCKER-USER", "-s", "10.240.1.99/32", "-j", "DROP")
+	iptables("-A", "DOCKER-USER", "-j", "RETURN")
+	baseline := iptables("-S")
 	update(false)
 	chains := iptables("-S")
 	if !strings.Contains(chains, "--dport 443") || !strings.Contains(chains, "--dport 27015") ||

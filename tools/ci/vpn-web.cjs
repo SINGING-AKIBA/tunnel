@@ -39,8 +39,8 @@ async function verifyGlobal(h, probe) {
 async function verifyWeb(h) {
   const { begin, need, poll, client, server, browser, linux, curl, counters, protocols, status } = h;
   const dropped = () => {
-    const line = linux('iptables', '-n', '-v', '-x', '-L', 'FORWARD').split('\n')[0];
-    const count = line.match(/policy DROP (\d+) packets/);
+    const count = linux('iptables-save', '-c', '-t', 'filter').match(/^:FORWARD DROP \[(\d+):\d+\]/m);
+    if (!count) console.log('CI_VPN_DIAGNOSTIC drop_counter=missing');
     need(count);
     return Number(count[1]);
   };
@@ -55,10 +55,13 @@ async function verifyWeb(h) {
   const blocked = args => {
     const before = dropped();
     const result = curl([...args, '--max-time', '3'], 'https://1.1.1.1/');
-    need(!result.error && result.status === 28 && dropped() > before);
+    const delta = dropped() - before;
+    console.log('CI_VPN_DIAGNOSTIC curl_status,linux_drops=' + [result.status ?? 'unknown', delta].join(','));
+    need(!result.error && result.status === 28 && delta > 0);
   };
   begin('app_proxy_handshake_without_forwarding');
   blocked(['--noproxy', '', '--proxy', protocols[0][1]]);
+  begin('app_dashboard_check_blocked');
   await showCheck(false);
   need((await status()).hasHandshake);
   console.log('CI_VPN_STAGE app_proxy_handshake_web_blocked_by_linux');
@@ -70,8 +73,10 @@ async function verifyWeb(h) {
 
   begin('admin_web_policy');
   const form = server.locator('#wgEgressForm');
-  await form.locator('[name=tcp]').fill('80,443');
-  await form.locator('[name=dns]').fill('1.1.1.1,1.0.0.1');
+  await form.locator('#wgEgressWeb').click();
+  need(await form.locator('[name=tcp]').inputValue() === '80,443');
+  need(await form.locator('[name=dns]').inputValue() === '1.1.1.1,1.0.0.1');
+  need(linux('iptables', '-S', 'FORWARD').trim() === '-P FORWARD DROP');
   server.once('dialog', d => d.type() === 'confirm' && d.message().includes('80,443') &&
     d.message().includes('1.1.1.1') ? d.accept() : d.dismiss());
   const [preview] = await Promise.all([

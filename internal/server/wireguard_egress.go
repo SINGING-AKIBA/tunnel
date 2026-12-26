@@ -44,10 +44,19 @@ type egressPlan struct {
 	Policy       config.WireGuardEgressPolicy `json:"policy"`
 	Confirmation string                       `json:"confirmation"`
 	Action       string                       `json:"action"`
+	Parent       string                       `json:"parent"`
 }
 type firewallLayout struct {
 	managed  bool
+	plain    bool
 	position int
+}
+
+func (l firewallLayout) parent() string {
+	if l.plain {
+		return "FORWARD"
+	}
+	return "DOCKER-USER"
 }
 
 var excludedEgressIPv4 = []string{
@@ -175,8 +184,8 @@ func egressChain(p config.WireGuardEgressPolicy) string {
 
 func inspectEgressLayout(output string, chain string, removing bool) (firewallLayout, error) {
 	layout := firewallLayout{position: 1}
-	var forwardDrop, dockerJump, chainExists bool
-	var ownedReferences, returns int
+	var forwardDrop, dockerChain, dockerJump, chainExists bool
+	var forwardRules, ownedReferences, returns int
 	var dockerRules []string
 	for _, line := range strings.Split(output, "\n") {
 		f := strings.Fields(line)
@@ -187,6 +196,8 @@ func inspectEgressLayout(output string, chain string, removing bool) (firewallLa
 		switch n {
 		case "-P FORWARD DROP":
 			forwardDrop = true
+		case "-N DOCKER-USER":
+			dockerChain = true
 		case "-A FORWARD -j DOCKER-USER":
 			dockerJump = true
 		case "-N " + chain:
@@ -194,6 +205,9 @@ func inspectEgressLayout(output string, chain string, removing bool) (firewallLa
 		}
 		if f[0] != "-A" {
 			continue
+		}
+		if f[1] == "FORWARD" {
+			forwardRules++
 		}
 		if f[1] == "DOCKER-USER" {
 			dockerRules = append(dockerRules, n)
@@ -203,9 +217,13 @@ func inspectEgressLayout(output string, chain string, removing bool) (firewallLa
 		}
 		for i := 2; i+1 < len(f); i++ {
 			if (f[i] == "-j" || f[i] == "-g") && f[i+1] == chain {
-				if f[1] != "DOCKER-USER" || !containsEgressTag(f) || f[i] != "-j" {
+				// Only accept the exact unconditional jump created by Tunnel.
+				// iptables -S may quote the comment.
+				if (f[1] != "DOCKER-USER" && f[1] != "FORWARD") || len(f) != 8 || i != 6 ||
+					f[2] != "-m" || f[3] != "comment" || !containsEgressTag(f) || f[i] != "-j" {
 					return layout, errors.New("发现未知防火墙规则引用 Tunnel 链，未修改防火墙。")
 				}
+				layout.plain = f[1] == "FORWARD"
 				ownedReferences++
 			}
 		}
@@ -217,8 +235,18 @@ func inspectEgressLayout(output string, chain string, removing bool) (firewallLa
 	if removing {
 		return layout, nil
 	}
-	if !forwardDrop || !dockerJump {
-		return layout, errors.New("只支持 Docker iptables 的 DOCKER-USER 转发链和 FORWARD 默认 DROP；对此环境不自动放行。")
+	if !forwardDrop {
+		return layout, errors.New("未检测到 iptables FORWARD 默认 DROP，无需在此处放行。请检查现有转发规则、NAT 和上游网络。")
+	}
+	// A standalone host needs no Docker hook. Never insert an ACCEPT ahead
+	// of another administrator's FORWARD rules or an incomplete Docker setup.
+	if !dockerChain && !dockerJump && len(dockerRules) == 0 && forwardRules == ownedReferences &&
+		(!layout.managed || layout.plain) {
+		layout.plain = true
+		return layout, nil
+	}
+	if !dockerChain || !dockerJump || layout.plain {
+		return layout, errors.New("现有 FORWARD 规则无法安全托管。仅支持默认 DROP 的空转发链或标准 DOCKER-USER 链，请由管理员核对现有规则。")
 	}
 	for i, line := range dockerRules {
 		switch line {
@@ -254,7 +282,9 @@ func egressRestoreScript(p config.WireGuardEgressPolicy, layout firewallLayout, 
 	fmt.Fprintln(&b, "*filter")
 	switch {
 	case removing:
-		fmt.Fprintf(&b, "-D DOCKER-USER%s -j %s\n-F %s\n-X %s\n", marker, chain, chain, chain)
+		fmt.Fprintf(&b, "-D %s%s -j %s\n-F %s\n-X %s\n", layout.parent(), marker, chain, chain, chain)
+	case !layout.managed && layout.plain:
+		fmt.Fprintf(&b, "-N %s\n-A FORWARD%s -j %s\n", chain, marker, chain)
 	case !layout.managed:
 		fmt.Fprintf(&b, "-N %s\n-I DOCKER-USER %d%s -j %s\n", chain, layout.position, marker, chain)
 	default:
@@ -392,7 +422,12 @@ func (s *Server) serveWireGuardEgress(w http.ResponseWriter, r *http.Request, fi
 	defer s.egress.mu.Unlock()
 	cfg := s.store.Get()
 	if r.Method == http.MethodGet {
-		writeJSON(w, http.StatusOK, map[string]any{"policy": cfg.WireGuardEgress, "lastApplied": s.egress.lastApplied == cfg.WireGuardEgress && cfg.WireGuardEgress.WireGuard != "", "linux": runtime.GOOS == "linux"})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"policy":      cfg.WireGuardEgress,
+			"lastApplied": s.egress.lastApplied == cfg.WireGuardEgress && cfg.WireGuardEgress.WireGuard != "",
+			"linux":       runtime.GOOS == "linux",
+			"defaultDNS":  config.DefaultClientConfig().WireGuardDNSServers,
+		})
 		return
 	}
 	select {
@@ -446,7 +481,7 @@ func (s *Server) serveWireGuardEgress(w http.ResponseWriter, r *http.Request, fi
 		action = "revoke"
 	}
 	if strings.HasPrefix(request.Action, "preview") {
-		writeJSON(w, http.StatusOK, egressPlan{Policy: p, Confirmation: confirmation, Action: action})
+		writeJSON(w, http.StatusOK, egressPlan{Policy: p, Confirmation: confirmation, Action: action, Parent: layout.parent()})
 		return
 	}
 	if request.Confirmation != confirmation {

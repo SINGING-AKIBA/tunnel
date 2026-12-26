@@ -30,7 +30,7 @@ async function test(page) {
         clientRunId: 'sample', name, clientHost: 'qa', type: 'tcp', remotePort: 80, remoteAddr: 'localhost:80', onlineDur: '1m',
       })) },
       diagnostics: { checkedAt: '2026-01-01T00:00:00Z', checks: Array.from({ length: 9 }, (_, i) => ({ state: 'ok', message: '测试 ' + i })) },
-      'egress-ports': { policy: { tcp: '80', udp: '443' }, linux: true },
+      'egress-ports': { policy: { tcp: '80', udp: '443' }, linux: true, defaultDNS: ['1.1.1.1', '1.0.0.1'] },
       devices: ['a', 'b'].map(id => ({ id, userId: 'qa', enabled: true, publicKey: 'test'.repeat(12) })),
       enrollments: [{ id: 'i', deviceName: 'qa' }],
       audit: [{ action: '登记', success: true }],
@@ -138,6 +138,16 @@ async function test(page) {
     $('#autoScrollLogs').click();
     results.scrollResumed = Math.abs(viewer.scrollHeight - viewer.clientHeight - viewer.scrollTop) < 1;
     await visit('wireguard');
+    const form = $('#wgEgressForm');
+    $('#wgEgressWeb').click();
+    results.webDefaults = form.elements.tcp.value === '80,443' && form.elements.udp.value === '443' &&
+      form.elements.dns.value === '1.1.1.1,1.0.0.1';
+    form.elements.tcp.value = '8443,443';
+    form.elements.dns.value = '9.9.9.9';
+    $('#wgEgressWeb').click();
+    $('#wgEgressWeb').click();
+    results.webPreservesCustom = form.elements.tcp.value === '8443,443,80' && form.elements.udp.value === '443' &&
+      form.elements.dns.value === '9.9.9.9';
     const device = $('[data-wg-action="toggle"]');
     const invite = $('[data-wg-enrollment-revoke]');
     const table = $('#wireguardBody .table-wrap');
@@ -212,6 +222,7 @@ async function test(page) {
     liveCount: true, manual: true, liveClient: true, kickLocked: true, kickRecovered: true,
     paused: true, empty: true, stableTunnel: true,
     inserted: true, removed: true, stableLog: true, rolled: true, scrollPaused: true, scrollResumed: true,
+    webDefaults: true, webPreservesCustom: true,
     progress: false, heightShift: 0, inFlight: 1, independent: true, manualDuringDiagnostics: true,
     stableDevice: true, updated: true, focusInserted: true, focusRemoved: true, inviteLocked: true,
     revoked: true, deviceLocked: true, toggle: true, aborted: 'devices',

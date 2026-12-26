@@ -143,9 +143,17 @@ async function run() {
     begin('enrollment');
     let evidence = '';
     const device = await poll(async () => {
-      const state = JSON.parse(await readFile(clientConf, 'utf8'));
       const items = await json(server.request, serverBase + '/api/wireguard/enrollments');
       const entry = items?.find(x => x.id === inviteId);
+      const current = await json(client.request, clientBase + '/api/status');
+      const error = String(current?.lastError || '');
+      const reason = !error ? 'none' : /in use|access is denied|sharing violation|rename|保存/i.test(error)
+        ? 'storage' : /enrollment|邀请码/i.test(error) ? 'invitation'
+          : /timeout|deadline/i.test(error) ? 'timeout' : /EOF|closed/i.test(error) ? 'connection' : 'other';
+      if (reason !== 'none') console.log('CI_VPN_DIAGNOSTIC registration=' + reason);
+      // Avoid racing a Windows atomic rename by opening the file only after enrollment.
+      if (!current?.enrolled || !entry?.usedAt) return null;
+      const state = JSON.parse(await readFile(clientConf, 'utf8'));
       const newEvidence = [
         Number(!!entry?.usedAt), Number(!!state.wireguardDeviceToken),
         Number(!!state.wireguardEnrollmentToken), Number(state.wireguardDeviceId === deviceId),
