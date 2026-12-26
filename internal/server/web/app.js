@@ -413,23 +413,59 @@
     }
   }, false);
 
+  const webPorts = { 80: 'HTTP', 443: 'HTTPS' };
+  const splitPorts = value => value.trim().split(/[,，\s]+/).filter(Boolean);
+  let egressRevoked = false;
+
+  function fillWebEgress(form) {
+    const { tcp, dns } = form.elements;
+    tcp.value = [...new Set([...splitPorts(tcp.value), ...Object.keys(webPorts)])].join(',');
+    if (!dns.value.trim()) dns.value = form.dataset.defaultDns;
+  }
+
+  function showMissingWebSettings(form) {
+    const ports = splitPorts(form.elements.tcp.value);
+    const missing = Object.entries(webPorts)
+      .filter(([port]) => !ports.includes(port))
+      .map(([port, protocol]) => protocol + '（TCP ' + port + '）');
+    if (!form.elements.dns.value.trim()) missing.push('DNS');
+    const note = missing.length === 1 && !ports.includes('80') ? '仅使用 HTTPS 时可忽略。' : '';
+    document.getElementById('wgEgressMissing').textContent = missing.length ?
+      '缺少 ' + missing.join('、') + '。' + note : '';
+    document.getElementById('wgEgressWarning').classList.toggle('hidden', !missing.length);
+  }
+
   const loadWireGuardEgress = refreshable(async () => {
     const form = document.getElementById('wgEgressForm');
     if (!form || form.dataset.loaded) return;
     const status = document.getElementById('wgEgressStatus');
     try {
-      const data = await readDashboard('/api/wireguard/egress-ports');
+      const { policy, linux, defaultDNS, lastApplied } = await readDashboard('/api/wireguard/egress-ports');
+      form.elements.tcp.value = policy.tcp || '';
+      form.elements.udp.value = policy.udp || '';
+      form.elements.dns.value = policy.dns || '';
+      form.dataset.defaultDns = (defaultDNS || []).join(',');
       form.dataset.loaded = '1';
-      form.elements.tcp.value = data.policy.tcp;
-      form.elements.udp.value = data.policy.udp;
-      form.elements.dns.value = data.policy.dns || '';
-      form.querySelector('[type=submit]').disabled = !data.linux;
-      form.dataset.defaultDns = (data.defaultDNS || []).join(',');
-      document.getElementById('wgEgressWeb').disabled = !data.linux || !form.dataset.defaultDns;
-      document.getElementById('wgEgressRevoke').disabled = !data.linux || !data.policy.wireguard;
-      status.textContent = !data.linux ? '仅 Linux 服务端支持此操作。' :
-        (data.policy.wireguard ? (data.lastApplied ? '策略已保存，本次服务运行中已应用。是否实际连通请从客户端验证。' :
-          '策略已保存，但本次服务运行中未确认应用。请重新预览并检查防火墙。') : '尚未配置托管放行。已有其他转发规则且网页正常时无需更改。');
+      form.elements.ports.disabled = form.querySelector('[type=submit]').disabled = !linux;
+      document.getElementById('wgEgressWeb').disabled = !linux || !form.dataset.defaultDns;
+      document.getElementById('wgEgressRevoke').disabled = !linux || !policy.wireguard;
+      if (!linux) {
+        status.textContent = '仅 Linux 服务端支持此操作。';
+        return;
+      }
+      // 只为新配置准备草稿。已有策略可能仅允许指定业务，撤销后也应明确显示空表单。
+      if (policy.wireguard || policy.tcp || policy.udp || policy.dns) {
+        status.textContent = lastApplied ? '当前策略已保存并应用。请从客户端验证实际连接。' :
+          '策略已保存，本次启动后尚未确认应用。请重新预览并检查防火墙。';
+      } else if (egressRevoked) {
+        status.textContent = '已撤销托管放行。';
+      } else if (form.dataset.defaultDns) {
+        fillWebEgress(form);
+        status.textContent = '已预填网页访问设置，尚未修改防火墙。核对后点击「预览并放行」并确认。';
+      } else {
+        status.textContent = '未读取到默认 DNS。请核对客户端的隧道 DNS 后手动填写。';
+      }
+      showMissingWebSettings(form);
     } catch (err) {
       if (!handleAuthError(err)) status.textContent = '读取放行设置失败：' + err.message;
     }
@@ -442,7 +478,7 @@
     const cancel = document.getElementById('wgEgressRevoke');
     const web = document.getElementById('wgEgressWeb');
     const recovery = cancel.disabled;
-    apply.disabled = cancel.disabled = web.disabled = true;
+    form.elements.ports.disabled = apply.disabled = cancel.disabled = web.disabled = true;
     let changed = false;
     const call = (body) => A.api('/api/wireguard/egress-ports', {
       method: 'POST', headers: { 'X-Tunnel-Firewall-Action': '1' }, body: body,
@@ -462,6 +498,7 @@
       const body = { action: revoke ? 'revoke' : 'apply', tcp: p.tcp, udp: p.udp, dns: p.dns || '', confirmation: plan.confirmation };
       await call(body);
       changed = true;
+      egressRevoked = revoke;
       delete form.dataset.loaded;
       await loadWireGuardEgress();
       loadWireGuardDiagnostics();
@@ -469,7 +506,7 @@
       if (!handleAuthError(err)) status.textContent = '未完成操作：' + err.message;
     } finally {
       if (!changed || !form.dataset.loaded) {
-        apply.disabled = !form.dataset.loaded;
+        form.elements.ports.disabled = apply.disabled = !form.dataset.loaded;
         web.disabled = !form.dataset.loaded || !form.dataset.defaultDns;
         cancel.disabled = recovery || !form.dataset.loaded;
       }
@@ -478,15 +515,15 @@
 
   const egressForm = document.getElementById('wgEgressForm');
   if (egressForm) {
+    egressForm.addEventListener('input', () => {
+      if (egressForm.querySelector('[type=submit]').disabled) return;
+      showMissingWebSettings(egressForm);
+      document.getElementById('wgEgressStatus').textContent = '已编辑，尚未修改防火墙。请预览并确认。';
+    });
     document.getElementById('wgEgressWeb').addEventListener('click', () => {
-      const { tcp, dns } = egressForm.elements;
-      const current = tcp.value.trim().split(/[,，\s]+/).filter(Boolean);
-      tcp.value = [...new Set([...current, '80', '443'])].join(',');
-      const custom = !!dns.value.trim();
-      if (!custom) dns.value = egressForm.dataset.defaultDns;
-      document.getElementById('wgEgressStatus').textContent =
-        '已补充 TCP 80、443，' + (custom ? '保留已填 DNS，请核对与客户端一致。' : '已填入客户端默认 DNS。') +
-        '尚未修改防火墙，请预览并确认。';
+      fillWebEgress(egressForm);
+      showMissingWebSettings(egressForm);
+      document.getElementById('wgEgressStatus').textContent = '已补齐网页访问设置，尚未修改防火墙。请核对端口和 DNS 后预览并确认。';
     });
     egressForm.addEventListener('submit', (event) => {
       event.preventDefault();

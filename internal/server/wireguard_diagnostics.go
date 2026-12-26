@@ -198,7 +198,7 @@ func forwardFirewallDiagnostic(cfg config.ServerConfig, rules string) (string, s
 	p := cfg.WireGuardEgress
 	if p.WireGuard == "" {
 		if cfg.WireGuardEnableNAT {
-			return "warning", "FORWARD 默认丢弃。若 VPN 已握手却打不开网页，请在「应用端口放行」填入网页访问设置，核对后预览并放行。"
+			return "warning", "FORWARD 默认丢弃。若 VPN 已握手却打不开网页，请在「应用端口放行」核对预填的网页访问设置，点击「预览并放行」后确认。"
 		}
 		return "warning", "FORWARD 默认丢弃。请管理员核对现有转发规则、NAT 和回程路由。"
 	}
@@ -208,8 +208,15 @@ func forwardFirewallDiagnostic(cfg config.ServerConfig, rules string) (string, s
 	if err != nil || !layout.managed || invalid != nil || current != p {
 		return "warning", "FORWARD 默认丢弃，未确认当前出口的托管放行。请核对网卡、地址池和防火墙，再重新预览并放行。"
 	}
-	if !hasDiagnosticToken(strings.Split(p.TCP, ","), "443") || p.DNS == "" {
-		return "warning", "FORWARD 默认丢弃，托管策略未同时包括 TCP 443 和 DNS。若需网页访问，请核对「应用端口放行」。"
+	var missing []string
+	if !hasDiagnosticToken(strings.Split(p.TCP, ","), "443") {
+		missing = append(missing, "TCP 443")
+	}
+	if p.DNS == "" {
+		missing = append(missing, "DNS")
+	}
+	if len(missing) > 0 {
+		return "warning", "FORWARD 默认丢弃，托管策略缺少 " + strings.Join(missing, " 和 ") + "。若需网页访问，请在「应用端口放行」补齐并确认。"
 	}
 	return "unknown", "FORWARD 默认丢弃，已找到 Tunnel 转发链。请核对客户端 DNS 与放行地址一致，并在客户端检测 HTTPS。"
 }

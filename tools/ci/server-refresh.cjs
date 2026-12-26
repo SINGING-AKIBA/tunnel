@@ -4,6 +4,44 @@ const { chromium } = require('playwright-core');
 const { join } = require('node:path');
 const { strict: assert } = require('node:assert');
 
+async function testNewEgress(page) {
+  await page.goto('http://server.test/index.html');
+  await page.evaluate(() => {
+    window.hold = 'egress-ports';
+    window.fixture['egress-ports'].policy = { tcp: '', udp: '', wireguard: '' };
+    window.fixture['egress-ports'].defaultDNS = ['9.9.9.9'];
+    document.querySelector('[data-view="wireguard"]').click();
+  });
+  const form = page.locator('#wgEgressForm');
+  await page.waitForFunction(() => window.waiters.length === 1);
+  assert.equal(await form.locator('input:enabled').count(), 0);
+  await page.evaluate(() => {
+    window.hold = '';
+    window.waiters.splice(0).forEach(resolve => resolve());
+  });
+  await form.locator('button[type="submit"]:enabled').waitFor();
+  assert.equal(await form.locator('input:enabled').count(), 3);
+  assert.deepEqual(await form.evaluate(f => [f.elements.tcp.value, f.elements.udp.value, f.elements.dns.value]),
+    ['80,443', '', '9.9.9.9']);
+  assert.match(await form.innerText(), /已预填/);
+  assert.equal(await form.locator('#wgEgressRevoke').isDisabled(), true);
+  const warning = form.locator('#wgEgressWarning');
+  assert.equal(await warning.isVisible(), false);
+  await form.locator('[name="tcp"]').fill('80,8443');
+  assert.equal(await warning.isVisible(), true);
+  assert.match(await warning.innerText(), /HTTPS（TCP 443）/);
+  assert.doesNotMatch(await warning.innerText(), /DNS|TCP 80/);
+  await form.locator('[name="tcp"]').fill('443');
+  assert.match(await warning.innerText(), /仅使用 HTTPS 时可忽略/);
+  await form.locator('[name="tcp"]').fill('80,443');
+  await form.locator('[name="dns"]').fill('');
+  assert.match(await warning.innerText(), /缺少 DNS/);
+  await form.locator('#wgEgressWeb').click();
+  assert.equal(await warning.isVisible(), false);
+  assert.equal(await form.locator('[name="dns"]').inputValue(), '9.9.9.9');
+  assert.deepEqual(await page.evaluate(() => window.writes), []);
+}
+
 async function test(page) {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -30,7 +68,8 @@ async function test(page) {
         clientRunId: 'sample', name, clientHost: 'qa', type: 'tcp', remotePort: 80, remoteAddr: 'localhost:80', onlineDur: '1m',
       })) },
       diagnostics: { checkedAt: '2026-01-01T00:00:00Z', checks: Array.from({ length: 9 }, (_, i) => ({ state: 'ok', message: '测试 ' + i })) },
-      'egress-ports': { policy: { tcp: '80', udp: '443' }, linux: true, defaultDNS: ['1.1.1.1', '1.0.0.1'] },
+      'egress-ports': { policy: { tcp: '10002', udp: '443', wireguard: 'wg-tunnel-srv' },
+        linux: true, lastApplied: true, defaultDNS: ['1.1.1.1', '1.0.0.1'] },
       devices: ['a', 'b'].map(id => ({ id, userId: 'qa', enabled: true, publicKey: 'test'.repeat(12) })),
       enrollments: [{ id: 'i', deviceName: 'qa' }],
       audit: [{ action: '登记', success: true }],
@@ -53,6 +92,7 @@ async function test(page) {
       return response;
     };
   });
+  await testNewEgress(page);
   await page.goto('http://server.test/index.html');
   await page.waitForSelector('#statGrid .stat__value');
   const measurements = await page.evaluate(async () => {
@@ -139,15 +179,20 @@ async function test(page) {
     results.scrollResumed = Math.abs(viewer.scrollHeight - viewer.clientHeight - viewer.scrollTop) < 1;
     await visit('wireguard');
     const form = $('#wgEgressForm');
+    const warning = () => $('#wgEgressWarning').innerText;
+    results.incompleteWeb = form.elements.tcp.value === '10002' && !form.elements.dns.value &&
+      $('#wgEgressWarning').offsetHeight > 0 &&
+      ['HTTP（TCP 80）', 'HTTPS（TCP 443）', 'DNS'].every(part => warning().includes(part));
     $('#wgEgressWeb').click();
-    results.webDefaults = form.elements.tcp.value === '80,443' && form.elements.udp.value === '443' &&
-      form.elements.dns.value === '1.1.1.1,1.0.0.1';
+    results.webDefaults = form.elements.tcp.value === '10002,80,443' && form.elements.udp.value === '443' &&
+      form.elements.dns.value === '1.1.1.1,1.0.0.1' && $('#wgEgressWarning').offsetHeight === 0;
     form.elements.tcp.value = '8443,443';
     form.elements.dns.value = '9.9.9.9';
+    form.elements.tcp.dispatchEvent(new Event('input', { bubbles: true }));
     $('#wgEgressWeb').click();
-    $('#wgEgressWeb').click();
+    await refresh();
     results.webPreservesCustom = form.elements.tcp.value === '8443,443,80' && form.elements.udp.value === '443' &&
-      form.elements.dns.value === '9.9.9.9';
+      form.elements.dns.value === '9.9.9.9' && !window.writes.includes('POST /api/wireguard/egress-ports');
     const device = $('[data-wg-action="toggle"]');
     const invite = $('[data-wg-enrollment-revoke]');
     const table = $('#wireguardBody .table-wrap');
@@ -222,7 +267,7 @@ async function test(page) {
     liveCount: true, manual: true, liveClient: true, kickLocked: true, kickRecovered: true,
     paused: true, empty: true, stableTunnel: true,
     inserted: true, removed: true, stableLog: true, rolled: true, scrollPaused: true, scrollResumed: true,
-    webDefaults: true, webPreservesCustom: true,
+    incompleteWeb: true, webDefaults: true, webPreservesCustom: true,
     progress: false, heightShift: 0, inFlight: 1, independent: true, manualDuringDiagnostics: true,
     stableDevice: true, updated: true, focusInserted: true, focusRemoved: true, inviteLocked: true,
     revoked: true, deviceLocked: true, toggle: true, aborted: 'devices',

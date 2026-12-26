@@ -116,9 +116,11 @@ async function verifyWeb(h) {
 
   begin('admin_web_policy');
   const form = server.locator('#wgEgressForm');
-  await form.locator('#wgEgressWeb').click();
+  await form.locator('[type=submit]:enabled').waitFor();
   need(await form.locator('[name=tcp]').inputValue() === '80,443');
+  need(await form.locator('[name=udp]').inputValue() === '');
   need(await form.locator('[name=dns]').inputValue() === '1.1.1.1,1.0.0.1');
+  need(await form.locator('#wgEgressRevoke').isDisabled());
   need(linux('/usr/sbin/iptables', '-S').trim() === baseline);
   server.once('dialog', d => d.type() === 'confirm' && d.message().includes('80,443') &&
     d.message().includes('1.1.1.1') ? d.accept() : d.dismiss());
@@ -208,6 +210,8 @@ async function verifyWeb(h) {
   server.once('dialog', d => d.type() === 'confirm' && d.message().includes('撤销') ? d.accept() : d.dismiss());
   await form.locator('#wgEgressRevoke').click();
   await poll(() => linux('/usr/sbin/iptables', '-S').trim() === baseline);
+  await form.locator('#wgEgressStatus').filter({ hasText: '已撤销' }).waitFor();
+  need(await form.locator('[name=tcp]').inputValue() === '' && await form.locator('[name=dns]').inputValue() === '');
   blocked(['--noproxy', '', '--proxy', protocols[0][1]]);
   console.log('CI_VPN_STAGE egress_revoked_and_blocked_again');
 }
