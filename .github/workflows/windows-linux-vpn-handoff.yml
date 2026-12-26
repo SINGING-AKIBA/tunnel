@@ -67,6 +67,23 @@ jobs:
           $env:CGO_ENABLED = '0'
           go build -trimpath -o $binary ./cmd/tunnel-server
           if ($LASTEXITCODE -ne 0) { throw 'Linux server build failed' }
+      - name: Check the desktop package and dashboard interactions in Edge
+        if: matrix.profile == 'isolated'
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $clientStage = Join-Path $env:RUNNER_TEMP ("tunnel-client-ci-" + $env:GITHUB_RUN_ID + "-" + $env:GITHUB_RUN_ATTEMPT)
+          $env:NODE_PATH = Join-Path $clientStage 'node_modules'
+          $env:TUNNEL_TEST_DESKTOP_EXE = Join-Path $clientStage 'TunnelClient-windows-amd64.exe'
+          $env:TUNNEL_BROWSER_TEST = '1'
+          $env:TUNNEL_BROWSER_CHANNEL = 'msedge'
+          go test -count=1 -run '^TestPackagedDesktopClient$' ./cmd/tunnel-client
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged desktop startup failed' }
+          node tools/ci/server-refresh.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Server dashboard interaction failed' }
+          go test -count=1 -run '^TestClientOnboardingBrowser$' ./test/integration
+          if ($LASTEXITCODE -ne 0) { throw 'Onboarding dashboard interaction failed' }
       - name: Start WSL2 and provision Linux networking
         timeout-minutes: 6
         shell: pwsh

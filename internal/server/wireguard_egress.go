@@ -476,6 +476,10 @@ func (s *Server) serveWireGuardEgress(w http.ResponseWriter, r *http.Request, fi
 	}
 	if !removing {
 		p.Standalone = layout.plain
+	} else if !layout.managed {
+		// The host may already have removed the jump. Preview the scope of
+		// the saved authorization that is about to be cleared.
+		layout.plain = p.Standalone
 	}
 	script := egressRestoreScript(p, layout, removing)
 	digest := sha256.Sum256(bytes.Join([][]byte{[]byte(raw), []byte(script), []byte(fmt.Sprintf("%v", previous))}, []byte{0}))

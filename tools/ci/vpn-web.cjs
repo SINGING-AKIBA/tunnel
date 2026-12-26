@@ -90,6 +90,7 @@ async function verifyWeb(h) {
     console.log('CI_VPN_DIAGNOSTIC dashboard_check=' + reason);
     need(result.ok === expected);
     await client.locator('#vpnCheckResult[data-done=true][data-tone=' + (expected ? 'success' : 'error') + ']').waitFor();
+    await client.locator('#vpnTitle').filter({ hasText: expected ? 'HTTPS 检测通过' : 'HTTPS 检测未通过' }).waitFor();
   };
   const blocked = args => {
     const before = dropped();

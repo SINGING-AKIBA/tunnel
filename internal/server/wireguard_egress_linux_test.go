@@ -6,9 +6,12 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"tunnel/internal/config"
 )
 
 // 仅在独立网络命名空间验证真实规则，永不修改测试宿主的防火墙。
@@ -53,6 +56,48 @@ func TestWireGuardEgressLinuxNamespace(t *testing.T) {
 	plain := iptables("-S")
 	p := testEgressPolicy(t)
 	p.DNS = "1.0.0.1,1.1.1.1"
+	// Exercise the actual startup and shutdown logic inside the new namespace.
+	for _, name := range []string{p.WireGuard, p.WAN} {
+		for _, args := range [][]string{{"link", "add", name, "type", "dummy"}, {"link", "set", name, "up"}} {
+			if out, err := exec.CommandContext(ctx, "ip", args...).CombinedOutput(); err != nil {
+				t.Fatalf("ip %v: %v\n%s", args, err, out)
+			}
+		}
+	}
+	if err := os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	restore := func(standalone bool) {
+		t.Helper()
+		cfg := testEgressConfig()
+		cfg.WireGuardEgress = p
+		cfg.WireGuardEgress.Standalone = standalone
+		store, err := config.NewStore(filepath.Join(t.TempDir(), "server.json"), func() config.ServerConfig { return cfg })
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := &Server{store: store}
+		old := iptables("-S")
+		s.reconcileWireGuardEgress(false)
+		got := iptables("-S")
+		currentStandalone := !strings.Contains(old, "-N DOCKER-USER")
+		if standalone != currentStandalone {
+			if old != got {
+				t.Fatal("防火墙结构变化后不应自动迁移授权")
+			}
+			return
+		}
+		if s.egress.lastApplied != cfg.WireGuardEgress || !strings.Contains(got, "--dport 443") ||
+			strings.Count(got, "--dport 53 ") != 4 {
+			t.Fatalf("服务启动没有恢复指定端口和 DNS：\n%s", got)
+		}
+		s.reconcileWireGuardEgress(true)
+		if iptables("-S") != old {
+			t.Fatal("服务关闭后未还原原有防火墙")
+		}
+	}
+	restore(false)
+	restore(true)
 	update := func(remove bool) {
 		t.Helper()
 		layout, err := inspectEgressLayout(iptables("-S"), egressChain(p), remove)
@@ -78,6 +123,8 @@ func TestWireGuardEgressLinuxNamespace(t *testing.T) {
 	iptables("-A", "DOCKER-USER", "-s", "10.240.1.99/32", "-j", "DROP")
 	iptables("-A", "DOCKER-USER", "-j", "RETURN")
 	baseline := iptables("-S")
+	restore(true)
+	restore(false)
 	update(false)
 	chains := iptables("-S")
 	if !strings.Contains(chains, "--dport 443") || !strings.Contains(chains, "--dport 27015") ||
