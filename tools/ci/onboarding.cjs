@@ -238,9 +238,13 @@ async function checkVPN(page, png) {
   check(submissions[3]?.wireguardMode === 'global' && submissions[3].confirmWindowsGlobal && !submissions[3].wireguardEnrollmentToken,
     'Windows 试用全局模式没有使用现有设备身份');
   await visible('#vpnCheckBtn');
+  await visible('#vpnTitle:has-text("网页访问待验证")');
   check(webChecks.length === 0, '握手不应自动向外部站点发送检测请求');
   await click('#vpnCheckBtn');
   await visible('#vpnCheckResult[data-tone="error"]:has-text("隧道 DNS 未响应")');
+  await visible('#vpnTitle:has-text("HTTPS 检测未通过")');
+  await refresh();
+  await visible('#vpnTitle:has-text("HTTPS 检测未通过")');
   await checkLayout(page, 320, 720, false, 'vpn-check-small');
   check(webChecks.length === 1 && webChecks[0] === 'POST', '手动检测应只发送一次 POST');
   Object.assign(vpn, { state: 'reconnecting', hasHandshake: false });

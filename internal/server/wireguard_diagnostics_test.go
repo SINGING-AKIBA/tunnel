@@ -46,7 +46,7 @@ func TestWireGuardDiagnosticsInspectsRuntime(t *testing.T) {
 				}`), nil
 			case "nft -j list ruleset":
 				return []byte(`{"nftables":[{"chain":{"family":"ip","name":"FORWARD","hook":"forward","policy":"drop"}}]}`), nil
-			case "iptables -S FORWARD":
+			case "iptables -S":
 				return nil, errors.New("未安装")
 			default:
 				t.Fatalf("意外的命令：%s %v", name, args)
@@ -70,7 +70,7 @@ func TestWireGuardDiagnosticsInspectsRuntime(t *testing.T) {
 			return []byte(`oifname "eth1" ip saddr 10.240.1.0/24 masquerade`), nil
 		case "nft -j list ruleset":
 			return nil, errors.New("无权限")
-		case "iptables -S FORWARD":
+		case "iptables -S":
 			return []byte("-P FORWARD DROP\n-A FORWARD -j DOCKER-USER\n"), nil
 		default:
 			return original(ctx, name, args...)
@@ -88,6 +88,29 @@ func TestWireGuardDiagnosticsInspectsRuntime(t *testing.T) {
 		"wireguard_interface": "unknown", "udp_listener": "unknown", "ipv4_forwarding": "unknown",
 		"egress_route": "unknown", "tunnel_nat": "unknown", "forward_firewall": "unknown",
 	})
+}
+
+func TestForwardFirewallDiagnosticTracksManagedEgress(t *testing.T) {
+	cfg := testEgressConfig()
+	base := "-P FORWARD DROP\n"
+	check := func(rules, state, fragment string) {
+		t.Helper()
+		got, message := forwardFirewallDiagnostic(cfg, rules)
+		if state != got || !strings.Contains(message, fragment) {
+			t.Errorf("got %s %q, want %s %q", got, message, state, fragment)
+		}
+	}
+	check("", "warning", "nftables")
+	check(base, "warning", "填入网页访问设置")
+	cfg.WireGuardEgress = testEgressPolicy(t)
+	chain := egressChain(cfg.WireGuardEgress)
+	rules := base + "-N " + chain + "\n-A FORWARD -m comment --comment " + egressRuleTag + " -j " + chain
+	check(rules, "warning", "TCP 443 和 DNS")
+	cfg.WireGuardEgress.DNS = "1.1.1.1"
+	check(rules, "unknown", "已找到 Tunnel 转发链")
+	check(base, "warning", "未确认")
+	cfg.WireGuardWANInterface = "eth1"
+	check(rules, "warning", "未确认")
 }
 
 func assertWireGuardDiagnosticStates(t *testing.T, report wireGuardDiagnostics, want map[string]string) {

@@ -30,6 +30,7 @@ type wireGuardDiagnostics struct {
 type wireGuardDiagnosticsCache struct {
 	mu     sync.Mutex
 	report wireGuardDiagnostics
+	policy config.WireGuardEgressPolicy
 }
 
 type wireGuardDiagnosticProbe struct {
@@ -42,12 +43,14 @@ func (s *Server) wireGuardDiagnostics() wireGuardDiagnostics {
 	cache := &s.wireguardDiagnosticsCache
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
-	if time.Since(cache.report.CheckedAt) < 15*time.Second {
+	cfg := s.store.Get()
+	if cache.policy == cfg.WireGuardEgress && time.Since(cache.report.CheckedAt) < 15*time.Second {
 		return cache.report
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	cache.report = inspectWireGuardHost(ctx, s.store.Get(), wireGuardDiagnosticProbe{
+	cache.policy = cfg.WireGuardEgress
+	cache.report = inspectWireGuardHost(ctx, cfg, wireGuardDiagnosticProbe{
 		platform: runtime.GOOS, readFile: os.ReadFile,
 		run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
 			step, cancel := context.WithTimeout(ctx, time.Second)
@@ -140,6 +143,11 @@ func inspectWireGuardHost(ctx context.Context, cfg config.ServerConfig, probe wi
 		if pool.Contains(source.Next()) {
 			source = source.Next()
 		}
+		// Linux can reject a simulated forwarded packet whose source is the
+		// WireGuard host's own address. Use a client address in the pool.
+		if local, err := netip.ParsePrefix(cfg.WireGuardIPv4Address); err == nil && source == local.Addr() && pool.Contains(source.Next()) {
+			source = source.Next()
+		}
 		out, err := probe.run(ctx, "ip", "-j", "-4", "route", "get", "1.1.1.1", "from", source.String(), "iif", wg)
 		var routes []struct {
 			Dev string `json:"dev"`
@@ -170,16 +178,39 @@ func inspectWireGuardHost(ctx context.Context, cfg config.ServerConfig, probe wi
 	}
 
 	nft, nftErr := probe.run(ctx, "nft", "-j", "list", "ruleset")
-	iptables, iptablesErr := probe.run(ctx, "iptables", "-S", "FORWARD")
+	iptables, iptablesErr := probe.run(ctx, "iptables", "-S")
 	// 默认丢弃是风险信号，不等于已判定丢包；自定义链可能有精确的放行。
 	if (nftErr == nil && hasForwardDropPolicy(nft)) ||
 		(iptablesErr == nil && hasDiagnosticLine(string(iptables), "-P FORWARD DROP")) {
-		add("forward_firewall", "warning", "发现 FORWARD 默认丢弃策略（Docker 等可能设置此策略）；请确认已仅放行 WireGuard 到 WAN 的指定流量和回程，不要全局关闭防火墙。")
+		state, message := forwardFirewallDiagnostic(cfg, string(iptables))
+		add("forward_firewall", state, message)
 	} else {
 		add("forward_firewall", "unknown", "未能确认实际转发许可；自定义防火墙链和云安全组仍需结合客户端请求验证。")
 	}
 	add("client_end_to_end", "unknown", "服务端自检不代表公网代理可用。Windows MTU、DNS、握手和两种代理的真实 HTTPS 需从客户端实测。")
 	return report
+}
+
+func forwardFirewallDiagnostic(cfg config.ServerConfig, rules string) (string, string) {
+	if !hasDiagnosticLine(rules, "-P FORWARD DROP") {
+		return "warning", "发现默认丢弃的转发链。请核对 nftables 和现有防火墙是否放行隧道到公网的流量及回程。"
+	}
+	p := cfg.WireGuardEgress
+	if p.WireGuard == "" {
+		if cfg.WireGuardEnableNAT {
+			return "warning", "FORWARD 默认丢弃。若 VPN 已握手却打不开网页，请在「应用端口放行」填入网页访问设置，核对后预览并放行。"
+		}
+		return "warning", "FORWARD 默认丢弃。请管理员核对现有转发规则、NAT 和回程路由。"
+	}
+	layout, err := inspectEgressLayout(rules, egressChain(p), false)
+	current, invalid := makeEgressPolicy(cfg, p.TCP, p.UDP, p.DNS)
+	if err != nil || !layout.managed || invalid != nil || current != p {
+		return "warning", "FORWARD 默认丢弃，未确认当前出口的托管放行。请核对网卡、地址池和防火墙，再重新预览并放行。"
+	}
+	if !hasDiagnosticToken(strings.Split(p.TCP, ","), "443") || p.DNS == "" {
+		return "warning", "FORWARD 默认丢弃，托管策略未同时包括 TCP 443 和 DNS。若需网页访问，请核对「应用端口放行」。"
+	}
+	return "unknown", "FORWARD 默认丢弃，已找到 Tunnel 转发链。请核对客户端 DNS 与放行地址一致，并在客户端检测 HTTPS。"
 }
 
 func hasDiagnosticToken(tokens []string, want string) bool {

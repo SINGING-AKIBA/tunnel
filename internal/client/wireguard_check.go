@@ -71,9 +71,9 @@ func checkTunnelHTTPS(ctx context.Context, transport http.RoundTripper) (bool, s
 	if err != nil {
 		var dnsErr *net.DNSError
 		if errors.As(err, &dnsErr) {
-			return false, "已握手，但域名解析失败。请检查高级配置中的隧道 DNS，以及服务器的转发、NAT 和 DNS 放行规则。"
+			return false, "已握手，但域名解析失败。请管理员在服务端「WireGuard 设备」检查转发和 NAT，并核对「应用端口放行」中的 DNS 与客户端隧道 DNS 一致。"
 		}
-		return false, "已握手，但无法通过隧道连接微软 HTTPS 站点。请检查服务器的转发、NAT 和 TCP 443 放行规则。"
+		return false, "已握手，但无法通过隧道连接微软 HTTPS 站点。请管理员检查服务端转发、NAT 和 TCP 443。若 FORWARD 默认丢弃，可在「应用端口放行」预览网页访问设置。"
 	}
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode >= 400 {

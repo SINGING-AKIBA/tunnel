@@ -99,7 +99,7 @@ window.createOnboarding = function ({ navigate, getConfig, saveConnection, refre
     if (vpn) {
       const ready = vpn.state === 'connected' && vpn.hasHandshake;
       el('proxySummary').textContent = ready
-        ? (vpn.mode === 'global' ? '已开启全局 IPv4 代理' : '代理已就绪，请在应用中设置地址')
+        ? (vpn.mode === 'global' ? '全局 IPv4 已握手，请验证网页访问' : 'VPN 已握手，请在应用中设置代理')
         : vpn.state === 'pending' ? '设备已注册，正在等待管理员批准'
         : vpn.state === 'error' ? '代理未就绪，查看原因与处理方法'
         : registering ? '注册尚未完成，请查看连接进度'

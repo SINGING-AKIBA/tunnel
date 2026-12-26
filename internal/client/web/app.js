@@ -1068,10 +1068,19 @@
   const checkBox = document.getElementById('vpnCheck');
   let checkRequest = 0;
   let checkedMode = '';
+  function renderVPNTitle(ready) {
+    const title = document.getElementById('vpnTitle');
+    if (!ready) title.textContent = '1　连接服务器';
+    else if (checkBox.hidden) title.textContent = '1　VPN 已握手';
+    else if (checkResult.dataset.done !== 'true') title.textContent = '1　VPN 已握手，网页访问待验证';
+    else title.textContent = checkResult.dataset.tone === 'success'
+      ? '1　VPN 已握手，HTTPS 检测通过' : '1　VPN 已握手，HTTPS 检测未通过';
+  }
   checkBtn.addEventListener('click', async () => {
     const request = ++checkRequest;
     checkBtn.disabled = true;
     checkResult.dataset.done = 'false';
+    renderVPNTitle(true);
     guide.feedback('vpnCheckResult', '正在通过 VPN 访问微软 HTTPS 站点…');
     try {
       const result = await A.api('/api/wireguard/check', { method: 'POST' });
@@ -1082,6 +1091,7 @@
       if (request === checkRequest) {
         checkBtn.disabled = false;
         checkResult.dataset.done = 'true';
+        renderVPNTitle(true);
       }
     }
   });
@@ -1117,7 +1127,7 @@
     if (!ready) editingVPN = false;
     editVPN.hidden = !ready;
     showVPNFields(!ready || editingVPN);
-    document.getElementById('vpnTitle').textContent = ready ? '1　VPN 已连接' : '1　连接服务器';
+    renderVPNTitle(ready);
     const waiting = autoConnect && !ready;
     const reason = ['retrying', 'disconnected'].includes(server.status) && server.lastError;
     const failedChange = ready && vpn.lastError;

@@ -38,8 +38,16 @@ async function verifyGlobal(h, probe) {
 
 async function verifyWeb(h) {
   const { begin, need, poll, client, server, browser, linux, curl, counters, protocols, status } = h;
+  const forward = () => linux('/usr/sbin/iptables', '-S', 'FORWARD').trim();
   const dropped = () => {
-    const count = linux('iptables-save', '-c', '-t', 'filter').match(/^:FORWARD DROP \[(\d+):\d+\]/m);
+    let output;
+    try {
+      output = linux('/usr/sbin/iptables', '-w', '2', '-n', '-v', '-x', '-L', 'FORWARD');
+    } catch (e) {
+      console.log('CI_VPN_DIAGNOSTIC iptables_exit=' + (Number.isInteger(e.status) ? e.status : 'unknown'));
+      throw e;
+    }
+    const count = output.match(/policy\s+DROP\s+(\d+)\s+packets/i);
     if (!count) console.log('CI_VPN_DIAGNOSTIC drop_counter=missing');
     need(count);
     return Number(count[1]);
@@ -49,11 +57,17 @@ async function verifyWeb(h) {
       client.waitForResponse(r => r.url().endsWith('/api/wireguard/check'), { timeout: 16000 }),
       client.locator('#vpnCheckBtn').click(),
     ]);
-    need(response.ok() && (await response.json()).ok === expected);
+    need(response.ok());
+    const result = await response.json();
+    const reason = result.ok ? 'success' : /DNS|解析/.test(result.message) ? 'dns' :
+      /TCP 443/.test(result.message) ? 'https' : /状态/.test(result.message) ? 'status' : 'other';
+    console.log('CI_VPN_DIAGNOSTIC dashboard_check=' + reason);
+    need(result.ok === expected);
     await client.locator('#vpnCheckResult[data-done=true][data-tone=' + (expected ? 'success' : 'error') + ']').waitFor();
   };
   const blocked = args => {
     const before = dropped();
+    console.log('CI_VPN_STAGE linux_forward_drop_confirmed');
     const result = curl([...args, '--max-time', '3'], 'https://1.1.1.1/');
     const delta = dropped() - before;
     console.log('CI_VPN_DIAGNOSTIC curl_status,linux_drops=' + [result.status ?? 'unknown', delta].join(','));
@@ -76,7 +90,7 @@ async function verifyWeb(h) {
   await form.locator('#wgEgressWeb').click();
   need(await form.locator('[name=tcp]').inputValue() === '80,443');
   need(await form.locator('[name=dns]').inputValue() === '1.1.1.1,1.0.0.1');
-  need(linux('iptables', '-S', 'FORWARD').trim() === '-P FORWARD DROP');
+  need(forward() === '-P FORWARD DROP');
   server.once('dialog', d => d.type() === 'confirm' && d.message().includes('80,443') &&
     d.message().includes('1.1.1.1') ? d.accept() : d.dismiss());
   const [preview] = await Promise.all([
@@ -87,16 +101,18 @@ async function verifyWeb(h) {
   if (preview.status() === 409) console.log('CI_VPN_STAGE admin_preview_rejected_firewall');
   need(preview.ok());
   await form.locator('#wgEgressRevoke:enabled').waitFor();
-  need(linux('iptables', '-S', 'FORWARD').includes('-P FORWARD DROP'));
+  need(forward().includes('-P FORWARD DROP'));
   console.log('CI_VPN_STAGE admin_confirmed_scoped_egress_default_drop_preserved');
 
   const site = 'https://example.com/';
   async function webpage(proxy) {
     const before = counters();
-    const ctx = await browser.newContext(proxy ? { proxy: { server: proxy } } : {});
+    // Chromium uses SOCKS5 for proxy-side resolution. socks5h is curl syntax.
+    const ctx = await browser.newContext(proxy ? { proxy: { server: proxy.replace('socks5h:', 'socks5:') } } : {});
     try {
       const page = await ctx.newPage();
       const response = await page.goto(site, { waitUntil: 'domcontentloaded', timeout: 10000 });
+      console.log('CI_VPN_DIAGNOSTIC edge_http_status=' + (response?.status() || 0));
       need(response?.ok() && (await page.title()).includes('Example Domain'));
       const after = counters();
       need(after.rx > before.rx && after.tx > before.tx);
@@ -120,7 +136,7 @@ async function verifyWeb(h) {
   begin('admin_revoke_web_policy');
   server.once('dialog', d => d.type() === 'confirm' && d.message().includes('撤销') ? d.accept() : d.dismiss());
   await form.locator('#wgEgressRevoke').click();
-  await poll(() => linux('iptables', '-S', 'FORWARD').trim() === '-P FORWARD DROP');
+  await poll(() => forward() === '-P FORWARD DROP');
   blocked(['--noproxy', '', '--proxy', protocols[0][1]]);
   console.log('CI_VPN_STAGE egress_revoked_and_blocked_again');
 }
