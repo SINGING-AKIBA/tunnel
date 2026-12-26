@@ -204,6 +204,7 @@ func forwardFirewallDiagnostic(cfg config.ServerConfig, rules string) (string, s
 	}
 	layout, err := inspectEgressLayout(rules, egressChain(p), false)
 	current, invalid := makeEgressPolicy(cfg, p.TCP, p.UDP, p.DNS)
+	current.Standalone = layout.plain
 	if err != nil || !layout.managed || invalid != nil || current != p {
 		return "warning", "FORWARD 默认丢弃，未确认当前出口的托管放行。请核对网卡、地址池和防火墙，再重新预览并放行。"
 	}

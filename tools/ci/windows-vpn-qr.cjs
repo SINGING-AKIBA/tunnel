@@ -244,11 +244,11 @@ async function run() {
       ['http_connect', 'http://127.0.0.1:10809', ['--proxytunnel']],
     ];
     const web = {
-      begin, need, poll, client, server, browser, curl, counters, protocols,
+      begin, need, poll, client, server, browser, curl, counters, protocols, runDir,
       linux: (...args) => wsl(distro, ...args),
       status: () => json(client.request, clientBase + '/api/wireguard/status'),
     };
-    if (process.env.VPN_PROFILE === 'web') {
+    if (['web', 'global'].includes(process.env.VPN_PROFILE)) {
       await verifyWeb(web);
       return;
     }

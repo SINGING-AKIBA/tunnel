@@ -60,8 +60,11 @@ async function verifyGlobal(h, probe) {
 }
 
 async function verifyWeb(h) {
-  const { begin, need, poll, client, server, browser, linux, curl, counters, protocols, status } = h;
+  const { begin, need, poll, client, server, browser, linux, curl, counters, protocols, status, runDir } = h;
+  const global = process.env.VPN_PROFILE === 'global';
   const forward = () => linux('/usr/sbin/iptables', '-S', 'FORWARD').trim();
+  const baseline = linux('/usr/sbin/iptables', '-S').trim();
+  need(baseline.includes('-P FORWARD DROP') && baseline.includes('-A FORWARD -j DOCKER-USER') === global);
   const dropped = () => {
     let output;
     try {
@@ -102,18 +105,20 @@ async function verifyWeb(h) {
   await showCheck(false);
   need((await status()).hasHandshake);
   console.log('CI_VPN_STAGE app_proxy_handshake_web_blocked_by_linux');
-  await verifyGlobal(h, async () => {
-    begin('global_handshake_without_forwarding');
-    blocked(['--noproxy', '*']);
-    console.log('CI_VPN_STAGE global_handshake_web_blocked_by_linux');
-  });
+  if (global) {
+    await verifyGlobal(h, async () => {
+      begin('global_handshake_without_forwarding');
+      blocked(['--noproxy', '*']);
+      console.log('CI_VPN_STAGE global_handshake_web_blocked_by_linux');
+    });
+  }
 
   begin('admin_web_policy');
   const form = server.locator('#wgEgressForm');
   await form.locator('#wgEgressWeb').click();
   need(await form.locator('[name=tcp]').inputValue() === '80,443');
   need(await form.locator('[name=dns]').inputValue() === '1.1.1.1,1.0.0.1');
-  need(forward() === '-P FORWARD DROP');
+  need(linux('/usr/sbin/iptables', '-S').trim() === baseline);
   server.once('dialog', d => d.type() === 'confirm' && d.message().includes('80,443') &&
     d.message().includes('1.1.1.1') ? d.accept() : d.dismiss());
   const [preview] = await Promise.all([
@@ -123,6 +128,7 @@ async function verifyWeb(h) {
   ]);
   if (preview.status() === 409) console.log('CI_VPN_STAGE admin_preview_rejected_firewall');
   need(preview.ok());
+  need((await preview.json()).parent === (global ? 'DOCKER-USER' : 'FORWARD'));
   await form.locator('#wgEgressRevoke:enabled').waitFor();
   need(forward().includes('-P FORWARD DROP'));
   console.log('CI_VPN_STAGE admin_confirmed_scoped_egress_default_drop_preserved');
@@ -142,7 +148,8 @@ async function verifyWeb(h) {
   // In this nested deployment the Linux WAN uses the same hosted VM.
   // Independently test the guest's own uplink, with DNS resolved before
   // changing Windows routes. Never forward a test credential to the site.
-  const address = linux('python3', '-c', "import socket; print(socket.gethostbyname('example.com'))").trim();
+  const address = global ? linux('cat', runDir + '/origin.ip').trim() :
+    linux('python3', '-c', "import socket; print(socket.gethostbyname('example.com'))").trim();
   need(/^\d{1,3}(\.\d{1,3}){3}$/.test(address));
   const checkWAN = () => {
     try {
@@ -172,31 +179,34 @@ async function verifyWeb(h) {
       throw error;
     } finally {
       await ctx.close();
-      console.log('CI_VPN_DIAGNOSTIC dns_out,dns_back,https_out,https_back=' +
-        traffic().map((n, i) => n - packets[i]).join(','));
+      const delta = traffic().map((n, i) => n - packets[i]);
+      console.log('CI_VPN_DIAGNOSTIC dns_out,dns_back,https_out,https_back=' + delta.join(','));
+      need(delta[2] > 0 && delta[3] > 0);
     }
   }
-  begin('app_proxy_dashboard_https');
-  await showCheck(true);
   checkWAN();
-  for (const [name, proxy] of protocols) {
-    begin(name + '_edge_https');
-    await webpage(proxy);
-    console.log('CI_VPN_STAGE ' + name + '_edge_public_https_verified');
+  if (global) {
+    await verifyGlobal(h, async () => {
+      begin('global_edge_https');
+      checkWAN();
+      await webpage();
+      linux('grep', '-Fq', 'query[A] example.com from 198.18.77.1', runDir + '/resolver.log');
+      console.log('CI_VPN_STAGE global_edge_public_https_verified');
+    });
+  } else {
+    begin('app_proxy_dashboard_https');
+    await showCheck(true);
+    for (const [name, proxy] of protocols) {
+      begin(name + '_edge_https');
+      await webpage(proxy);
+      console.log('CI_VPN_STAGE ' + name + '_edge_public_https_verified');
+    }
   }
-  await verifyGlobal(h, async () => {
-    begin('global_edge_https');
-    checkWAN();
-    const direct = curl(['--noproxy', '*', '-4', '--max-time', '5'], site);
-    console.log('CI_VPN_DIAGNOSTIC global_curl=' + (direct.status ?? 'unknown'));
-    await webpage();
-    console.log('CI_VPN_STAGE global_edge_public_https_verified');
-  });
 
   begin('admin_revoke_web_policy');
   server.once('dialog', d => d.type() === 'confirm' && d.message().includes('撤销') ? d.accept() : d.dismiss());
   await form.locator('#wgEgressRevoke').click();
-  await poll(() => forward() === '-P FORWARD DROP');
+  await poll(() => linux('/usr/sbin/iptables', '-S').trim() === baseline);
   blocked(['--noproxy', '', '--proxy', protocols[0][1]]);
   console.log('CI_VPN_STAGE egress_revoked_and_blocked_again');
 }

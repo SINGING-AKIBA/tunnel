@@ -29,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [isolated, web]
+        profile: [isolated, web, global]
     env:
       VPN_PROFILE: ${{ matrix.profile }}
     steps:
@@ -92,7 +92,7 @@ jobs:
           Write-Host 'WSL2 Linux kernel available'
           & wsl.exe -d $distro -u root --exec apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 update
           if ($LASTEXITCODE -ne 0) { throw 'Linux package index unavailable' }
-          & wsl.exe -d $distro -u root --exec apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 install -y iproute2 nftables wireguard-tools python3 dnsmasq-base iptables
+          & wsl.exe -d $distro -u root --exec apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 install -y iproute2 nftables wireguard-tools python3 dnsmasq-base iptables socat
           if ($LASTEXITCODE -ne 0) { throw 'Linux networking dependencies unavailable' }
       - name: Run real Linux server, proxy flow and device lifecycle
         timeout-minutes: 7
@@ -105,6 +105,7 @@ jobs:
           $distro = 'Ubuntu'
           $runDir = "/tmp/tunnel-ci-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
           $job = $null
+          $wanRoute = $null
           $clientProcess = $null
           $accepted = $false
           $fixtureClean = $false
@@ -182,6 +183,22 @@ jobs:
             } finally { $tcp.Dispose() }
             Write-Host 'Windows reached Linux TCP control port'
 
+            if ($env:VPN_PROFILE -eq 'global') {
+              # WSL2 NAT inherits Windows routes. Keep only the fixture's upstream
+              # origin on the original WAN. The browser uses a DIFFERENT address
+              # via Wintun. No client DNS, firewall, or kill-switch exceptions.
+              $origin = ((& wsl.exe -d $distro -u root --exec cat "$runDir/origin.ip") -join '').Trim()
+              $addresses = @([System.Net.Dns]::GetHostAddresses('example.com') |
+                Where-Object AddressFamily -eq InterNetwork | ForEach-Object { $_.ToString() })
+              if ($origin -notin $addresses) { throw 'Unverified fixture upstream address' }
+              $route = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -AddressFamily IPv4 |
+                Where-Object NextHop -ne '0.0.0.0' | Sort-Object RouteMetric | Select-Object -First 1
+              if (-not $route) { throw 'No hosted runner WAN' }
+              $wanRoute = New-NetRoute -InterfaceIndex $route.InterfaceIndex -DestinationPrefix "$origin/32" `
+                -NextHop $route.NextHop -PolicyStore ActiveStore
+              Write-Host 'Guest WAN route reserved for the TLS origin'
+            }
+
             $env:TUNNEL_HOME = $clientHome
             $env:TUNNEL_NO_BROWSER = '1'
             $clientExe = Join-Path $clientStage 'TunnelClient-windows-amd64.exe'
@@ -253,6 +270,9 @@ jobs:
           } finally {
             if ($null -ne $clientProcess -and -not $clientProcess.HasExited) {
               Stop-Process -Id $clientProcess.Id -Force -ErrorAction SilentlyContinue
+            }
+            if ($null -ne $wanRoute) {
+              $wanRoute | Remove-NetRoute -Confirm:$false -ErrorAction Stop
             }
             if ($null -ne $job) {
               if ($job.State -eq 'Running') {

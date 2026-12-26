@@ -103,11 +103,15 @@ func TestForwardFirewallDiagnosticTracksManagedEgress(t *testing.T) {
 	check("", "warning", "nftables")
 	check(base, "warning", "填入网页访问设置")
 	cfg.WireGuardEgress = testEgressPolicy(t)
+	cfg.WireGuardEgress.Standalone = true
 	chain := egressChain(cfg.WireGuardEgress)
 	rules := base + "-N " + chain + "\n-A FORWARD -m comment --comment " + egressRuleTag + " -j " + chain
 	check(rules, "warning", "TCP 443 和 DNS")
 	cfg.WireGuardEgress.DNS = "1.1.1.1"
 	check(rules, "unknown", "已找到 Tunnel 转发链")
+	cfg.WireGuardEgress.Standalone = false
+	check(rules, "warning", "未确认")
+	cfg.WireGuardEgress.Standalone = true
 	check(base, "warning", "未确认")
 	cfg.WireGuardWANInterface = "eth1"
 	check(rules, "warning", "未确认")

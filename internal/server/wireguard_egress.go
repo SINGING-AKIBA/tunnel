@@ -373,6 +373,7 @@ func savedEgressPolicy(cfg config.ServerConfig) (config.WireGuardEgressPolicy, e
 	// 撤销时使用已经保存的范围，不使用可能已修改的网卡设置。
 	savedCfg := config.ServerConfig{WireGuardInterface: p.WireGuard, WireGuardWANInterface: p.WAN, WireGuardIPv4Pool: p.Pool, WireGuardEnableNAT: true}
 	valid, err := makeEgressPolicy(savedCfg, p.TCP, p.UDP, p.DNS)
+	valid.Standalone = p.Standalone
 	if err != nil || valid != p {
 		return p, errors.New("保存的放行策略无效，未修改防火墙。")
 	}
@@ -473,6 +474,9 @@ func (s *Server) serveWireGuardEgress(w http.ResponseWriter, r *http.Request, fi
 		fail(http.StatusConflict, err)
 		return
 	}
+	if !removing {
+		p.Standalone = layout.plain
+	}
 	script := egressRestoreScript(p, layout, removing)
 	digest := sha256.Sum256(bytes.Join([][]byte{[]byte(raw), []byte(script), []byte(fmt.Sprintf("%v", previous))}, []byte{0}))
 	confirmation := hex.EncodeToString(digest[:])
@@ -505,6 +509,9 @@ func (s *Server) serveWireGuardEgress(w http.ResponseWriter, r *http.Request, fi
 			restore = p
 		}
 		_, l, readErr := firewall.read(rollbackCtx, restore, removeNew)
+		if readErr == nil && !removeNew && l.plain != restore.Standalone {
+			readErr = errors.New("之前确认的转发链已变化，无法自动恢复。")
+		}
 		if readErr == nil {
 			readErr = firewall.apply(rollbackCtx, egressRestoreScript(restore, l, removeNew))
 		}
@@ -532,6 +539,7 @@ func (s *Server) reconcileWireGuardEgress(removing bool) {
 	p, err := savedEgressPolicy(cfg)
 	if err == nil && !removing {
 		current, validation := makeEgressPolicy(cfg, p.TCP, p.UDP, p.DNS)
+		current.Standalone = p.Standalone
 		if validation != nil || current != p {
 			err = errors.New("网卡或地址池已修改，需重新确认放行范围。")
 		}
@@ -541,6 +549,9 @@ func (s *Server) reconcileWireGuardEgress(removing bool) {
 		defer cancel()
 		_, layout, readErr := readEgressFirewall(ctx, p, removing)
 		err = readErr
+		if err == nil && !removing && layout.plain != p.Standalone {
+			err = errors.New("转发链与管理员确认时不同，需在面板重新预览并确认。")
+		}
 		if err == nil {
 			err = applyEgressScript(ctx, egressRestoreScript(p, layout, removing))
 		}

@@ -7,13 +7,14 @@ trap 'rc=$?; printf "CI_FIXTURE_FAILURE stage=%s line=%s rc=%s\n" "$stage" "$LIN
 binary="$1"
 run_dir="$2"
 profile="${3:-isolated}"
-[[ "$profile" == isolated || "$profile" == web ]] || exit 2
+[[ "$profile" == isolated || "$profile" == web || "$profile" == global ]] || exit 2
 [[ "$run_dir" =~ ^/tmp/tunnel-ci-[0-9]+-[0-9]+$ ]] || exit 2
 mkdir -m 700 "$run_dir"
 cd "$run_dir"
 pid=""
 exit_pid=""
 dns_pid=""
+origin_pid=""
 dns_rules=0
 exit_netns=""
 initial_forwarding=""
@@ -110,6 +111,11 @@ cleanup() {
       echo 'CI_FIXTURE_FAILURE wireguard_network_cleanup'
       status=1
     fi
+    if [[ "$profile" == global ]]; then
+      iptables -D FORWARD -j DOCKER-USER || status=1
+      iptables -D DOCKER-USER -j RETURN || status=1
+      iptables -X DOCKER-USER || status=1
+    fi
     iptables -P FORWARD "$forward_policy" || status=1
   fi
   if (( network_verified )); then
@@ -137,6 +143,10 @@ cleanup() {
   if [[ -n "$exit_pid" ]]; then
     kill -TERM "$exit_pid" 2>/dev/null || true
     wait "$exit_pid" || true
+  fi
+  if [[ -n "$origin_pid" ]]; then
+    kill -TERM "$origin_pid" 2>/dev/null || true
+    wait "$origin_pid" || true
   fi
   if [[ -n "$exit_netns" ]]; then
     ip netns del "$exit_netns" || status=1
@@ -202,9 +212,8 @@ PY_UDP
 rm -f -- udp-probe.json
 printf 'CI_FIXTURE_STAGE udp_underlay_roundtrip\n'
 stage=controlled_exit
-if [[ "$profile" == web ]]; then
-  # Dedicated hosted WSL guest only. Use the actual detected WAN and DNS,
-  # without the isolated profile's simulated origin or resolver redirection.
+if [[ "$profile" != isolated ]]; then
+  # Dedicated hosted WSL guest only. Test both supported iptables layouts.
   [[ "$(uname -r)" == *WSL2* ]]
   case "$(iptables -S FORWARD)" in
     '-P FORWARD ACCEPT') forward_policy=ACCEPT ;;
@@ -212,8 +221,14 @@ if [[ "$profile" == web ]]; then
     *) exit 1 ;;
   esac
   iptables -P FORWARD DROP
+  if [[ "$profile" == global ]]; then
+    iptables -N DOCKER-USER
+    iptables -A FORWARD -j DOCKER-USER
+    iptables -A DOCKER-USER -j RETURN
+  fi
   iptables -S > firewall.expected
-else
+fi
+if [[ "$profile" != web ]]; then
 ip netns add tunnel-ci-exit
 exit_netns=tunnel-ci-exit
 ip link add tunnel-wan type veth peer name tunnel-target netns "$exit_netns"
@@ -221,6 +236,44 @@ ip address add 198.18.77.1/30 dev tunnel-wan
 ip link set tunnel-wan up
 ip -n "$exit_netns" address add 198.18.77.2/30 dev tunnel-target
 ip -n "$exit_netns" link set tunnel-target up
+if [[ "$profile" == global ]]; then
+  # A full Windows tunnel also captures the nested VM's NAT uplink. Use two
+  # genuine A records for the same HTTPS origin. Only the upstream address
+  # has a host WAN route. Edge must reach the other through the product's
+  # WireGuard, filter, and SNAT. The fixture never terminates or decrypts TLS.
+  python3 - <<'PY_ORIGIN'
+import ipaddress, socket
+ips = sorted({item[4][0] for item in socket.getaddrinfo("example.com", 443, socket.AF_INET)
+              if ipaddress.ip_address(item[4][0]).is_global})
+assert len(ips) >= 2
+for name, addr in zip(("origin.ip", "edge.ip"), ips):
+    with open(name, "x", encoding="ascii") as f:
+        f.write(addr)
+PY_ORIGIN
+  origin="$(cat origin.ip)"
+  edge="$(cat edge.ip)"
+  for addr in 1.1.1.1 1.0.0.1 "$edge"; do
+    ip -n "$exit_netns" address add "$addr/32" dev tunnel-target
+    ip route add "$addr/32" via 198.18.77.2 dev tunnel-wan
+  done
+  socat "UNIX-LISTEN:$run_dir/origin.sock,fork,mode=0600" "TCP4:$origin:443,connect-timeout=5" > origin.log 2>&1 &
+  origin_pid=$!
+  ip netns exec "$exit_netns" socat "TCP4-LISTEN:443,bind=$edge,reuseaddr,fork,range=198.18.77.1/32" \
+    "UNIX-CONNECT:$run_dir/origin.sock" > exit.log 2>&1 &
+  exit_pid=$!
+  # Both explicitly permitted resolvers exist only on this test WAN. An
+  # external domain query must never escape the controlled DNS fixture.
+  ip netns exec "$exit_netns" dnsmasq --no-daemon --user=root --no-resolv --no-hosts \
+    --listen-address=1.1.1.1,1.0.0.1 --bind-interfaces --local=/example.com/ \
+    --address="/example.com/$edge" --log-queries --log-facility=- > resolver.log 2>&1 &
+  dns_pid=$!
+  for ((i=0; i<25; i++)); do
+    if [[ -S origin.sock ]] && ip netns exec "$exit_netns" ss -H -ltn 'sport = :443' | grep -F "$edge:443" >/dev/null; then break; fi
+    sleep 0.2
+  done
+  kill -0 "$origin_pid" "$exit_pid" "$dns_pid"
+  test -S origin.sock
+else
 # The exit namespace has only a connected route, no route back to the VPN
 # pool or Windows. It must see the Linux WAN source after translation.
 ip netns exec "$exit_netns" python3 - > exit.log 2>&1 <<'PY_EXIT' &
@@ -267,6 +320,7 @@ for ((i=0; i<10; i++)); do
   sleep 1
 done
 test -f exit.ready
+fi
 python3 - <<'PY_WAN'
 import json
 import os
@@ -279,6 +333,7 @@ os.replace("server.tmp", "server.json")
 PY_WAN
 printf 'CI_FIXTURE_STAGE isolated_exit_listening\n'
 stage=dns_fixture
+if [[ "$profile" == isolated ]]; then
 # Answer only the isolated test zone. Redirect *only* DNS packets already
 # carried by the fixture WireGuard interface; never change Windows DNS, /etc
 # resolvers, or any production traffic. The product NAT still supplies SNAT.
@@ -300,6 +355,7 @@ add rule inet tunnel_ci_dns redirect_dns iifname "wg-tunnel-srv" meta nfproto ip
 add rule inet tunnel_ci_dns redirect_dns iifname "wg-tunnel-srv" meta nfproto ipv4 tcp dport 53 dnat ip to 198.18.77.2
 NFT_DNS
 dns_rules=1
+fi
 printf 'CI_FIXTURE_STAGE isolated_dns_ready\n'
 fi
 

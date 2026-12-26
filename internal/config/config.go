@@ -25,6 +25,8 @@ type WireGuardEgressPolicy struct {
 	WireGuard string `json:"wireguard"`
 	WAN       string `json:"wan"`
 	Pool      string `json:"pool"`
+	// Older saved policies were approved only for DOCKER-USER.
+	Standalone bool `json:"standalone,omitempty"`
 }
 
 // ServerConfig 服务端运行参数。
