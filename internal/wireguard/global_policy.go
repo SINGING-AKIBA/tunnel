@@ -10,6 +10,9 @@ import (
 	"sync"
 )
 
+// Use the same IP packet size in the native tunnel and OS route backends.
+const defaultMTU = 1420
+
 // SupportsGlobalMode 同时供面板和连接入口判断平台能力，权限另行核验。
 func SupportsGlobalMode() bool {
 	return runtime.GOOS == "linux" || runtime.GOOS == "windows"
@@ -74,7 +77,7 @@ func BuildGlobalPlan(policy GlobalPolicy) (GlobalPlan, error) {
 	}
 	mtu := policy.MTU
 	if mtu == 0 {
-		mtu = 1420
+		mtu = defaultMTU
 	}
 	if mtu < 1280 || mtu > 65535 {
 		return GlobalPlan{}, fmt.Errorf("MTU %d is outside 1280-65535", mtu)

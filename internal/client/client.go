@@ -571,7 +571,6 @@ func (c *Client) connectWireGuardLocked(ctx context.Context, cfg config.ClientCo
 				IPv6:          settings.ipv6,
 				DNSServers:    settings.dns,
 				KillSwitch:    true,
-				MTU:           1420,
 			})
 			if err == nil {
 				plan = &globalPlan
