@@ -6,6 +6,8 @@ stage=prepare
 trap 'rc=$?; printf "CI_FIXTURE_FAILURE stage=%s line=%s rc=%s\n" "$stage" "$LINENO" "$rc" >&2' ERR
 binary="$1"
 run_dir="$2"
+profile="${3:-isolated}"
+[[ "$profile" == isolated || "$profile" == web ]] || exit 2
 [[ "$run_dir" =~ ^/tmp/tunnel-ci-[0-9]+-[0-9]+$ ]] || exit 2
 mkdir -m 700 "$run_dir"
 cd "$run_dir"
@@ -16,6 +18,7 @@ dns_rules=0
 exit_netns=""
 initial_forwarding=""
 network_verified=0
+forward_policy=""
 # Keep diagnostic evidence in the Actions job log, not credential-bearing files.
 # Emit only fixed categories and OS error names; never forward raw log text.
 emit_diagnostics() {
@@ -100,6 +103,14 @@ cleanup() {
   if [[ -n "$pid" ]]; then
     kill -TERM "$pid" 2>/dev/null || true
     wait "$pid" || status=1
+  fi
+  if [[ -n "$forward_policy" ]]; then
+    # The server owns its jump and chain. It must remove them on shutdown.
+    if [[ "$(iptables -S)" != "$(cat firewall.expected)" ]]; then
+      echo 'CI_FIXTURE_FAILURE wireguard_network_cleanup'
+      status=1
+    fi
+    iptables -P FORWARD "$forward_policy" || status=1
   fi
   if (( network_verified )); then
     local tables
@@ -191,6 +202,18 @@ PY_UDP
 rm -f -- udp-probe.json
 printf 'CI_FIXTURE_STAGE udp_underlay_roundtrip\n'
 stage=controlled_exit
+if [[ "$profile" == web ]]; then
+  # Dedicated hosted WSL guest only. Use the actual detected WAN and DNS,
+  # without the isolated profile's simulated origin or resolver redirection.
+  [[ "$(uname -r)" == *WSL2* ]]
+  case "$(iptables -S FORWARD)" in
+    '-P FORWARD ACCEPT') forward_policy=ACCEPT ;;
+    '-P FORWARD DROP') forward_policy=DROP ;;
+    *) exit 1 ;;
+  esac
+  iptables -P FORWARD DROP
+  iptables -S > firewall.expected
+else
 ip netns add tunnel-ci-exit
 exit_netns=tunnel-ci-exit
 ip link add tunnel-wan type veth peer name tunnel-target netns "$exit_netns"
@@ -278,6 +301,7 @@ add rule inet tunnel_ci_dns redirect_dns iifname "wg-tunnel-srv" meta nfproto ip
 NFT_DNS
 dns_rules=1
 printf 'CI_FIXTURE_STAGE isolated_dns_ready\n'
+fi
 
 start_server() {
   ./tunnel-server -c "$run_dir/server.json" >> server.log 2>&1 &
@@ -385,6 +409,7 @@ while [[ ! -f shutdown ]]; do
     wait_server_ready 12
     printf 'CI_FIXTURE_STAGE restarted_forwarding_and_nat_ready\n'
     stage=restart_origin_health
+    if [[ "$profile" == isolated ]]; then
     # Run inside Linux to avoid passing Python source through Windows command-line quoting.
     python3 - <<'PY_RESTART_HEALTH'
 import json
@@ -400,6 +425,7 @@ except (OSError, ValueError):
 if data != {"payload": "fixture-health", "source": "198.18.77.1"}:
     raise SystemExit("CI_FIXTURE_FAILURE restart_origin_response_mismatch")
 PY_RESTART_HEALTH
+    fi
     touch restarted-healthy
     stage=serve
   fi

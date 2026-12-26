@@ -1,4 +1,4 @@
-name: Windows Linux VPN application proxy
+name: Windows Linux VPN internet access
 
 on:
   push:
@@ -8,6 +8,7 @@ on:
       - '.github/workflows/windows-linux-vpn-handoff.yml'
       - 'tools/ci/wsl-vpn-handoff.sh'
       - 'tools/ci/windows-vpn-qr.cjs'
+      - 'tools/ci/vpn-web.cjs'
       - 'tools/pack/**'
       - 'cmd/tunnel-client/**'
       - 'internal/client/**'
@@ -22,9 +23,15 @@ permissions:
 
 jobs:
   handoff:
-    name: Real Windows QR onboarding, WireGuard and application proxy
+    name: Windows QR, Wintun and Linux / ${{ matrix.profile }}
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [isolated, web]
+    env:
+      VPN_PROFILE: ${{ matrix.profile }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -41,6 +48,7 @@ jobs:
         run: |
           bash -n tools/ci/wsl-vpn-handoff.sh
           node --check tools/ci/windows-vpn-qr.cjs
+          node --check tools/ci/vpn-web.cjs
       - name: Build Tunnel binaries and install the browser harness
         timeout-minutes: 4
         shell: pwsh
@@ -78,15 +86,16 @@ jobs:
           Write-Host 'WSL2 Linux kernel available'
           & wsl.exe -d $distro -u root --exec apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 update
           if ($LASTEXITCODE -ne 0) { throw 'Linux package index unavailable' }
-          & wsl.exe -d $distro -u root --exec apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 install -y iproute2 nftables wireguard-tools python3 dnsmasq-base
+          & wsl.exe -d $distro -u root --exec apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=15 install -y iproute2 nftables wireguard-tools python3 dnsmasq-base iptables
           if ($LASTEXITCODE -ne 0) { throw 'Linux networking dependencies unavailable' }
       - name: Run real Linux server, proxy flow and device lifecycle
-        timeout-minutes: 5
+        timeout-minutes: 7
         id: handoff
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'VPN tests require a disposable GitHub runner' }
           $distro = 'Ubuntu'
           $runDir = "/tmp/tunnel-ci-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
           $job = $null
@@ -105,9 +114,9 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Linux script path translation failed' }
             $linuxBinary = ((& wsl.exe -d $distro -u root --exec wslpath -a -u $binary) -join '').Trim()
             if ($LASTEXITCODE -ne 0) { throw 'Linux binary path translation failed' }
-            $job = Start-Job -ArgumentList $distro,$linuxScript,$linuxBinary,$runDir -ScriptBlock {
-              param($d,$s,$b,$p)
-              & wsl.exe -d $d -u root --exec bash $s $b $p
+            $job = Start-Job -ArgumentList $distro,$linuxScript,$linuxBinary,$runDir,$env:VPN_PROFILE -ScriptBlock {
+              param($d,$s,$b,$p,$profileName)
+              & wsl.exe -d $d -u root --exec bash $s $b $p $profileName
               if ($LASTEXITCODE -ne 0) { throw 'Linux server fixture exited unsuccessfully' }
             }
             $probe = $null
@@ -170,18 +179,19 @@ jobs:
             $env:TUNNEL_HOME = $clientHome
             $env:TUNNEL_NO_BROWSER = '1'
             $clientExe = Join-Path $clientStage 'TunnelClient-windows-amd64.exe'
-            $clientProcess = Start-Process -FilePath $clientExe -ArgumentList '-desktop' -WorkingDirectory $clientStage -PassThru
+            $clientProcess = Start-Process -FilePath $clientExe -ArgumentList '-desktop' -WorkingDirectory $clientStage -WindowStyle Hidden -PassThru
             $output = Join-Path $clientStage 'vpn-stage.log'
             $stderr = Join-Path $clientStage 'vpn-error.log'
             $harness = (Resolve-Path 'tools/ci/windows-vpn-qr.cjs').Path
             $node = (Get-Command node -CommandType Application | Select-Object -First 1).Source
             $nodeArgs = @($harness, $clientStage, $distro, $runDir, $clientHome) |
               ForEach-Object { '"' + $_ + '"' }
-            Write-Host 'CI_VPN_BUDGET browser verification starts (75 seconds maximum)'
-            $browserTest = Start-Process -FilePath $node -ArgumentList $nodeArgs -PassThru -NoNewWindow `
+            Write-Host 'CI_VPN_BUDGET browser verification starts (180 seconds maximum)'
+            $browserTest = Start-Process -FilePath $node -ArgumentList $nodeArgs -PassThru -WindowStyle Hidden `
               -RedirectStandardOutput $output -RedirectStandardError $stderr
             $watch = [System.Diagnostics.Stopwatch]::StartNew()
-            $deadline = 75000
+            $deadline = 180000
+            $globalStarted = $null
             $seen = 0
             $lifecycle = $false
             $allow = '^CI_VPN_(STAGE [a-z0-9_]+( linux_snat_verified byte_deltas=[0-9,]+)?|FAILURE stage=[a-z0-9_]+|DIAGNOSTIC [a-z0-9_,]+=[a-z0-9_,]+)$'
@@ -194,11 +204,17 @@ jobs:
                 if ($line -notmatch $allow) { continue }
                 Write-Host $line
                 $line >> $env:GITHUB_STEP_SUMMARY
+                if ($line -ceq 'CI_VPN_STAGE begin_global') { $globalStarted = $watch.ElapsedMilliseconds }
+                if ($line -ceq 'CI_VPN_STAGE global_disconnected') { $globalStarted = $null }
                 if ($line -ceq 'CI_VPN_STAGE core_proxies_verified' -and -not $lifecycle) {
                   $lifecycle = $true
                   $deadline = $watch.ElapsedMilliseconds + 110000
                   Write-Host 'CI_VPN_BUDGET separate restart and revocation checks (110 seconds maximum)'
                 }
+              }
+              # A stalled browser must not leave the hosted VM in full-tunnel mode.
+              if ($null -ne $globalStarted -and ($watch.ElapsedMilliseconds - $globalStarted) -gt 40000) {
+                throw 'Global mode exceeded 40 seconds'
               }
               if ($browserTest.HasExited) { break }
               Start-Sleep -Milliseconds 400
@@ -222,7 +238,7 @@ jobs:
             }
             if (-not $ended) {
               if ($lifecycle) { throw 'Restart or revocation exceeded its 110-second budget' }
-              throw 'Windows QR/handshake/proxy harness exceeded 75 seconds; inspect last stage'
+              throw 'Windows QR/handshake/proxy harness exceeded 180 seconds; inspect last stage'
             }
             if ($browserTest.ExitCode -ne 0) { throw 'Windows QR, handshake or proxy acceptance failed' }
             $clientProcess.WaitForExit(15000) | Out-Null

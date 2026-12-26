@@ -6,6 +6,7 @@ const net = require('node:net');
 const { readFile, stat } = require('node:fs/promises');
 const { join } = require('node:path');
 const { setTimeout: sleep } = require('node:timers/promises');
+const { verifyWeb, verifyGlobal } = require('./vpn-web.cjs');
 
 let stage = 'bootstrap';
 function begin(name) {
@@ -234,6 +235,15 @@ async function run() {
       ['socks5', 'socks5h://127.0.0.1:10808', []],
       ['http_connect', 'http://127.0.0.1:10809', ['--proxytunnel']],
     ];
+    const web = {
+      begin, need, poll, client, server, browser, curl, counters, protocols,
+      linux: (...args) => wsl(distro, ...args),
+      status: () => json(client.request, clientBase + '/api/wireguard/status'),
+    };
+    if (process.env.VPN_PROFILE === 'web') {
+      await verifyWeb(web);
+      return;
+    }
     async function verifyProxies() {
       const failures = [];
       for (const [name, proxy, flags] of protocols) {
@@ -310,6 +320,17 @@ async function run() {
       console.log('CI_VPN_STAGE dns_' + name + '_resolved_over_tunnel');
     }
 
+    await verifyGlobal(web, async () => {
+      begin('global_isolated_dns_http');
+      const payload = randomBytes(1024).toString('hex');
+      const response = curl(['--noproxy', '*', '--data-binary', payload],
+        'http://global.tunnel-ci.test:18080/echo');
+      need(response.status === 0);
+      const echo = JSON.parse(response.stdout);
+      need(echo.payload === payload && echo.source === '198.18.77.1');
+      wsl(distro, 'grep', '-Fq', 'query[A] global.tunnel-ci.test from 198.18.77.1', runDir + '/resolver.log');
+      console.log('CI_VPN_STAGE global_dns_http_and_snat_verified');
+    });
     begin('server_stop');
     const preRestart = JSON.parse(await readFile(clientConf, 'utf8'));
     const beforeTime = Number(serverHandshake[1]);
