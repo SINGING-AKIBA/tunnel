@@ -56,7 +56,7 @@ func runLinux(ctx context.Context, source io.Reader) error {
 			if cli.Status() == client.StatusOnline {
 				last = time.Now()
 			}
-			if time.Since(last) > time.Minute {
+			if time.Since(last) > 30*time.Second {
 				fmt.Println("Desktop disconnected. Shutting down.")
 				return nil
 			}

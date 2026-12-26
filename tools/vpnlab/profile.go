@@ -35,7 +35,7 @@ func desktopRelay() (config.ClientConfig, error) {
 
 // Use the same login and one-use invitation as the Linux dashboard. Refuse
 // redirects and environment proxies. Never print any response body.
-func (s session) invitation(ctx context.Context) (string, error) {
+func panelAction(ctx context.Context, port int, password, action string, payload any, status int, reply any) error {
 	jar, _ := cookiejar.New(nil)
 	c := http.Client{Jar: jar, Transport: &http.Transport{}, Timeout: 15 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -45,26 +45,41 @@ func (s session) invitation(ctx context.Context) (string, error) {
 		if err != nil {
 			return err
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+local(s.Panel)+path, bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+local(port)+path, bytes.NewReader(body))
 		if err != nil {
 			return err
 		}
 		req.Header.Set("Content-Type", "application/json")
 		res, err := c.Do(req)
 		if err != nil {
-			return errors.New("无法连接 Linux 面板")
+			return errors.New("无法连接测试面板")
 		}
 		defer res.Body.Close()
 		if res.StatusCode != want {
-			return fmt.Errorf("Linux 面板 %s 返回 HTTP %d", path, res.StatusCode)
+			return fmt.Errorf("测试面板 %s 返回 HTTP %d", path, res.StatusCode)
 		}
 		return json.NewDecoder(io.LimitReader(res.Body, 32768)).Decode(result)
 	}
-	if err := post("/api/login", map[string]string{"user": "admin", "pwd": s.Password}, http.StatusOK, &struct{}{}); err != nil {
-		return "", err
+	if err := post("/api/login", map[string]string{"user": "admin", "pwd": password}, http.StatusOK, &struct{}{}); err != nil {
+		return err
 	}
+	return post(action, payload, status, reply)
+}
+
+func quitDesktop(home string, cfg config.ClientConfig) {
+	if _, err := os.Stat(filepath.Join(home, "dashboard-access.txt")); err != nil {
+		return
+	}
+	ctx, stop := context.WithTimeout(context.Background(), 8*time.Second)
+	defer stop()
+	if panelAction(ctx, cfg.DashboardPort, cfg.DashboardPwd, "/api/quit", struct{}{}, http.StatusOK, &struct{}{}) == nil {
+		time.Sleep(time.Second)
+	}
+}
+
+func (s session) invitation(ctx context.Context) (string, error) {
 	var reply struct{ Code string }
-	if err := post("/api/wireguard/enrollments", map[string]any{"deviceName": "Windows VPN lab", "ttlSeconds": 1200}, http.StatusCreated, &reply); err != nil {
+	if err := panelAction(ctx, s.Panel, s.Password, "/api/wireguard/enrollments", map[string]any{"deviceName": "Windows VPN lab", "ttlSeconds": 1200}, http.StatusCreated, &reply); err != nil {
 		return "", err
 	}
 	if _, pin, err := wireguard.ParseEnrollmentCode(reply.Code); err != nil || pin == "" {

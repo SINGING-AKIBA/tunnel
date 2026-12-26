@@ -4,7 +4,10 @@ set -euo pipefail
 umask 077
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
 [[ ! -e /opt/tunnel && ! -e /etc/systemd/system/tunnel-server.service ]]
-[[ "${LAB_ID:-}" == smoke || -n "${LAB_HANDOFF:-}" ]]
+if [[ "$LAB_ID" != smoke && -z "${LAB_HANDOFF:-}" ]]; then
+  echo '::error::Temporary handoff unavailable. Start a fresh session from the desktop.'
+  exit 1
+fi
 # Keep the temporary credential out of the environment of child processes.
 handoff="${LAB_HANDOFF:-}"
 unset LAB_HANDOFF
@@ -71,18 +74,32 @@ sudo -n iptables -w -A LAB_WEB -j DROP
 sudo -n iptables -w -I FORWARD -o wg-tunnel-srv -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 sudo -n iptables -w -I FORWARD -i wg-tunnel-srv -j LAB_WEB
 sudo -n ./tunnel-server start
-for ((i=0; i<40; i++)); do
-  if curl -fsS --noproxy '*' --max-time 2 http://127.0.0.1:7500/login.html >/dev/null 2>&1 &&
-     [[ "$(sudo -n wg show wg-tunnel-srv listen-port 2>/dev/null || true)" == 51820 ]] &&
-     sudo -n nft list table inet tunnel_wg_nat >/dev/null 2>&1; then break; fi
-  sleep 0.5
-done
-sudo -n systemctl is-active --quiet tunnel-server.service
-[[ "$(systemctl show tunnel-server.service -p User --value)" == tunnel ]]
-[[ "$(sudo -n wg show wg-tunnel-srv listen-port)" == 51820 ]]
-[[ "$(sysctl -n net.ipv4.ip_forward)" == 1 ]]
-sudo -n nft list table inet tunnel_wg_nat | grep -q masquerade
-curl -fsS --noproxy '*' http://127.0.0.1:7500/login.html >/dev/null
+wait_ready() {
+  for ((i=0; i<40; i++)); do
+    if curl -fsS --noproxy '*' --max-time 2 http://127.0.0.1:7500/login.html >/dev/null 2>&1 &&
+       [[ "$(sudo -n wg show wg-tunnel-srv listen-port 2>/dev/null || true)" == 51820 ]] &&
+       sudo -n nft list table inet tunnel_wg_nat 2>/dev/null | grep -q masquerade; then
+      sudo -n systemctl is-active --quiet tunnel-server.service
+      [[ "$(systemctl show tunnel-server.service -p User --value)" == tunnel ]]
+      [[ "$(sysctl -n net.ipv4.ip_forward)" == 1 ]]
+      return 0
+    fi
+    sleep 0.5
+  done
+  echo '::error::Linux service, WireGuard listener or NAT did not become ready'
+  return 1
+}
+wait_ready
+if [[ "$LAB_ID" == smoke ]]; then
+  # Check the packaged service can restart with the same TLS and WG identity.
+  before="$(sudo -n sha256sum /opt/tunnel/control-cert.pem /opt/tunnel/server.json)"
+  public_key="$(sudo -n wg show wg-tunnel-srv public-key)"
+  sudo -n ./tunnel-server restart
+  wait_ready
+  [[ "$before" == "$(sudo -n sha256sum /opt/tunnel/control-cert.pem /opt/tunnel/server.json)" ]]
+  [[ -n "$public_key" && "$public_key" == "$(sudo -n wg show wg-tunnel-srv public-key)" ]]
+  echo 'Linux restart preserved the server configuration and both identities'
+fi
 sudo -n dnsmasq --conf-file=/dev/null --no-resolv --no-hosts --listen-address=10.251.0.1 \
   --bind-interfaces --pid-file="$RUNNER_TEMP/lab-dns.pid" "${dns[@]}"
 while read -r host ip; do
@@ -92,4 +109,9 @@ done < lab-targets
 echo 'Linux service, kernel WireGuard, NAT and two HTTPS origins ready'
 if [[ "$LAB_ID" != smoke ]]; then
   printf '%s' "$handoff" | ./vpnlab -runner
+  if sudo -n wg show wg-tunnel-srv latest-handshakes | awk '$2>0 {seen=1} END {exit !seen}'; then
+    echo 'Linux recorded a test handshake'
+  else
+    echo '::warning::No handshake recorded during this session'
+  fi
 fi

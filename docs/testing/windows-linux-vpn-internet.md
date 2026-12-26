@@ -1,6 +1,8 @@
 # Windows 客户端与 Linux VPN 出口验收
 
-在 GitHub Actions 中选择 [Windows Linux VPN internet access](../../.github/workflows/windows-linux-vpn-handoff.yml)，点击 Run workflow 并选择待验证分支。工作流只在一次性 GitHub Windows 运行器上执行。全局模式会切换整机路由和 DNS，不能在日常办公电脑上直接运行这些脚本。
+在 GitHub Actions 中选择 [Windows Linux VPN internet access](../../.github/workflows/windows-linux-vpn-handoff.yml)，点击 Run workflow 并选择待验证分支，留空 `lab_id`。下面的三组测试都在一次性 GitHub Windows 运行器上执行。全局模式会切换整机路由和 DNS，不能在日常办公电脑上直接运行这些脚本。
+
+如需在自己的 Windows 电脑上测试应用代理，请使用[临时 Linux 联调环境](windows-local-vpn-lab.md)。该模式在独立的 Ubuntu 运行器安装服务端，不会同时启动下面的三组测试。
 
 所有组都启动带 Wintun 的 Windows 桌面包和 WSL2 中的 Linux 服务端。Edge 登录两个面板，从服务端生成二维码，在客户端读取图片并连接。测试同时检查两端握手及设备注册。二维码、凭据和浏览器原始错误不会作为联调结果上传。
 
