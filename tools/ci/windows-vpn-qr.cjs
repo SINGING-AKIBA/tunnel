@@ -222,6 +222,23 @@ async function run() {
     need(Number(serverHandshake?.[1]) > 0 && clientState.lastHandshake);
     console.log('CI_VPN_STAGE wireguard_both_sides_handshake');
 
+    const adapter = clientState.interface;
+    need(typeof adapter === 'string' && /^[a-zA-Z0-9 _-]{1,64}$/.test(adapter));
+    const windowsNetwork = command => execFileSync('powershell.exe',
+      ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command], {
+        encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000, windowsHide: true,
+      }).trim();
+    // The tunnel engine can report 1420 while Windows still advertises a
+    // 65535-byte IPv4 interface to TCP. Inspect the effective OS setting.
+    const checkAppMTU = () => {
+      begin('application_proxy_interface_mtu');
+      const mtu = Number(windowsNetwork(
+        "(Get-NetIPInterface -InterfaceAlias '" + adapter + "' -AddressFamily IPv4 -ErrorAction Stop).NlMtu"));
+      console.log('CI_VPN_DIAGNOSTIC application_proxy_ipv4_mtu=' + mtu);
+      need(mtu === 1420);
+    };
+    checkAppMTU();
+
     const target = 'http://198.18.77.2:18080/echo';
     const baseCurl = ['-q', '--silent', '--show-error', '--fail', '--connect-timeout', '3', '--max-time', '7'];
     const curl = (args, url = target) => spawnSync('curl.exe', [...baseCurl, ...args, url], {
@@ -244,7 +261,7 @@ async function run() {
       ['http_connect', 'http://127.0.0.1:10809', ['--proxytunnel']],
     ];
     const web = {
-      begin, need, poll, client, server, browser, curl, counters, protocols, runDir,
+      begin, need, poll, client, server, browser, curl, counters, protocols, runDir, checkAppMTU,
       linux: (...args) => wsl(distro, ...args),
       status: () => json(client.request, clientBase + '/api/wireguard/status'),
     };
@@ -356,12 +373,6 @@ async function run() {
       return listeners.every(value => value === false);
     };
 
-    const adapter = clientState.interface;
-    need(typeof adapter === 'string' && /^[a-zA-Z0-9 _-]{1,64}$/.test(adapter));
-    const windowsNetwork = command => execFileSync('powershell.exe',
-      ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command], {
-        encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 6000, windowsHide: true,
-      }).trim();
     const interfaceIndex = () => Number(windowsNetwork(
       "(Get-NetAdapter -IncludeHidden -Name '" + adapter + "' -ErrorAction Stop).ifIndex"));
     const beforeIndex = interfaceIndex();
