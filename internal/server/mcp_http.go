@@ -341,18 +341,19 @@ func (s *Server) mcpHandler(host string, proxy bool) http.Handler {
 	})
 }
 
+const maxMCPDevices = 32
+
 func (s *Server) authenticateMCP(r *http.Request) *mcpDevices {
 	headers := r.Header.Values("Authorization")
 	if len(headers) != 1 {
 		return nil
 	}
 	scheme, token, _ := strings.Cut(headers[0], " ")
-	const limit = 32
-	if !strings.EqualFold(scheme, "Bearer") || len(token) > limit*82-1 {
+	if !strings.EqualFold(scheme, "Bearer") || len(token) > maxMCPDevices*82-1 {
 		return nil
 	}
 	parts := strings.Split(token, "~")
-	if len(parts) > limit {
+	if len(parts) > maxMCPDevices {
 		return nil
 	}
 	seen := make(map[string]bool, len(parts))

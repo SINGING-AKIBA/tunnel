@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"tunnel/internal/msg"
 	"tunnel/internal/util"
 )
 
@@ -43,13 +44,14 @@ type Event struct {
 }
 type Status struct {
 	Policy
-	SessionID  string      `json:"sessionId,omitempty"`
-	PendingDNS *DNSRequest `json:"pendingDNS,omitempty"`
-	Confirmed  bool        `json:"confirmed,omitempty"`
-	Address    string      `json:"address,omitempty"`
-	Public     bool        `json:"public,omitempty"`
-	Expires    time.Time   `json:"expires"`
-	Events     []Event     `json:"events"`
+	SessionID   string                `json:"sessionId,omitempty"`
+	PendingDNS  *DNSRequest           `json:"pendingDNS,omitempty"`
+	Confirmed   bool                  `json:"confirmed,omitempty"`
+	Address     string                `json:"address,omitempty"`
+	Public      bool                  `json:"public,omitempty"`
+	Expires     time.Time             `json:"expires"`
+	Events      []Event               `json:"events"`
+	Maintenance []msg.MaintenanceItem `json:"maintenance,omitempty"`
 }
 
 type Session struct {
@@ -58,6 +60,7 @@ type Session struct {
 	mu        sync.Mutex
 	status    Status
 	active    *access
+	jobDone   chan struct{}
 }
 
 type access struct {
@@ -71,6 +74,7 @@ type access struct {
 	lastDNS   time.Time
 	dnsID     string
 	dnsResult string
+	tasks     []LocalTask
 }
 
 func (s *Session) Status() Status {
@@ -83,6 +87,7 @@ func (s *Session) Status() Status {
 		st.PendingDNS = &req
 	}
 	st.Events = append([]Event(nil), st.Events...)
+	st.Maintenance = append([]msg.MaintenanceItem(nil), st.Maintenance...)
 	return st
 }
 
@@ -148,11 +153,18 @@ func (s *Session) Start(port int, shutdown <-chan struct{}) (Device, error) {
 }
 
 // StartPublic 不监听本地端口。授权只在当前已验证的控制连接中生效。
-func (s *Session) StartPublic(parent context.Context, endpoint, grant string, policy Policy) (context.Context, <-chan error, error) {
+func (s *Session) StartPublic(parent context.Context, endpoint, grant string, policy Policy, tasks ...LocalTask) (context.Context, <-chan error, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.active != nil || parent.Err() != nil || grant == "" || endpoint == "" {
 		return nil, nil, errors.New("已有授权或控制连接不可用")
+	}
+	if policy.AllowMaintenance && s.jobDone != nil {
+		return nil, nil, errors.New("上一批运维任务正在结束，请稍后重试")
+	}
+	items, err := prepareTasks(policy, tasks)
+	if err != nil {
+		return nil, nil, err
 	}
 	ctx, cancel, err := policy.Context(parent)
 	if err != nil {
@@ -161,6 +173,8 @@ func (s *Session) StartPublic(parent context.Context, endpoint, grant string, po
 	a := &access{ctx: ctx, cancel: cancel, grant: grant, ready: make(chan error, 1)}
 	s.beginLocked(a, endpoint, nil)
 	s.status.Policy = policy
+	s.status.Maintenance = items
+	a.tasks = append([]LocalTask(nil), tasks...)
 	return ctx, a.ready, nil
 }
 
@@ -260,7 +274,7 @@ func (s *Session) QueryPublic(grant, name string) (Result, bool) {
 // 两种入口共用任务白名单、并发限制、超时和审计。旧会话不能借用新授权。
 func (s *Session) query(parent context.Context, a *access, name string) (Result, int) {
 	s.mu.Lock()
-	if !s.validLocked(a) || !s.status.Policy.Allows(name, a.grant != "") {
+	if !s.validLocked(a) || IsMaintenance(name) || !s.status.Policy.Allows(name, a.grant != "") {
 		s.mu.Unlock()
 		return Result{}, http.StatusForbidden
 	}

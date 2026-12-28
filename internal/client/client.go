@@ -73,8 +73,9 @@ type Client struct {
 	retry   int
 
 	// 代理状态汇总：proxyName -> *ProxyStatus
-	proxyMu sync.RWMutex
-	proxies map[string]*ProxyStatus
+	proxyMu     sync.RWMutex
+	proxies     map[string]*ProxyStatus
+	proxyChange *mappingChange
 
 	// 配置变更通知，触发重新上报隧道
 	reloadCh chan struct{}
@@ -1347,6 +1348,10 @@ func (c *Client) readLoop(conn net.Conn) error {
 			}(workerCtx, m.RunID, m.ProxyName)
 
 		case msg.TypeNewProxyResp:
+			if m.ProxyChangeID != "" {
+				c.receiveMappingChange(conn, m)
+				continue
+			}
 			online := m.Error == ""
 			c.proxyMu.Lock()
 			if st, ok := c.proxies[m.ProxyName]; ok {
@@ -1372,6 +1377,10 @@ func (c *Client) readLoop(conn net.Conn) error {
 			}
 
 		case msg.TypeCloseProxy:
+			if m.ProxyChangeID != "" {
+				c.receiveMappingChange(conn, m)
+				continue
+			}
 			c.removeProxyStatus(m.ProxyName)
 
 		case msg.TypeCloseClient:
@@ -1438,7 +1447,7 @@ func (c *Client) resolveTarget(proxyName string) (string, string, error) {
 		if name == "" {
 			name = fmt.Sprintf("%s-%s-%d", hostname(), p.Type, p.LocalPort)
 		}
-		if name == proxyName {
+		if name == proxyName && p.Enabled {
 			ip := p.LocalIP
 			if ip == "" {
 				ip = "127.0.0.1"
@@ -1669,6 +1678,7 @@ func (c *Client) Close() {
 		// readLoop 退出前可能正在启动工作协程；先等它退出，之后再 Wait workerWg。
 		c.sessionWg.Wait()
 		c.workerWg.Wait()
+		c.diagnostics.WaitMaintenance()
 		if err := c.DisconnectWireGuard(context.Background()); err != nil {
 			log.Warnf("退出时清理 WireGuard 失败: %v", err)
 			if c.hasPendingWireGuardRestore() {

@@ -1,0 +1,37 @@
+.maintenance {
+  margin: 14px 0;
+  padding: 16px 18px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  overflow-wrap: anywhere;
+}
+.maintenance .checkbox-row { align-items: flex-start; margin: 0; }
+.maintenance .checkbox-row input { flex: none; margin-top: 3px; }
+.maintenance__title { font-weight: 600; cursor: pointer; }
+.maintenance__subtitle { margin-left: 14px; font: var(--font-subhead); color: var(--text-secondary); }
+.maintenance fieldset { min-width: 0; padding: 0; border: 0; margin: 16px 0 0; }
+.maintenance__inputs { display: grid; grid-template-columns: 1fr 100px 2fr auto; gap: 10px; }
+.maintenance__inputs--mapping { grid-template-columns: 1fr auto; }
+.maintenance__inputs > * { min-width: 0; }
+.maintenance__inputs textarea { resize: vertical; min-height: 40px; padding-block: 9px; line-height: 20px; }
+.maintenance__inputs :is(.select,.input) { background-color: var(--bg-surface-elevated); }
+.maintenance .field__hint { margin: 6px 0 14px; }
+.maintenance .field__hint:last-child { margin-bottom: 0; }
+.maintenance__head { display: flex; gap: 10px; align-items: center; justify-content: space-between; font: var(--font-callout); }
+.maintenance__count { color: var(--route-blue); font: var(--font-subhead); font-variant-numeric: tabular-nums; }
+.maintenance__list { list-style: none; margin: 8px 0; padding: 0; border-radius: var(--radius-md); background: var(--bg-surface-elevated); }
+.maintenance__list li { padding: 10px 12px; display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 4px 12px; align-items: center; font: var(--font-callout); }
+.maintenance__list li + li { border-top: 1px solid var(--border-default); }
+.maintenance__list small { display: block; color: var(--text-secondary); font: var(--font-subhead); margin-top: 4px; }
+.maintenance__list [data-state] { color: var(--route-blue); font: var(--font-subhead); }
+.maintenance__list [data-state="succeeded"] { color: var(--guide-success); }
+.maintenance__list [data-state="failed"], .maintenance [data-error="true"] { color: var(--guide-error); }
+.maintenance__list [data-state="skipped"] { color: var(--text-secondary); }
+@media (max-width: 750px) {
+  .maintenance { padding: 12px; }
+  .maintenance__subtitle { display: block; margin: 4px 0 0; }
+  .maintenance__inputs { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .maintenance__inputs > :is(textarea,button), .maintenance__inputs--mapping > * { grid-column: 1/-1; }
+  .maintenance__inputs button { min-height: 44px; }
+}

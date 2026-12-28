@@ -46,7 +46,7 @@ func (p Policy) Lifetime() (time.Duration, error) {
 	case "7d":
 		d = 7 * 24 * time.Hour
 	case Permanent:
-		if p.AllowDNSRequest {
+		if p.AllowDNSRequest || p.AllowMaintenance {
 			return 0, errors.New("永久授权仅限只读诊断")
 		}
 	default:

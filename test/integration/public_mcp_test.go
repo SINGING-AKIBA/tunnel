@@ -34,7 +34,7 @@ func (a mcpTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return a.base.RoundTrip(r)
 }
 
-// 使用独立的 HTTPS 和控制连接证书；测试进程不运行 tunnel-mcp，也不创建 TCP 代理。
+// 使用独立的 HTTPS 和控制连接证书，测试进程不运行 tunnel-mcp。
 func TestPublicMCPThroughTLSControl(t *testing.T) {
 	dir := t.TempDir()
 	certServer := httptest.NewTLSServer(http.NotFoundHandler())
@@ -247,6 +247,9 @@ func TestPublicMCPThroughTLSControl(t *testing.T) {
 	checkRevoked(t, next)
 	t.Run("设备独立授权与永久恢复", func(t *testing.T) {
 		testMCPDevices(t, cli.Config(), endpoint, tr, checkRevoked)
+	})
+	t.Run("五台设备批量运维", func(t *testing.T) {
+		testMCPMaintenance(t, cli.Config(), endpoint, tr)
 	})
 	next = start()
 	cli.Close()

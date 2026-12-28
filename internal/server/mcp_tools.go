@@ -14,7 +14,7 @@ import (
 
 // 相同工具集共用无状态处理器。每次请求独立解析授权，避免重用其他请求的设备。
 type mcpDevicesKey struct{}
-type toolProfile struct{ multi, modern, dns bool }
+type toolProfile struct{ multi, modern, dns, maintenance bool }
 type mcpDevices struct {
 	profile toolProfile
 	targets map[string]*publicGrant
@@ -46,6 +46,7 @@ func newMCPDevices(grants []*publicGrant) *mcpDevices {
 		d.targets[name] = g
 		d.profile.modern = d.profile.modern || g.modern
 		d.profile.dns = d.profile.dns || g.allows(diagnostics.RequestDNS)
+		d.profile.maintenance = d.profile.maintenance || g.allows(diagnostics.ListMaintenance)
 	}
 	if len(d.targets) == 0 {
 		return nil
@@ -119,6 +120,9 @@ func newMCPToolHandler(profile toolProfile) http.Handler {
 				add(name, desc)
 			}
 		}
+	}
+	if profile.maintenance {
+		addMaintenanceTools(srv)
 	}
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
 		Stateless: true, JSONResponse: true,

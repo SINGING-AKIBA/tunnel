@@ -150,6 +150,9 @@ func (c *Control) handleMsg(m *msg.Message) error {
 		return c.handleNewProxy(m)
 	case msg.TypeCloseProxy:
 		c.closeProxy(m.ProxyName)
+		if m.ProxyChangeID != "" {
+			return c.SendMsg(&msg.Message{Type: msg.TypeCloseProxy, ProxyName: m.ProxyName, ProxyChangeID: m.ProxyChangeID})
+		}
 		return nil
 	case msg.TypePong:
 		c.lastPong.Store(time.Now().Unix())
@@ -165,11 +168,11 @@ func (c *Control) handleMsg(m *msg.Message) error {
 // handleNewProxy 处理客户端上报的隧道列表；FTP 控制连接与被动端口作为一个原子组建立。
 func (c *Control) handleNewProxy(m *msg.Message) error {
 	cfg := c.server.Config()
-	if cfg.MaxPortsPerClient > 0 && len(m.Proxies) > cfg.MaxPortsPerClient {
+	if cfg.MaxPortsPerClient > 0 && len(m.Proxies)+c.ProxyCount() > cfg.MaxPortsPerClient {
 		err := fmt.Errorf("超过单客户端最大隧道数限制 %d", cfg.MaxPortsPerClient)
 		for _, pc := range m.Proxies {
 			if pc != nil && pc.Enabled {
-				_ = c.SendMsg(&msg.Message{Type: msg.TypeNewProxyResp, ProxyName: pc.Name, Error: err.Error()})
+				_ = c.SendMsg(&msg.Message{Type: msg.TypeNewProxyResp, ProxyName: pc.Name, Error: err.Error(), ProxyChangeID: m.ProxyChangeID})
 			}
 		}
 		return nil
@@ -192,7 +195,7 @@ func (c *Control) handleNewProxy(m *msg.Message) error {
 				err = c.addProxyGroup(members)
 			}
 			for _, member := range members {
-				c.replyProxy(member.Name, err)
+				c.replyProxy(member.Name, err, m.ProxyChangeID)
 			}
 			if err != nil {
 				log.Warnf("客户端 %s 建立 FTP 隧道组 %s 失败，已回滚: %v", c.runID, group, err)
@@ -204,14 +207,14 @@ func (c *Control) handleNewProxy(m *msg.Message) error {
 		if err != nil {
 			log.Warnf("客户端 %s 建立隧道 %s 失败: %v", c.runID, pc.Name, err)
 		}
-		c.replyProxy(pc.Name, err)
+		c.replyProxy(pc.Name, err, m.ProxyChangeID)
 	}
 	return nil
 }
 
 // 回传实际分配的端口或完整域名。旧客户端会忽略不需要的字段。
-func (c *Control) replyProxy(name string, err error) {
-	resp := &msg.Message{Type: msg.TypeNewProxyResp, ProxyName: name}
+func (c *Control) replyProxy(name string, err error, changeID string) {
+	resp := &msg.Message{Type: msg.TypeNewProxyResp, ProxyName: name, ProxyChangeID: changeID}
 	if err != nil {
 		resp.Error = err.Error()
 	} else {

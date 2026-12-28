@@ -19,6 +19,13 @@ async function screenshot(page, name) {
     await page.locator('.toast').first().waitFor({ state: 'detached' });
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.screenshot({ path: join(process.env.TUNNEL_PREVIEW_DIR, name + '.png'), fullPage: false });
+    if (name === 'maintenance' || name === 'maintenance-small') {
+      const size = page.viewportSize();
+      await page.setViewportSize({ width: size.width, height: 1500 });
+      await page.locator('#diagMaintenance').evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+      await page.locator('#diagMaintenance').screenshot({ path: join(process.env.TUNNEL_PREVIEW_DIR, name + '-editor.png') });
+      await page.setViewportSize(size);
+    }
   }
 }
 
@@ -316,6 +323,48 @@ async function checkDiagnostics(user) {
   check(await field('CopyToken').isHidden(), '离开后仍能复制凭据');
   await field('Stop').click();
   await field('Form').waitFor();
+  step('验证临时运维清单、本机确认和撤销，不执行安装');
+  await field('Duration').selectOption('15m');
+  await field('AllowMaintenance').check();
+  await field('Mapping').locator('option:nth-child(2)').waitFor({ state: 'attached' });
+  check(await field('Start').isDisabled(), '允许空白运维清单');
+  if (await field('SoftwareID').isEnabled()) {
+    await field('SoftwareAction').selectOption('check');
+    const id = await field('SoftwareID').getAttribute('placeholder');
+    const second = await field('Manager').inputValue() === 'winget' ? 'VideoLAN.VLC' : 'curl';
+    for (const invalid of [id + ', ' + id, id + ', ../invalid', Array(17).fill(id).join(',')]) {
+      await field('SoftwareID').fill(invalid);
+      await field('AddSoftware').click();
+      check(await field('Plan').locator('li').count() === 0, '无效批次被部分接受');
+    }
+    await field('SoftwareID').fill(id + '， ' + second);
+    await field('AddSoftware').click();
+    check((await field('Plan').textContent()).includes('查版本') && await field('Plan').locator('li').count() === 2,
+      '未批量加入版本查询任务');
+  }
+  await field('Mapping').selectOption({ index: 1 });
+  await field('AddMapping').click();
+  check(await field('Start').isDisabled(), '缺少本机确认仍可授权');
+  await checkLayout(user, 1366, 920, false, 'maintenance');
+  await checkLayout(user, 320, 740, true, 'maintenance-small');
+  await field('ConfirmMaintenance').check();
+  await field('Plan').locator('button').first().click();
+  check(await field('Start').isDisabled() && !await field('ConfirmMaintenance').isChecked(), '清单变化未撤销确认');
+  await field('Duration').selectOption('permanent');
+  check(await field('Plan').locator('li').count() === 0 && !await field('AllowMaintenance').isChecked(), '永久只读保留了变更授权');
+  await field('Duration').selectOption('15m');
+  await field('AllowMaintenance').check();
+  await field('Mapping').selectOption({ index: 1 });
+  await field('AddMapping').click();
+  await field('ConfirmMaintenance').check();
+  await field('Password').fill(fixture.password);
+  await field('Start').click();
+  await field('Progress').waitFor();
+  check((await field('Progress').textContent()).includes('待提交'), '授权后应等待 AI 选择任务');
+  await checkLayout(user, 1366, 860, false, 'maintenance-authorized');
+  await field('Stop').click();
+  await field('Form').waitFor();
+  check(await field('Progress').isHidden() && !await field('AllowMaintenance').isChecked(), '撤销后保留运维权限');
   step('通过回环反代发出 DNS 申请，在客户端拒绝，确认未运行系统操作');
   await field('Duration').selectOption('15m');
   await field('AllowDNS').check();
@@ -460,8 +509,25 @@ async function run() {
     await user.locator('#shareConfirm').check();
     await checkLayout(user, 1366, 820, false, 'share-confirm');
     step('自动分配并访问经真实隧道转发的网页');
-    await click('#publishBtn');
+    // 刻意让状态刷新先于刚保存的映射清单返回，复现两次请求交错的情况。
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const waitForList = async (route) => { await gate; await route.continue(); };
+    await user.route('**/api/proxy/list', waitForList);
+    try {
+      await click('#publishBtn');
+      await user.waitForFunction(() => !document.getElementById('shareConfirm').checked);
+      await user.evaluate(() => {
+        const stamp = new MutationObserver(() => { stamp.disconnect(); window.didRenderShare = true; });
+        stamp.observe(document.getElementById('shareSummary'), { childList: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await user.waitForFunction(() => window.didRenderShare);
+    } finally {
+      release();
+    }
     await visible('#shareLink');
+    await user.unroute('**/api/proxy/list', waitForList);
     const address = await user.locator('#shareAddress').textContent();
     const target = new URL(address);
     check(target.hostname === '127.0.0.1' && +target.port >= 41001 && +target.port <= 42000, '未返回实际端口');

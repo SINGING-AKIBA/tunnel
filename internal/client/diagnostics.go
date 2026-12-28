@@ -20,11 +20,12 @@ var errMCPGrantInUse = errors.New("等待旧连接释放")
 
 type diagnosticStatus struct {
 	diagnostics.Status
-	Remembered     bool   `json:"remembered,omitempty"`
-	ConsentWarning string `json:"consentWarning,omitempty"`
-	DefaultName    string `json:"defaultName,omitempty"`
-	MCPURL         string `json:"mcpURL,omitempty"`
-	Unavailable    string `json:"unavailable,omitempty"`
+	Remembered         bool                `json:"remembered,omitempty"`
+	ConsentWarning     string              `json:"consentWarning,omitempty"`
+	DefaultName        string              `json:"defaultName,omitempty"`
+	MCPURL             string              `json:"mcpURL,omitempty"`
+	Unavailable        string              `json:"unavailable,omitempty"`
+	MaintenanceOptions *maintenanceOptions `json:"maintenanceOptions,omitempty"`
 }
 
 func (c *Client) diagnosticStatus() diagnosticStatus {
@@ -59,7 +60,7 @@ func (c *Client) diagnosticStatus() diagnosticStatus {
 }
 
 // 新授权在面板确认后才交付凭据。恢复只读授权时只重发已绑定的摘要。
-func (c *Client) startPublic(ctx context.Context, policy diagnostics.Policy, saved diagnosticConsent) (string, error) {
+func (c *Client) startPublic(ctx context.Context, policy diagnostics.Policy, saved diagnosticConsent, tasks ...diagnostics.LocalTask) (string, error) {
 	c.workerMu.Lock()
 	parent := c.sessionCtx
 	c.mu.RLock()
@@ -86,7 +87,7 @@ func (c *Client) startPublic(ctx context.Context, policy diagnostics.Policy, sav
 	} else if policy.Duration != diagnostics.Permanent || saved.Binding != binding || ctx != parent {
 		return "", errors.New("已保存授权与当前设备或入口不符")
 	}
-	lifetime, ready, err := c.diagnostics.StartPublic(parent, url, grant, policy)
+	lifetime, ready, err := c.diagnostics.StartPublic(parent, url, grant, policy, tasks...)
 	if err != nil {
 		return "", err
 	}
@@ -161,6 +162,10 @@ func (c *Client) handleMCP(conn net.Conn, m *msg.Message) {
 	}
 	if m.Type == msg.TypeMCPReady {
 		var result error
+		if current := c.diagnostics.Status().Policy; current.AllowMaintenance && !m.MCP.AllowMaintenance {
+			c.diagnostics.Acknowledge(m.MCP.Grant, current, errors.New("服务端不支持运维授权，请升级服务端"))
+			return
+		}
 		if m.ErrorCode == msg.ErrorCodeMCPGrantInUse {
 			result = errMCPGrantInUse
 		} else if m.ErrorCode != "" || m.Error != "" {
@@ -179,8 +184,15 @@ func (c *Client) handleMCP(conn net.Conn, m *msg.Message) {
 	}
 	go func() {
 		defer c.workerWg.Done()
-		result, ok := c.diagnostics.QueryPublic(m.MCP.Grant, m.MCP.Task)
-		reply := &msg.Message{Type: msg.TypeMCPResult, MCP: &msg.MCP{Grant: m.MCP.Grant, RequestID: m.MCP.RequestID, Output: result.Output, Truncated: result.Truncated}}
+		var ok bool
+		reply := &msg.Message{Type: msg.TypeMCPResult, MCP: &msg.MCP{Grant: m.MCP.Grant, RequestID: m.MCP.RequestID}}
+		if diagnostics.IsMaintenance(m.MCP.Task) && len(m.MCP.Maintenance) == 0 {
+			reply.MCP.Maintenance, ok = c.diagnostics.Maintenance(m.MCP.Grant, m.MCP.Task, m.MCP.TaskIDs)
+		} else if len(m.MCP.TaskIDs) == 0 {
+			var result diagnostics.Result
+			result, ok = c.diagnostics.QueryPublic(m.MCP.Grant, m.MCP.Task)
+			reply.MCP.Output, reply.MCP.Truncated = result.Output, result.Truncated
+		}
 		if !ok {
 			reply.Error = "诊断失败或授权已撤销"
 		}
@@ -200,7 +212,12 @@ func (d *Dashboard) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		writeJSON(w, 200, d.client.diagnosticStatus())
+		st := d.client.diagnosticStatus()
+		if st.Address == "" && !st.Remembered && st.MCPURL != "" {
+			options := d.client.maintenanceOptions(addr.Port)
+			st.MaintenanceOptions = &options
+		}
+		writeJSON(w, 200, st)
 	case http.MethodPost:
 		if r.Header.Get("Origin") != "http://"+r.Host || r.Header.Get("Content-Type") != "application/json" {
 			writeJSON(w, 403, map[string]string{"error": "请从本机面板操作"})
@@ -208,13 +225,15 @@ func (d *Dashboard) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 		}
 		var body struct {
 			diagnostics.Policy
-			ConfirmPermanent bool   `json:"confirmPermanent"`
-			RequestID        string `json:"requestId"`
-			Action           string `json:"action"`
-			Port             int    `json:"port"`
-			Password         string `json:"password"`
+			ConfirmPermanent   bool                `json:"confirmPermanent"`
+			ConfirmMaintenance bool                `json:"confirmMaintenance"`
+			Tasks              []maintenanceChoice `json:"tasks"`
+			RequestID          string              `json:"requestId"`
+			Action             string              `json:"action"`
+			Port               int                 `json:"port"`
+			Password           string              `json:"password"`
 		}
-		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
 		decoder.DisallowUnknownFields()
 		if decoder.Decode(&body) != nil || decoder.Decode(&struct{}{}) != io.EOF {
 			writeJSON(w, 400, map[string]string{"error": "请求格式错误"})
@@ -273,12 +292,21 @@ func (d *Dashboard) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 					writeJSON(w, 400, map[string]string{"error": "请确认重连或重启后自动恢复只读授权"})
 					return
 				}
-				token, err := d.client.startPublic(r.Context(), body.Policy, diagnosticConsent{})
+				tasks, err := d.client.buildMaintenance(body.Policy, body.Tasks, body.ConfirmMaintenance, addr.Port)
+				if err != nil {
+					writeJSON(w, 400, map[string]string{"error": err.Error()})
+					return
+				}
+				token, err := d.client.startPublic(r.Context(), body.Policy, diagnosticConsent{}, tasks...)
 				if err != nil {
 					writeJSON(w, 409, map[string]string{"error": err.Error()})
 					return
 				}
 				writeJSON(w, 200, map[string]any{"bearer": token, "status": d.client.diagnosticStatus()})
+				return
+			}
+			if body.AllowMaintenance || body.ConfirmMaintenance || len(body.Tasks) != 0 {
+				writeJSON(w, 400, map[string]string{"error": "本机配对仅支持只读诊断"})
 				return
 			}
 			if body.Port < 1024 || body.Port > 65535 {

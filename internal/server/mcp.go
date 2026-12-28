@@ -75,6 +75,10 @@ func (c *Control) handleMCP(m *msg.Message) error {
 			return errors.New("公网 MCP 地址已变更")
 		}
 		policy := diagnostics.Policy(data.MCPPolicy)
+		if policy.AllowMaintenance && data.ToolVersion < msg.MCPMaintenanceVersion {
+			c.mcpMu.Unlock()
+			return errors.New("客户端版本不支持运维清单")
+		}
 		ctx, cancel, err := policy.Context(context.Background())
 		if err != nil {
 			c.mcpMu.Unlock()
@@ -88,7 +92,7 @@ func (c *Control) handleMCP(m *msg.Message) error {
 			}
 		}
 		g := &publicGrant{
-			owner: c, policy: policy, modern: data.ToolVersion >= msg.MCPToolVersion,
+			owner: c, policy: policy, modern: data.ToolVersion >= msg.MCPDiagnosticsVersion,
 			name: name, hash: data.Grant, url: url, ctx: ctx, cancel: cancel,
 			limiter: rate.NewLimiter(5, 12), queries: rate.NewLimiter(5, 12),
 		}
@@ -146,22 +150,35 @@ func (g *publicGrant) allows(name string) bool {
 }
 
 func (c *Control) queryDevice(ctx context.Context, g *publicGrant, name string) (diagnostics.Result, error) {
-	var empty diagnostics.Result
+	if diagnostics.IsMaintenance(name) {
+		return diagnostics.Result{}, errors.New("请选择本机运维任务")
+	}
+	reply, err := c.callDevice(ctx, g, name, nil)
+	if err != nil {
+		return diagnostics.Result{}, err
+	}
+	return diagnostics.Result{Output: reply.Output, Truncated: reply.Truncated}, nil
+}
+
+func (c *Control) callDevice(ctx context.Context, g *publicGrant, name string, taskIDs []string) (*msg.MCP, error) {
+	if (name == diagnostics.RunMaintenance && !diagnostics.ValidTaskIDs(taskIDs)) || (name != diagnostics.RunMaintenance && len(taskIDs) > 0) {
+		return nil, errors.New("任务编号无效")
+	}
 	if !g.allows(name) || g.owner != c || !g.valid() {
-		return empty, errors.New("无权查询此设备")
+		return nil, errors.New("无权访问此设备")
 	}
 	if !g.queries.Allow() {
-		return empty, errors.New("此设备请求过于频繁，请稍后重试")
+		return nil, errors.New("此设备请求过于频繁，请稍后重试")
 	}
 	id, err := util.SecureRandomToken(16)
 	if err != nil {
-		return empty, err
+		return nil, err
 	}
 	reply := make(chan *msg.Message, 1)
 	c.mcpMu.Lock()
 	if c.mcpGrant != g || g.ctx.Err() != nil || g.reply != nil {
 		c.mcpMu.Unlock()
-		return empty, errors.New("设备正在诊断或授权已失效")
+		return nil, errors.New("设备正在处理其他请求或授权已失效")
 	}
 	g.requestID, g.reply = id, reply
 	c.mcpMu.Unlock()
@@ -172,18 +189,21 @@ func (c *Control) queryDevice(ctx context.Context, g *publicGrant, name string) 
 	}()
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	if err := c.SendMsg(&msg.Message{Type: msg.TypeMCPQuery, MCP: &msg.MCP{Grant: g.hash, RequestID: id, Task: name}}); err != nil {
-		return empty, errors.New("诊断设备不可达")
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err := c.SendMsg(&msg.Message{Type: msg.TypeMCPQuery, MCP: &msg.MCP{Grant: g.hash, RequestID: id, Task: name, TaskIDs: taskIDs}}); err != nil {
+		return nil, errors.New("设备不可达")
 	}
 	select {
 	case <-g.ctx.Done():
-		return empty, errors.New("授权已失效")
+		return nil, errors.New("授权已失效")
 	case <-ctx.Done():
-		return empty, errors.New("诊断超时或请求已取消")
+		return nil, errors.New("设备响应超时或请求已取消")
 	case m := <-reply:
 		if m.Error != "" || len(m.MCP.Output) > 64<<10 || !g.valid() {
-			return empty, errors.New("设备诊断失败或授权已失效")
+			return nil, errors.New("设备处理失败或授权已失效")
 		}
-		return diagnostics.Result{Output: m.MCP.Output, Truncated: m.MCP.Truncated}, nil
+		return m.MCP, nil
 	}
 }

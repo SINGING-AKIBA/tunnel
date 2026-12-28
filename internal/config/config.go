@@ -280,10 +280,17 @@ func (s *Store[T]) Set(cfg T) error {
 
 // Update 在同一把锁内完成读取、修改、持久化和内存提交，避免并发更新互相覆盖。
 func (s *Store[T]) Update(fn func(*T)) error {
+	return s.UpdateIf(func(next *T) error { fn(next); return nil })
+}
+
+// UpdateIf 在更新锁内核对原值，校验失败时不写文件。
+func (s *Store[T]) UpdateIf(fn func(*T) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := cloneConfig(s.cfg)
-	fn(&next)
+	if err := fn(&next); err != nil {
+		return err
+	}
 	next = cloneConfig(next)
 	if err := saveToFile(s.path, next); err != nil {
 		return err

@@ -28,6 +28,9 @@ func (p Policy) Allows(name string, public bool) bool {
 	if !public {
 		return false
 	}
+	if IsMaintenance(name) {
+		return p.AllowMaintenance && p.Duration != Permanent
+	}
 	return name == GetVPN || (p.AllowDNSRequest && p.Duration != Permanent && (name == RequestDNS || name == DNSResult))
 }
 

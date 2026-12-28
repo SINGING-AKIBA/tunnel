@@ -67,6 +67,7 @@
   let diagBusy = false;
   let diagState = {};
   const diagTokens = new Set();
+  const maintenance = window.createMaintenance(diag, renderDiagnosticMode);
 
   function showTokenCount(message) {
     diag('Count').textContent = '已添加 ' + diagTokens.size + ' 台' + (message ? ' · ' + message : '');
@@ -96,6 +97,7 @@
 
   function clearPairing() {
     pairing = null;
+    maintenance.clear();
     clearTokens();
     diag('Group').open = false;
     diag('Password').value = '';
@@ -120,7 +122,8 @@
     diag('Name').placeholder = diagState.defaultName || '默认使用本机名称';
     diag('Port').disabled = remote;
     for (const id of ['Mode', 'Name', 'Duration', 'AllowDNS', 'ConfirmPermanent', 'Deny', 'Approve']) diag(id).disabled = diagBusy;
-    diag('Start').disabled = diagBusy || (remote && !diagState.mcpURL) || (permanent && !diag('ConfirmPermanent').checked);
+    const planReady = maintenance.render(diagState, remote && !permanent && !active, diagBusy);
+    diag('Start').disabled = diagBusy || (remote && !diagState.mcpURL) || (permanent && !diag('ConfirmPermanent').checked) || !planReady;
     diag('Start').textContent = !remote ? '授权 1 小时' : permanent ? '确认永久只读授权' : '授权 ' + diag('Duration').selectedOptions[0].textContent;
     diag('Stop').disabled = diagBusy;
     diag('URL').value = diagState.mcpURL || '';
@@ -132,6 +135,7 @@
 
   async function refreshDiagnostics(action) {
     if (diagBusy) return;
+    if (action === 'startPublic' && !maintenance.valid()) return;
     const request = ++diagRequest;
     diagBusy = !!action;
     const opts = action ? { method: 'POST', body: { action } } : {};
@@ -142,6 +146,7 @@
         duration: diag('Duration').value,
         allowDNSRequest: diag('AllowDNS').checked,
         confirmPermanent: diag('ConfirmPermanent').checked,
+        ...maintenance.payload(),
       });
       opts.body.password = diag('Password').value;
       diag('Password').value = '';
@@ -196,6 +201,7 @@
       if (action) diag('Error').textContent = '';
       if (action === 'approveDNS') A.toast('已向系统提交 DNS 缓存刷新请求', 'success');
       if (action === 'denyDNS') A.toast('已拒绝刷新请求', 'success');
+      if (action === 'stop') queueMicrotask(() => refreshDiagnostics());
     } catch (err) {
       if (err.code === 401) clearPairing();
       if (request === diagRequest && !handleAuthError(err)) diag('Error').textContent = err.message;
