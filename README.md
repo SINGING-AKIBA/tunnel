@@ -20,7 +20,7 @@ Windows 默认使用应用代理。若已普通启动，可在「应用代理」
 - [客户端操作指南](docs/user-guide/getting-started.md)涵盖启动、设置、验证、停止和常见问题。
 - [管理员部署](deploy/README.md)说明服务端安装、端口策略、域名、模板和 FTP 配置。
 - [WireGuard 配置与邀请](docs/user-guide/wireguard-quick-start.md)说明设备授权、审批与平台限制。
-- [AI 诊断](docs/user-guide/ai-diagnostics.md)说明如何授权和撤销有限的只读诊断。
+- [AI 诊断](docs/user-guide/ai-diagnostics.md)介绍多台电脑如何共用一个公网 MCP 入口、单独授权和撤销，以及如何在本机确认 DNS 缓存刷新申请。
 - [现有功能与改版计划](docs/architecture/client-onboarding.md)列出功能入口、权限、验收方法和后续优先级。
 
 ## 从源码运行

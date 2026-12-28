@@ -19,6 +19,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"tunnel/internal/client"
 	"tunnel/internal/config"
+	"tunnel/internal/diagnostics"
 	"tunnel/internal/server"
 )
 
@@ -159,9 +160,9 @@ func TestPublicMCPThroughTLSControl(t *testing.T) {
 		}
 		return grant.Bearer
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
-	postStatus := func(token, origin string) int {
+	postStatus := func(t *testing.T, token, origin string) int {
 		t.Helper()
 		req, err := http.NewRequestWithContext(ctx, "POST", endpoint, nil)
 		if err != nil {
@@ -180,13 +181,13 @@ func TestPublicMCPThroughTLSControl(t *testing.T) {
 		resp.Body.Close()
 		return resp.StatusCode
 	}
-	if postStatus("", "") != 401 {
+	if postStatus(t, "", "") != 401 {
 		t.Fatal("允许未授权访问")
 	}
 	token := start()
 	apply(true, certFile, 400) // 无效私钥不能破坏当前入口。
 	apply(true, keyFile, 200)  // 在原端口重新加载证书，保留当前授权。
-	if postStatus(token, "https://other.invalid") != 403 || postStatus(cli.RunID()+"."+strings.Repeat("0", 64), "") != 401 || postStatus("test", "") != 401 {
+	if postStatus(t, token, "https://other.invalid") != 403 || postStatus(t, cli.RunID()+"."+strings.Repeat("0", 64), "") != 401 || postStatus(t, "test", "") != 401 {
 		t.Fatal("接受了跨站请求、错误凭据或隧道令牌")
 	}
 	ai := mcp.NewClient(&mcp.Implementation{Name: "test-ai", Version: "1"}, nil)
@@ -196,10 +197,13 @@ func TestPublicMCPThroughTLSControl(t *testing.T) {
 	}
 	defer session.Close()
 	tools, err := session.ListTools(ctx, nil)
-	if err != nil || len(tools.Tools) != 4 {
+	if err != nil || len(tools.Tools) != len(diagnostics.Tasks)+2 {
 		t.Fatalf("工具列表失败 %v", err)
 	}
 	for _, tool := range tools.Tools {
+		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
+			t.Fatalf("未标记只读工具 %s", tool.Name)
+		}
 		res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tool.Name, Arguments: map[string]any{}})
 		if err != nil || res.IsError || len(res.Content) == 0 {
 			t.Fatalf("调用 %s 失败 %v", tool.Name, err)
@@ -221,27 +225,183 @@ func TestPublicMCPThroughTLSControl(t *testing.T) {
 		t.Fatal("凭据泄漏或缺少审计记录")
 	}
 	request("diagnostics", `{"action":"stop"}`, panel.URL, 200)
-	checkRevoked := func(token string) {
+	checkRevoked := func(t *testing.T, token string) {
 		t.Helper()
 		deadline := time.Now().Add(3 * time.Second)
-		for postStatus(token, "") != 401 {
+		for postStatus(t, token, "") != 401 {
 			if time.Now().After(deadline) {
 				t.Fatal("撤销后凭据仍然有效")
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	checkRevoked(token)
+	checkRevoked(t, token)
 	next := start()
-	if next == token || postStatus(token, "") != 401 {
+	if next == token || postStatus(t, token, "") != 401 {
 		t.Fatal("旧凭据仍可复用")
 	}
 	apply(false, "", 200)
 	waitForURL("")
 	apply(true, keyFile, 200)
 	waitForURL(endpoint)
-	checkRevoked(next)
+	checkRevoked(t, next)
+	t.Run("设备独立授权与永久恢复", func(t *testing.T) {
+		testMCPDevices(t, cli.Config(), endpoint, tr, checkRevoked)
+	})
 	next = start()
 	cli.Close()
-	checkRevoked(next)
+	checkRevoked(t, next)
+}
+
+func testMCPDevices(t *testing.T, cfg config.ClientConfig, endpoint string, tr http.RoundTripper, checkRevoked func(*testing.T, string)) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	open := func(store *config.Store[config.ClientConfig]) (*client.Client, func(string, int) []byte) {
+		t.Helper()
+		c := client.New(store)
+		t.Cleanup(c.Close)
+		go c.Run()
+		waitStatus(t, c, client.StatusOnline, 10*time.Second)
+		p, request := diagnosticPanel(t, c)
+		request("login", `{"user":"admin","pwd":"test"}`, p.URL, 200)
+		return c, func(body string, code int) []byte { return request("diagnostics", body, p.URL, code) }
+	}
+	connect := func(token string) *mcp.ClientSession {
+		t.Helper()
+		ai := mcp.NewClient(&mcp.Implementation{Name: "test-ai", Version: "1"}, nil)
+		session, err := ai.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: endpoint, HTTPClient: &http.Client{Transport: mcpTransport{tr, token}}, DisableStandaloneSSE: true, MaxRetries: -1}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = session.Close() })
+		return session
+	}
+	extract := func(data []byte) string {
+		t.Helper()
+		var grant struct{ Bearer string }
+		if json.Unmarshal(data, &grant) != nil || grant.Bearer == "" {
+			t.Fatal("缺少一次性凭据")
+		}
+		return grant.Bearer
+	}
+	first := newCliStore(t, cfg)
+	c1, p1 := open(first)
+	c2, p2 := open(newCliStore(t, cfg))
+	p1(`{"action":"startPublic","password":"test","duration":"permanent"}`, 400)
+	p1(`{"action":"startPublic","password":"test","duration":"permanent","confirmPermanent":true,"allowDNSRequest":true}`, 400)
+	p1(`{"action":"startPublic","password":"test","duration":"-1h"}`, 400)
+	p1(`{"action":"startPublic","password":"test","command":"anything"}`, 400)
+	a := extract(p1(`{"action":"startPublic","password":"test","duration":"permanent","displayName":"上海","confirmPermanent":true}`, 200))
+	b := extract(p2(`{"action":"startPublic","password":"test","duration":"15m","displayName":"办公","allowDNSRequest":true}`, 200))
+	record, err := os.ReadFile(first.Path() + ".mcp-readonly.json")
+	if err != nil || bytes.Contains(record, []byte(a)) || !bytes.Contains(record, []byte(diagnostics.GrantHash(a))) {
+		t.Fatal("持久记录必须只包含凭据摘要和绑定信息")
+	}
+	call := func(s *mcp.ClientSession, name string, args map[string]any, ok bool) string {
+		t.Helper()
+		result, err := s.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+		if ok != (err == nil && result != nil && !result.IsError) {
+			t.Fatalf("调用 %s 预期成功 %t, 错误 %v", name, ok, err)
+		}
+		if !ok {
+			return ""
+		}
+		out, _ := json.Marshal(result.StructuredContent)
+		return string(out)
+	}
+	ai := connect(a + "~" + b)
+	listing, err := ai.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundRequest := false
+	for _, tool := range listing.Tools {
+		if tool.Name == "request_dns_flush" {
+			foundRequest = true
+			if tool.Annotations != nil && tool.Annotations.ReadOnlyHint {
+				t.Fatal("刷新申请被错误标记为只读")
+			}
+		}
+	}
+	if !foundRequest {
+		t.Fatal("缺少可用的 DNS 刷新申请工具")
+	}
+	assertList := func(s *mcp.ClientSession, names ...string) {
+		t.Helper()
+		data := call(s, "list_devices", map[string]any{}, true)
+		var list struct{ Devices []string }
+		if json.Unmarshal([]byte(data), &list) != nil || strings.Join(names, ",") != strings.Join(list.Devices, ",") {
+			t.Fatalf("设备列表不匹配 %v", list.Devices)
+		}
+	}
+	assertList(ai, "上海", "办公")
+	assertList(connect(a), "上海")
+	call(ai, "get_system_info", map[string]any{}, false)
+	call(ai, "get_system_info", map[string]any{"device": "未授权"}, false)
+	call(ai, "get_system_info", map[string]any{"device": "办公", "command": "anything"}, false)
+	call(ai, "get_system_info", map[string]any{"device": "上海"}, true)
+	call(ai, "request_dns_flush", map[string]any{"device": "上海"}, false)
+	call(ai, "request_dns_flush", map[string]any{"device": "办公"}, true)
+	var st diagnostics.Status
+	if json.Unmarshal(p2("", 200), &st) != nil || st.PendingDNS == nil || st.PendingDNS.ID == "" {
+		t.Fatal("未产生确认请求")
+	}
+	approve := fmt.Sprintf(`{"action":"approveDNS","requestId":%q,"password":"test"}`, st.PendingDNS.ID)
+	p2(strings.Replace(approve, "test", "wrong", 1), 403)
+	p2(fmt.Sprintf(`{"action":"denyDNS","requestId":%q}`, st.PendingDNS.ID), 200)
+	p2(approve, 409)
+	if !strings.Contains(call(ai, "get_dns_flush_status", map[string]any{"device": "办公"}, true), "已拒绝") {
+		t.Fatal("没有反馈拒绝结果")
+	}
+	c1.Close()
+	waitFor := func(ok func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for !ok() {
+			if time.Now().After(deadline) {
+				t.Fatal("等待授权状态超时")
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	waitFor(func() bool { return !strings.Contains(call(ai, "list_devices", map[string]any{}, true), "上海") })
+	assertList(ai, "办公")
+	call(ai, "get_vpn_status", map[string]any{}, false)
+	c1, p1 = open(first)
+	waitFor(func() bool { return bytes.Contains(p1("", 200), []byte(`"confirmed":true`)) })
+	assertList(ai, "上海", "办公")
+	call(ai, "get_vpn_status", map[string]any{"device": "上海"}, true)
+	before := c1.RunID()
+	c1.Reload()
+	waitFor(func() bool {
+		return c1.RunID() != "" && c1.RunID() != before && bytes.Contains(p1("", 200), []byte(`"confirmed":true`))
+	})
+	assertList(connect(a), "上海")
+	// 新进程已经登录而上一次连接还在服务端时，不抢占旧连接。旧连接退出后恢复一次。
+	nextClient, nextPanel := open(first)
+	waitFor(func() bool { return bytes.Contains(nextPanel("", 200), []byte("等待旧连接释放")) })
+	if bytes.Contains(nextPanel("", 200), []byte(`"confirmed":true`)) {
+		t.Fatal("重复登记了同一授权")
+	}
+	c1.Close()
+	c1, p1 = nextClient, nextPanel
+	waitFor(func() bool { return bytes.Contains(p1("", 200), []byte(`"confirmed":true`)) })
+	assertList(connect(a), "上海")
+	p1(`{"action":"stop"}`, 200)
+	c1.Close()
+	_, p1 = open(first)
+	if bytes.Contains(p1("", 200), []byte(`"remembered":true`)) {
+		t.Fatal("已撤销的授权被恢复")
+	}
+	assertList(ai, "办公")
+	call(ai, "get_system_info", map[string]any{"device": "办公"}, true)
+	before = c2.RunID()
+	c2.Reload()
+	waitFor(func() bool { return c2.RunID() != "" && c2.RunID() != before && c2.Status() == client.StatusOnline })
+	if data := p2("", 200); bytes.Contains(data, []byte(`"confirmed":true`)) || bytes.Contains(data, []byte(`"remembered":true`)) {
+		t.Fatal("临时授权在重连后恢复")
+	}
+	checkRevoked(t, b)
+	checkRevoked(t, a+"~"+b)
 }

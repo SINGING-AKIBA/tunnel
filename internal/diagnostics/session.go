@@ -42,31 +42,46 @@ type Event struct {
 	Status string    `json:"status"`
 }
 type Status struct {
-	Address string    `json:"address,omitempty"`
-	Public  bool      `json:"public,omitempty"`
-	Expires time.Time `json:"expires"`
-	Events  []Event   `json:"events"`
+	Policy
+	SessionID  string      `json:"sessionId,omitempty"`
+	PendingDNS *DNSRequest `json:"pendingDNS,omitempty"`
+	Confirmed  bool        `json:"confirmed,omitempty"`
+	Address    string      `json:"address,omitempty"`
+	Public     bool        `json:"public,omitempty"`
+	Expires    time.Time   `json:"expires"`
+	Events     []Event     `json:"events"`
 }
 
 type Session struct {
-	mu     sync.Mutex
-	status Status
-	active *access
+	// VPNStatus 在客户端构造时设置，只返回允许公开的状态字段。
+	VPNStatus func() VPNStatus
+	mu        sync.Mutex
+	status    Status
+	active    *access
 }
 
 type access struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	server *http.Server
-	grant  string
-	ready  chan struct{}
-	busy   bool
+	ctx       context.Context
+	cancel    context.CancelFunc
+	server    *http.Server
+	grant     string
+	ready     chan error
+	answered  bool
+	busy      bool
+	lastDNS   time.Time
+	dnsID     string
+	dnsResult string
 }
 
 func (s *Session) Status() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.expireDNSLocked()
 	st := s.status
+	if st.PendingDNS != nil {
+		req := *st.PendingDNS
+		st.PendingDNS = &req
+	}
 	st.Events = append([]Event(nil), st.Events...)
 	return st
 }
@@ -133,31 +148,39 @@ func (s *Session) Start(port int, shutdown <-chan struct{}) (Device, error) {
 }
 
 // StartPublic 不监听本地端口。授权只在当前已验证的控制连接中生效。
-func (s *Session) StartPublic(parent context.Context, endpoint, grant string) (context.Context, <-chan struct{}, error) {
+func (s *Session) StartPublic(parent context.Context, endpoint, grant string, policy Policy) (context.Context, <-chan error, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.active != nil || parent.Err() != nil || grant == "" || endpoint == "" {
 		return nil, nil, errors.New("已有授权或控制连接不可用")
 	}
-	ctx, cancel := context.WithTimeout(parent, Lifetime)
-	a := &access{ctx: ctx, cancel: cancel, grant: grant, ready: make(chan struct{}, 1)}
+	ctx, cancel, err := policy.Context(parent)
+	if err != nil {
+		return nil, nil, err
+	}
+	a := &access{ctx: ctx, cancel: cancel, grant: grant, ready: make(chan error, 1)}
 	s.beginLocked(a, endpoint, nil)
+	s.status.Policy = policy
 	return ctx, a.ready, nil
 }
 
-func (s *Session) Confirm(grant string) {
+// Acknowledge 只接受一次与本机授权策略相符的应答。失败原因由本机定义。
+func (s *Session) Acknowledge(grant string, policy Policy, result error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if a := s.active; a != nil && a.grant == grant && grant != "" {
-		select {
-		case a.ready <- struct{}{}:
-		default:
+	if a := s.active; a != nil && !a.answered && a.grant == grant && grant != "" && s.status.Policy == policy && a.ctx.Err() == nil {
+		a.answered = true
+		s.status.Confirmed = result == nil
+		if result != nil {
+			s.recordLocked("会话", result.Error())
 		}
+		a.ready <- result
 	}
 }
 
 func (s *Session) beginLocked(a *access, address string, shutdown <-chan struct{}) {
 	s.active = a
+	s.status.SessionID = util.RandomToken(8)
 	s.status.Address = address
 	s.status.Expires, _ = a.ctx.Deadline()
 	s.status.Public = a.grant != ""
@@ -195,9 +218,7 @@ func (s *Session) stop(expected *access) string {
 		_ = a.server.Close()
 	}
 	s.active = nil
-	s.status.Address = ""
-	s.status.Public = false
-	s.status.Expires = time.Time{}
+	s.status = Status{Events: s.status.Events}
 	s.recordLocked("会话", "已关闭")
 	return a.grant
 }
@@ -239,7 +260,7 @@ func (s *Session) QueryPublic(grant, name string) (Result, bool) {
 // 两种入口共用任务白名单、并发限制、超时和审计。旧会话不能借用新授权。
 func (s *Session) query(parent context.Context, a *access, name string) (Result, int) {
 	s.mu.Lock()
-	if _, ok := Tasks[name]; !ok || s.active != a || a.ctx.Err() != nil || !time.Now().Before(s.status.Expires) {
+	if !s.validLocked(a) || !s.status.Policy.Allows(name, a.grant != "") {
 		s.mu.Unlock()
 		return Result{}, http.StatusForbidden
 	}
@@ -247,16 +268,26 @@ func (s *Session) query(parent context.Context, a *access, name string) (Result,
 		s.mu.Unlock()
 		return Result{}, http.StatusTooManyRequests
 	}
+	if name == RequestDNS || name == DNSResult {
+		defer s.mu.Unlock()
+		return s.dnsQueryLocked(a, name)
+	}
 	a.busy = true
 	s.recordLocked(name, "开始")
 	s.mu.Unlock()
 	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
 	defer cancel()
-	result, err := run(ctx, name)
+	var result Result
+	var err error
+	if name == GetVPN && s.VPNStatus != nil {
+		result.Output = s.VPNStatus().String()
+	} else {
+		result, err = run(ctx, name)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	a.busy = false
-	if err != nil || ctx.Err() != nil || s.active != a || a.ctx.Err() != nil {
+	if err != nil || ctx.Err() != nil || !s.validLocked(a) {
 		s.recordLocked(name, "失败或已取消")
 		return Result{}, http.StatusInternalServerError
 	}

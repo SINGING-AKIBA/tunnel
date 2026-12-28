@@ -46,10 +46,13 @@ func TestStdio(t *testing.T) {
 	}
 	defer conn.Close()
 	listing, err := conn.ListTools(ctx, nil)
-	if err != nil || len(listing.Tools) != 4 {
+	if err != nil || len(listing.Tools) != len(diagnostics.Tasks)+1 {
 		t.Fatalf("工具列表 %v %v", listing, err)
 	}
 	for _, tool := range listing.Tools {
+		if _, ok := diagnostics.Tasks[tool.Name]; !ok && tool.Name != "list_devices" {
+			t.Fatalf("本机配对暴露了未授权的工具 %s", tool.Name)
+		}
 		args := map[string]any{}
 		if tool.Name != "list_devices" {
 			args["device"] = "test"

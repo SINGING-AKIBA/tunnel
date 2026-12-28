@@ -7,14 +7,16 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"time"
 )
 
 const maxOutput = 64 << 10
 
 var Tasks = map[string]string{
-	"get_system_info": "查看主机名、系统、架构和逻辑 CPU 数",
-	"get_disk_usage":  "查看本地磁盘空间",
-	"list_processes":  "查看进程 ID 和程序名，不包含命令行参数",
+	"get_system_health": "查看本机时间、系统运行时间和物理内存总量",
+	"get_system_info":   "查看主机名、系统、架构和逻辑 CPU 数",
+	"get_disk_usage":    "查看本地磁盘空间",
+	"list_processes":    "查看进程 ID 和程序名，不包含命令行参数",
 }
 
 type Result struct {
@@ -26,6 +28,11 @@ func run(ctx context.Context, name string) (Result, error) {
 	var out string
 	var err error
 	switch name {
+	case "get_system_health":
+		var uptime time.Duration
+		var total uint64
+		uptime, total, err = systemHealth()
+		out = fmt.Sprintf("本机时间 %s\n运行时间 %s\n物理内存 %d MiB", time.Now().Format(time.RFC3339), uptime.Truncate(time.Second), total>>20)
 	case "get_system_info":
 		var host string
 		host, err = os.Hostname()

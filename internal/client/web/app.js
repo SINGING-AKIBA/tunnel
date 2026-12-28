@@ -66,10 +66,42 @@
   let diagRequest = 0;
   let diagBusy = false;
   let diagState = {};
+  const diagTokens = new Set();
+
+  function showTokenCount(message) {
+    diag('Count').textContent = '已添加 ' + diagTokens.size + ' 台' + (message ? ' · ' + message : '');
+    diag('CopyGroup').disabled = diagTokens.size < 2 || !!diag('Part').value;
+    diag('AddPart').disabled = diagTokens.size >= 32;
+  }
+
+  function clearTokens() {
+    diagTokens.clear();
+    diag('Part').value = '';
+    showTokenCount();
+  }
+
+  function addToken() {
+    const value = diag('Part').value.trim();
+    if (!/^[a-f0-9]{16}\.[a-f0-9]{64}$/.test(value)) {
+      showTokenCount('请粘贴一份完整的本机令牌');
+      return;
+    }
+    diag('Part').value = '';
+    if (diagTokens.has(value)) return showTokenCount('这份令牌已添加');
+    if (diagTokens.size === 32) return showTokenCount('已达到上限');
+    diagTokens.add(value);
+    showTokenCount();
+    diag('Part').focus();
+  }
 
   function clearPairing() {
     pairing = null;
+    clearTokens();
+    diag('Group').open = false;
     diag('Password').value = '';
+    diag('ApprovePassword').value = '';
+    diag('ConfirmPermanent').checked = false;
+    diag('AllowDNS').checked = false;
     diag('Pair').classList.add('hidden');
     diag('Remote').classList.add('hidden');
   }
@@ -77,15 +109,24 @@
   function renderDiagnosticMode() {
     const remote = diag('Mode').value === 'startPublic';
     const active = !!diagState.address;
+    const permanent = remote && diag('Duration').value === 'permanent';
     diag('Local').classList.toggle('hidden', remote);
+    diag('Public').classList.toggle('hidden', !remote);
+    diag('PermanentOption').classList.toggle('hidden', !permanent);
+    diag('RequestOption').classList.toggle('hidden', permanent);
+    diag('ConfirmPermanent').required = permanent;
+    if (!permanent) diag('ConfirmPermanent').checked = false;
+    if (!remote || permanent) diag('AllowDNS').checked = false;
+    diag('Name').placeholder = diagState.defaultName || '默认使用本机名称';
     diag('Port').disabled = remote;
-    diag('Mode').disabled = diagBusy;
-    diag('Start').disabled = diagBusy || (remote && !diagState.mcpURL);
+    for (const id of ['Mode', 'Name', 'Duration', 'AllowDNS', 'ConfirmPermanent', 'Deny', 'Approve']) diag(id).disabled = diagBusy;
+    diag('Start').disabled = diagBusy || (remote && !diagState.mcpURL) || (permanent && !diag('ConfirmPermanent').checked);
+    diag('Start').textContent = !remote ? '授权 1 小时' : permanent ? '确认永久只读授权' : '授权 ' + diag('Duration').selectedOptions[0].textContent;
     diag('Stop').disabled = diagBusy;
     diag('URL').value = diagState.mcpURL || '';
     diag('Endpoint').classList.toggle('hidden', !diagState.mcpURL || !(active ? diagState.public : remote));
     diag('Hint').textContent = remote
-      ? (diagState.unavailable || '持有临时令牌的 AI 可通过服务端读取本机诊断信息。控制连接断开时授权自动失效。')
+      ? (diagState.unavailable || (permanent ? '仅在同一台电脑、同一服务端身份和公网地址下恢复。' : '控制连接断开或达到所选时限后，本次授权自动失效。'))
       : '下载本机配对文件后，可用 tunnel-mcp 调用只读命令。';
   }
 
@@ -96,36 +137,67 @@
     const opts = action ? { method: 'POST', body: { action } } : {};
     if (action === 'start' || action === 'startPublic') {
       if (action === 'start') opts.body.port = Number(diag('Port').value);
+      else Object.assign(opts.body, {
+        displayName: diag('Name').value.trim(),
+        duration: diag('Duration').value,
+        allowDNSRequest: diag('AllowDNS').checked,
+        confirmPermanent: diag('ConfirmPermanent').checked,
+      });
       opts.body.password = diag('Password').value;
       diag('Password').value = '';
+    }
+    if (action === 'approveDNS' || action === 'denyDNS') {
+      opts.body.requestId = diagState.pendingDNS?.id;
+      if (action === 'approveDNS') opts.body.password = diag('ApprovePassword').value;
+      diag('ApprovePassword').value = '';
     }
     if (action) renderDiagnosticMode();
     try {
       const data = await A.api('/api/diagnostics', opts);
       if (request !== diagRequest) return;
       const state = data.status || data;
+      if (diagState.pendingDNS?.id !== state.pendingDNS?.id) diag('ApprovePassword').value = '';
       diagState = state;
       const active = !!state.address;
+      const permanent = state.duration === 'permanent';
+      const pending = !!state.pendingDNS;
+      const saved = state.remembered && !active;
       if ((data.device || data.bearer) && currentView === 'diagnostics') {
-        pairing = { device: data.device, bearer: data.bearer, expires: state.expires };
+        pairing = { device: data.device, bearer: data.bearer, sessionId: state.sessionId };
       }
-      if (pairing && (!active || pairing.expires !== state.expires)) clearPairing();
-      diag('Live').classList.toggle('hidden', !active);
-      diag('Stop').classList.toggle('hidden', !active);
-      diag('Form').classList.toggle('hidden', active);
+      if (action === 'stop' || (pairing && (!active || pairing.sessionId !== state.sessionId))) clearPairing();
+      diag('Live').classList.toggle('hidden', !active && !saved);
+      diag('Live').classList.toggle('badge--warning', pending || !!saved);
+      diag('Live').textContent = pending ? '待确认' : saved ? '已暂停' : '已授权';
+      diag('Stop').classList.toggle('hidden', !active && !saved);
+      diag('Form').classList.toggle('hidden', active || !!saved);
+      diag('Decision').classList.toggle('hidden', !pending);
+      if (pending) {
+        diag('DecisionHint').textContent = '确认后系统将重新查询域名，可能短暂影响解析。' +
+          new Date(state.pendingDNS.expires).toLocaleTimeString() + ' 前未处理将自动失效。';
+      }
       diag('Pair').classList.toggle('hidden', !pairing?.device);
       diag('Remote').classList.toggle('hidden', !pairing?.bearer);
       const expires = new Date(state.expires);
       const minutes = Math.max(0, Math.ceil((expires - Date.now()) / 60000));
-      diag('State').textContent = active ? (state.public ? '公网' : '本机') + '已授权 · 剩余 ' + minutes + ' 分钟' : '未授权';
-      diag('Detail').textContent = active
-        ? (state.public ? '' : state.address + ' · ') + expires.toLocaleTimeString() + ' 自动关闭' + (pairing ? '' : '。需要新凭据时，请先撤销再授权。')
-        : '授权仅对这台电脑生效，可随时撤销。';
+      const name = state.displayName ? state.displayName + ' · ' : '';
+      const scope = permanent ? '永久只读' : '剩余 ' + minutes + ' 分钟';
+      diag('State').textContent = active
+        ? name + (state.public && !state.confirmed ? '等待服务端确认' : (state.public ? '公网' : '本机') + '已授权 · ' + scope)
+        : saved ? name + '永久只读授权已暂停' : '未授权';
+      const expiry = permanent ? '重连或重启后自动恢复，只能在本机撤销。' : expires.toLocaleString() + ' 自动关闭。';
+      diag('Detail').textContent = state.consentWarning || (active
+        ? (state.public ? '' : state.address + ' · ') + expiry + (state.allowDNSRequest ? '允许申请刷新 DNS 缓存，须逐次确认。' : '') +
+          (pairing ? '' : '需要新凭据时，请先撤销再授权。')
+        : '授权仅对这台电脑生效，可随时撤销。');
       diag('History').textContent = (state.events || []).reverse().map((e) =>
         new Date(e.time).toLocaleTimeString() + '  ' + e.task + '  ' + e.status
       ).join('\n') || '暂无调用记录';
       if (action) diag('Error').textContent = '';
+      if (action === 'approveDNS') A.toast('已向系统提交 DNS 缓存刷新请求', 'success');
+      if (action === 'denyDNS') A.toast('已拒绝刷新请求', 'success');
     } catch (err) {
+      if (err.code === 401) clearPairing();
       if (request === diagRequest && !handleAuthError(err)) diag('Error').textContent = err.message;
     } finally {
       if (request === diagRequest) {
@@ -136,9 +208,28 @@
   }
 
   diag('Mode').addEventListener('change', renderDiagnosticMode);
+  diag('Duration').addEventListener('change', renderDiagnosticMode);
+  diag('ConfirmPermanent').addEventListener('change', renderDiagnosticMode);
+  diag('Decision').addEventListener('submit', (e) => { e.preventDefault(); refreshDiagnostics('approveDNS'); });
+  diag('Deny').addEventListener('click', () => refreshDiagnostics('denyDNS'));
+  diag('AddPart').addEventListener('click', addToken);
+  diag('ClearGroup').addEventListener('click', clearTokens);
+  diag('Group').addEventListener('toggle', () => { if (!diag('Group').open) clearTokens(); });
+  diag('Part').addEventListener('input', () => showTokenCount());
+  diag('Part').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addToken(); } });
+  diag('CopyGroup').addEventListener('click', async () => {
+    if (diagTokens.size < 2 || diag('Part').value) return;
+    try {
+      await navigator.clipboard.writeText([...diagTokens].join('~'));
+      clearTokens();
+      showTokenCount('合并令牌已复制，页面暂存已清空');
+    } catch {
+      showTokenCount('复制失败，请允许本机面板写入剪贴板后重试');
+    }
+  });
   diag('CopyURL').addEventListener('click', () => A.copyText(diag('URL').value));
   diag('CopyToken').addEventListener('click', () => {
-    if (pairing?.bearer && Date.parse(pairing.expires) > Date.now()) A.copyText(pairing.bearer);
+    if (pairing?.bearer && (diagState.duration === 'permanent' || Date.parse(diagState.expires) > Date.now())) A.copyText(pairing.bearer);
     else clearPairing();
   });
   diag('Form').addEventListener('submit', (e) => { e.preventDefault(); refreshDiagnostics(diag('Mode').value); });

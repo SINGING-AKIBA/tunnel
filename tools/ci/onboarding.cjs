@@ -255,6 +255,85 @@ async function checkVPN(page, png) {
   await hidden('#proxyAddresses');
 }
 
+// 只向本次测试的回环监听发送固定工具申请，实际的 DNS 操作在面板中拒绝。
+async function requestDNS(token) {
+  const req = require('node:http').request({
+    hostname: '127.0.0.1', port: fixture.mcpPort, method: 'POST', path: '/mcp',
+    headers: { Host: 'mcp.example.test', 'X-Forwarded-Proto': 'https', Authorization: 'Bearer ' + token,
+      'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    signal: AbortSignal.timeout(7000),
+  });
+  const reply = new Promise((resolve, reject) => {
+    req.on('error', reject);
+    req.on('response', async (res) => {
+      try {
+        let data = '';
+        for await (const buf of res) data += buf;
+        resolve(res.statusCode === 200 && JSON.parse(data).result?.isError !== true && data.includes('确认'));
+      } catch { reject(new Error('刷新申请响应异常')); }
+    });
+  });
+  req.end(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'request_dns_flush', arguments: {} } }));
+  check(await reply, '本机未接收刷新申请');
+}
+
+async function checkDiagnostics(user) {
+  step('验证公网 MCP 授权时长、永久确认、令牌合并和本机撤销');
+  const field = (id) => user.locator('#diag' + id);
+  await user.locator('[data-view="diagnostics"]').click();
+  await field('Start').waitFor();
+  check(await field('Duration').inputValue() === '1h', '原有授权时长发生变化');
+  await field('Mode').selectOption('start');
+  check(await field('Public').isHidden() && await field('Port').isVisible(), '本机配对混入公网配置');
+  await field('Mode').selectOption('startPublic');
+  await field('Name').fill('前台电脑');
+  await field('AllowDNS').check();
+  await field('Duration').selectOption('permanent');
+  check(await field('Start').isDisabled() && !await field('AllowDNS').isChecked(), '永久授权不应允许刷新申请');
+  await checkLayout(user, 375, 812, true, 'diagnostics-mobile');
+  await checkLayout(user, 1366, 820, false, 'diagnostics');
+  await field('ConfirmPermanent').check();
+  await field('Password').fill(fixture.password);
+  await field('Start').click();
+  await field('CopyToken').waitFor();
+  check((await field('State').textContent()).includes('永久只读'), '永久授权显示错误');
+  await field('CopyToken').click();
+  const token = await user.evaluate(() => window.lastCopy);
+  check(/^[a-f0-9]{16}\.[a-f0-9]{64}$/.test(token), '永久令牌复制失败');
+  const fake = 'a'.repeat(16) + '.' + '0'.repeat(64);
+  let sent = false;
+  user.on('request', (req) => { if (req.postData()?.includes(fake) || req.url().includes(fake)) sent = true; });
+  await field('Group').locator('summary').click();
+  for (const part of [token, token, fake]) {
+    await field('Part').fill(part);
+    await field('AddPart').click();
+  }
+  await field('CopyGroup').click();
+  check(await user.evaluate((want) => window.lastCopy === want, token + '~' + fake), '合并结果错误');
+  check(!sent && await field('CopyGroup').isDisabled() && !await field('Part').inputValue(), '合并过程泄漏或保留了令牌');
+  await user.locator('[data-view="home"]').click();
+  await user.locator('[data-view="diagnostics"]').click();
+  check(await field('CopyToken').isHidden(), '离开后仍能复制凭据');
+  await field('Stop').click();
+  await field('Form').waitFor();
+  step('通过回环反代发出 DNS 申请，在客户端拒绝，确认未运行系统操作');
+  await field('Duration').selectOption('15m');
+  await field('AllowDNS').check();
+  await field('Password').fill(fixture.password);
+  await field('Start').click();
+  await field('CopyToken').click();
+  await requestDNS(await user.evaluate(() => window.lastCopy));
+  await user.locator('[data-refresh="diagnostics"]').click();
+  await field('Decision').waitFor();
+  await checkLayout(user, 320, 620, true, 'diagnostics-request-small');
+  await checkLayout(user, 1366, 820, false, 'diagnostics-request');
+  await field('Deny').click();
+  await field('Decision').waitFor({ state: 'hidden' });
+  check((await field('History').textContent()).includes('已拒绝'), '未显示拒绝结果');
+  await field('Stop').click();
+  await field('Form').waitFor();
+}
+
 async function run() {
   const channel = process.env.TUNNEL_BROWSER_CHANNEL || (process.platform === 'win32' ? 'msedge' : undefined);
   const browser = await chromium.launch({ channel, headless: true });
@@ -322,6 +401,12 @@ async function run() {
       new QRCode(node, { text, width: 320, height: 320, correctLevel: QRCode.CorrectLevel.M });
       return node.querySelector('canvas').toDataURL().split(',')[1];
     }, demoInvite);
+    await admin.locator('#mcpEnabled').check();
+    await admin.locator('#mcpMode').selectOption('proxy');
+    await admin.locator('#mcpURL').fill('https://mcp.example.test');
+    await admin.locator('#mcpPort').fill(String(fixture.mcpPort));
+    await admin.locator('#mcpSave').click();
+    await admin.locator('#mcpState:has-text("监听中")').waitFor();
     await admin.close();
 
     step('真实控制连接报告服务端未启用 VPN，放弃未完成的邀请后可改选分享');
@@ -395,7 +480,8 @@ async function run() {
     await delay(300);
     const open = await fetch(address, { signal: AbortSignal.timeout(1500) }).then(() => true, () => false);
     check(!open, '停止后仍能访问已分享的端口');
-    for (const view of ['diagnostics', 'config', 'logs', 'overview', 'home']) {
+    await checkDiagnostics(user);
+    for (const view of ['config', 'logs', 'overview', 'home']) {
       await click('[data-view="' + view + '"]');
       await visible('[data-view-panel="' + view + '"]');
     }

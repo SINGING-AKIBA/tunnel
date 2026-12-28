@@ -67,6 +67,7 @@ func TestClientOnboardingBrowser(t *testing.T) {
 	// 临时凭据走标准输入，避免出现在命令行和测试日志中。
 	input, err := json.Marshal(map[string]any{
 		"launch": launch, "client": panel.URL, "server": admin.URL,
+		"mcpPort":     freePort(t),
 		"localPort":   page.Listener.Addr().(*net.TCPAddr).Port,
 		"controlPort": cfg.BindPort, "token": cfg.Token, "password": cc.DashboardPwd, "admin": cfg.DashboardPwd,
 	})
