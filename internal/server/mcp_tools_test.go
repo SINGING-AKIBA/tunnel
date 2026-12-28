@@ -29,6 +29,24 @@ func TestMCPRequestLimitDoesNotChargeEveryDevice(t *testing.T) {
 	}
 }
 
+func TestMCPDeviceNameCannotMoveBetweenOfflinePeers(t *testing.T) {
+	first := &publicGrant{name: "前台"}
+	second := &publicGrant{name: "前台"}
+	a := newMCPDevices([]*publicGrant{first, nil})
+	b := newMCPDevices([]*publicGrant{nil, second})
+	if a == nil || b == nil {
+		t.Fatal("仍有一台在线时必须能列出设备")
+	}
+	for name := range a.targets {
+		if b.targets[name] != nil {
+			t.Fatalf("同名电脑轮流上线后，旧名称 %q 被错误复用", name)
+		}
+	}
+	if a.targets["前台 #1"] != first || b.targets["前台 #2"] != second {
+		t.Fatal("设备的编号应绑定到组合令牌中的位置")
+	}
+}
+
 func TestMCPBundleAuthorization(t *testing.T) {
 	const url = "https://test.invalid/mcp"
 	store, err := config.NewStore(filepath.Join(t.TempDir(), "server.json"), func() config.ServerConfig { return config.ServerConfig{Token: "test"} })
@@ -75,7 +93,7 @@ func TestMCPBundleAuthorization(t *testing.T) {
 	}
 	first.owner.revokeMCP(first.hash)
 	got = auth(bundle)
-	if got == nil || !got.profile.multi || len(got.targets) != 1 || got.targets["办公室"] != second || auth(a) != nil {
+	if got == nil || !got.profile.multi || len(got.targets) != 1 || got.targets["办公室 #3"] != second || auth(a) != nil {
 		t.Fatal("撤销一台影响了其他设备或允许省略目标")
 	}
 	s.mcp.active.Store(&mcpEndpoint{url: "https://new.invalid/mcp"})

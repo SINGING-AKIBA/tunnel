@@ -31,15 +31,6 @@ func (d *mcpDevices) allowRequest() bool {
 }
 
 func newMCPDevices(grants []*publicGrant) *mcpDevices {
-	counts := map[string]int{}
-	for _, g := range grants {
-		if g != nil {
-			counts[g.name]++
-		}
-	}
-	if len(counts) == 0 {
-		return nil
-	}
 	d := &mcpDevices{targets: make(map[string]*publicGrant)}
 	d.profile.multi = len(grants) > 1
 	for index, g := range grants {
@@ -47,13 +38,17 @@ func newMCPDevices(grants []*publicGrant) *mcpDevices {
 			continue
 		}
 		name := g.name
-		// 名称不能包含 #。使用凭据中的原始位置，避免离线设备导致同名设备编号漂移。
-		if counts[name] > 1 {
+		// 离线时无法获知其他设备名。始终使用组合令牌中的原始位置，
+		// 避免同名电脑轮流上线时，上一台的完整名称指向另一台。设备名禁止 #。
+		if d.profile.multi {
 			name = fmt.Sprintf("%s #%d", name, index+1)
 		}
 		d.targets[name] = g
 		d.profile.modern = d.profile.modern || g.modern
 		d.profile.dns = d.profile.dns || g.allows(diagnostics.RequestDNS)
+	}
+	if len(d.targets) == 0 {
+		return nil
 	}
 	return d
 }

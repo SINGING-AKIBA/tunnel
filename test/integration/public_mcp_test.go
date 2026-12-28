@@ -335,14 +335,16 @@ func testMCPDevices(t *testing.T, cfg config.ClientConfig, endpoint string, tr h
 			t.Fatalf("设备列表不匹配 %v", list.Devices)
 		}
 	}
-	assertList(ai, "上海", "办公")
+	const sh, office = "上海 #1", "办公 #2"
+	assertList(ai, sh, office)
 	assertList(connect(a), "上海")
 	call(ai, "get_system_info", map[string]any{}, false)
 	call(ai, "get_system_info", map[string]any{"device": "未授权"}, false)
-	call(ai, "get_system_info", map[string]any{"device": "办公", "command": "anything"}, false)
-	call(ai, "get_system_info", map[string]any{"device": "上海"}, true)
-	call(ai, "request_dns_flush", map[string]any{"device": "上海"}, false)
-	call(ai, "request_dns_flush", map[string]any{"device": "办公"}, true)
+	call(ai, "get_system_info", map[string]any{"device": "办公"}, false)
+	call(ai, "get_system_info", map[string]any{"device": office, "command": "anything"}, false)
+	call(ai, "get_system_info", map[string]any{"device": sh}, true)
+	call(ai, "request_dns_flush", map[string]any{"device": sh}, false)
+	call(ai, "request_dns_flush", map[string]any{"device": office}, true)
 	var st diagnostics.Status
 	if json.Unmarshal(p2("", 200), &st) != nil || st.PendingDNS == nil || st.PendingDNS.ID == "" {
 		t.Fatal("未产生确认请求")
@@ -351,7 +353,7 @@ func testMCPDevices(t *testing.T, cfg config.ClientConfig, endpoint string, tr h
 	p2(strings.Replace(approve, "test", "wrong", 1), 403)
 	p2(fmt.Sprintf(`{"action":"denyDNS","requestId":%q}`, st.PendingDNS.ID), 200)
 	p2(approve, 409)
-	if !strings.Contains(call(ai, "get_dns_flush_status", map[string]any{"device": "办公"}, true), "已拒绝") {
+	if !strings.Contains(call(ai, "get_dns_flush_status", map[string]any{"device": office}, true), "已拒绝") {
 		t.Fatal("没有反馈拒绝结果")
 	}
 	c1.Close()
@@ -366,12 +368,13 @@ func testMCPDevices(t *testing.T, cfg config.ClientConfig, endpoint string, tr h
 		}
 	}
 	waitFor(func() bool { return !strings.Contains(call(ai, "list_devices", map[string]any{}, true), "上海") })
-	assertList(ai, "办公")
+	assertList(ai, office)
 	call(ai, "get_vpn_status", map[string]any{}, false)
+	call(ai, "get_vpn_status", map[string]any{"device": sh}, false)
 	c1, p1 = open(first)
 	waitFor(func() bool { return bytes.Contains(p1("", 200), []byte(`"confirmed":true`)) })
-	assertList(ai, "上海", "办公")
-	call(ai, "get_vpn_status", map[string]any{"device": "上海"}, true)
+	assertList(ai, sh, office)
+	call(ai, "get_vpn_status", map[string]any{"device": sh}, true)
 	before := c1.RunID()
 	c1.Reload()
 	waitFor(func() bool {
@@ -394,8 +397,8 @@ func testMCPDevices(t *testing.T, cfg config.ClientConfig, endpoint string, tr h
 	if bytes.Contains(p1("", 200), []byte(`"remembered":true`)) {
 		t.Fatal("已撤销的授权被恢复")
 	}
-	assertList(ai, "办公")
-	call(ai, "get_system_info", map[string]any{"device": "办公"}, true)
+	assertList(ai, office)
+	call(ai, "get_system_info", map[string]any{"device": office}, true)
 	before = c2.RunID()
 	c2.Reload()
 	waitFor(func() bool { return c2.RunID() != "" && c2.RunID() != before && c2.Status() == client.StatusOnline })
