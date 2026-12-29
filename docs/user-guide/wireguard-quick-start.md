@@ -6,14 +6,14 @@
 
 要求：
 
-- Linux 服务器具备 root 或等效的 `CAP_NET_ADMIN` 权限。
-- 已安装 `iproute2` 与 `nftables`。
+- Linux 服务进程具有 `CAP_NET_ADMIN`。使用带 ipset 匹配的 iptables 规则时还需要 `CAP_NET_RAW`。
+- 已安装 `iproute2` 与 `nftables`，使用「应用端口放行」时还需要 `iptables` 与 `iptables-restore`。
 - 服务器有可从客户端访问的公网 IPv4 地址或域名。
 - 云安全组和系统防火墙允许控制连接 TCP 端口（默认 7000）及 WireGuard UDP 端口（默认 51820）。
 
 ### 首次生成启用 WireGuard 的配置
 
-在服务器上执行：
+使用 systemd 时请按[部署文档](../../deploy/README.md#使用内置命令管理-systemd-服务)安装，再用服务账号[初始化 WireGuard](../../deploy/README.md#一键生成-wireguard-服务端配置)。普通用户通过 sudo 安装时，服务使用该普通用户。直接以 root 安装时，服务使用 root。以下是独立前台运行示例。
 
 ```bash
 sudo ./tunnel-server -gen-config -c server.json -wireguard-host vpn.example.com

@@ -66,15 +66,20 @@ sudo ./tunnel-server start
 # sudo ./tunnel-server stop
 ```
 
-最后两行是按需执行的管理操作。安装会创建缺失的 `tunnel` 系统账户，将程序安装到 `/opt/tunnel/tunnel-server`，注册 `tunnel-server.service` 并启用开机自启。安装不会启动或重启进程。重复执行 `install` 会更新程序，保留已有的服务单元、配置和密钥。自定义单元请核对 `ExecStart`。
+安装程序把可执行文件写入 `/opt/tunnel/tunnel-server`，注册 `tunnel-server.service` 并启用开机自启。`install` 不会启动或重启进程。最后两行是按需执行的管理操作。
 
-安装时，若 `/opt/tunnel` 归 root 所有，安装程序会把该目录的所有者和组改为 `tunnel:tunnel`。目录内已有数据文件的属主和权限保持不变。
+| 安装方式 | systemd 运行账号 |
+| --- | --- |
+| 普通用户执行 `sudo ./tunnel-server install` | 调用 sudo 的用户及其主组 |
+| 直接登录 root 执行 `./tunnel-server install` | root 及其主组 |
 
-默认使用 `/opt/tunnel/server.json`。若迁移旧服务，请在首次启动前妥善迁移配置、证书、私钥和设备状态，并确认 `tunnel` 用户可读写数据目录。安装命令不会导入当前目录里的配置。新部署可直接启动以生成默认配置，或在启动前按下文生成 VPN 配置。
+普通用户安装时会通过 `SUDO_UID` 查询系统账号并核对 `SUDO_USER`。请从希望长期运行服务的账号直接执行安装。`start`、`restart` 和开机自启沿用安装时确定的账号。直接用 root 安装意味着服务长期以 root 身份运行。请选择可信的运维账号，妥善保护目录和安装包。[sudo 的调用者信息](https://man7.org/linux/man-pages/man8/sudo.8.html)
 
-管理命令单独使用，`status` 返回 systemctl 的退出码。停止或重启会中断当前客户端连接。无参数运行仍以前台模式启动。下文提供手动部署步骤。
+默认配置是 `/opt/tunnel/server.json`。安装命令不会导入当前目录里的配置。新部署可直接启动生成默认配置，或在启动前按下文生成 VPN 配置。升级已有服务时请先阅读[升级步骤](#升级)。切换运行账号前必须停服。手动修改的单元和 `/etc/systemd/system/tunnel-server.service.d/*.conf` 会保留，请按安装提示核对实际账号和权限。
 
-### 1. 上传与授权
+管理命令单独使用，`status` 返回 systemctl 的退出码。停止或重启会中断当前客户端连接。无参数运行仍以前台模式启动。下文第 1、2、4 节仅供选择手动部署的管理员使用。内置安装完成后请勿再复制静态单元。
+
+### 1. 手动部署时上传与授权
 
 ```bash
 sudo useradd -r -s /usr/sbin/nologin tunnel
@@ -83,7 +88,7 @@ sudo cp tunnel-server-linux-amd64 /opt/tunnel/tunnel-server
 sudo chmod +x /opt/tunnel/tunnel-server
 ```
 
-### 2. 生成配置
+### 2. 手动部署时生成配置
 
 ```bash
 cd /opt/tunnel
@@ -157,19 +162,19 @@ sudo -u tunnel ./tunnel-server -gen-config -c /opt/tunnel/server.json
 
 ### 一键生成 WireGuard 服务端配置
 
-在有 WireGuard 内核支持的 Linux 服务器上，安装 `iproute2` 和 `nftables`。
-从二进制所在目录运行，域名换成客户端能访问的域名或 IP：
+在有 WireGuard 内核支持的 Linux 服务器上，安装 `iproute2` 和 `nftables`。面板托管端口放行还需要 `iptables` 和 `iptables-restore`。以下命令适用于已经用 `install` 注册服务且尚未生成配置的服务器。手动部署时，将第一行改为 `run_user=tunnel`，完成第 4 节后再启动服务。域名换成客户端能访问的域名或 IP。
 
 ```bash
-sudo -u tunnel /opt/tunnel/tunnel-server -gen-config -c /opt/tunnel/server.json -wireguard-host vpn.example.com
-sudo systemctl enable --now tunnel-server
+run_user=$(systemctl show -p User --value tunnel-server)
+cd /opt/tunnel
+sudo -u "${run_user:?请核对服务运行账号}" ./tunnel-server -gen-config -c /opt/tunnel/server.json -wireguard-host vpn.example.com
+sudo systemctl start tunnel-server
 ```
 
 初始化会识别 IPv4 默认出口，生成 WireGuard 私钥、设备状态文件路径、控制 TLS 证书路径、
 接入令牌和管理面板密码，并配置 IPv4 转发及 NAT。控制 TLS 私钥在服务端本地生成并以 0600 保存；
 管理员创建的邀请码会包含证书 SHA-256 指纹，普通用户连接前据此验证服务端身份。初始化与
-systemd 服务都使用专用 `tunnel` 账户，服务单元通过
-`CAP_NET_ADMIN` 创建 WireGuard 网卡、启用转发和安装 NAT；不要把服务改成 root 运行。
+systemd 服务应使用同一账号。服务单元通过 `CAP_NET_ADMIN` 创建 WireGuard 网卡、启用转发和安装 NAT。
 默认放行需求为 TCP 7000 和 UDP 51820，请在主机防火墙及云安全组放行这两个端口。
 管理面板仅监听本机。已有配置文件时，初始化会拒绝覆盖，可指定新的配置路径单独试用。
 
@@ -182,7 +187,8 @@ systemd 服务都使用专用 `tunnel` 账户，服务单元通过
 
 ```bash
 cd /opt/tunnel
-sudo -u tunnel ./tunnel-server -setup-wireguard -c /opt/tunnel/server.json -wireguard-host vpn.example.com
+run_user=$(systemctl show -p User --value tunnel-server)
+sudo -u "${run_user:?请核对服务运行账号}" ./tunnel-server -setup-wireguard -c /opt/tunnel/server.json -wireguard-host vpn.example.com
 sudo systemctl start tunnel-server
 journalctl -u tunnel-server -n 50 --no-pager
 ```
@@ -249,9 +255,28 @@ journalctl -u tunnel-server -n 50 --no-pager
 
 托管放行支持独立主机的空转发链，以及标准 Docker `DOCKER-USER` 链。服务器需有 `iptables`、`iptables-restore` 和管理相应规则的权限。已有自定义转发链或原生 nftables 策略时，请由管理员按实际规则核对，保留原有默认策略。
 
-### 4. systemd 托管
+#### 读取 iptables 失败
 
-仓库里已有 `deploy/tunnel-server.service`：
+先核对服务实际生效的账号和权限。登录终端内 root 的权限可能与服务进程不同。
+
+```bash
+systemctl show tunnel-server -p User -p Group -p AmbientCapabilities -p CapabilityBoundingSet -p DropInPaths
+command -v iptables iptables-restore
+```
+
+若自检或预览提示无法打开 ipset 套接字，部分 iptables 版本在读取带 ipset 匹配的规则时会打开原始套接字，需要 `CAP_NET_RAW`。[iptables 的 ipset 实现](https://android.googlesource.com/platform/external/iptables/%2B/refs/heads/main/extensions/libxt_set.h) [Linux 网络能力](https://man7.org/linux/man-pages/man7/capabilities.7.html)
+
+新版内置安装和手动模板都已包含这项权限。旧版标准单元可按[升级步骤](#升级)更新。自定义单元请核对下面两项，保留原有业务所需权限和服务加固设置。更新后执行 `sudo systemctl daemon-reload` 并在维护窗口重启服务，再刷新「WireGuard 设备 → 服务端自检」，重新预览端口放行。[systemd 服务账号与能力设置](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)
+
+```ini
+[Service]
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
+```
+
+### 4. 手动部署时注册 systemd 服务
+
+仓库的 `deploy/tunnel-server.service` 使用第 1 节创建的专用 `tunnel` 账号。
 
 ```bash
 sudo cp deploy/tunnel-server.service /etc/systemd/system/
@@ -647,13 +672,19 @@ DNS 上把 `*.example.com` 解析到服务端公网 IP 即可。
 1. 核对 systemd 的工作目录和配置路径，记录现用二进制版本及校验值。用 `sudo systemctl stop tunnel-server` 停服，确认进程退出。
 2. 备份原二进制、`server.json` 和实际配置路径指向的文件，包括 `controlTLSCertPath`、`controlTLSKeyPath`、`wireguardPrivateKeyPath`、`wireguardStatePath`。相对路径按服务的工作目录解析。保留属主与权限，限制备份读取权限。若旧配置无持久化状态文件，先评估重新注册设备的影响。
 3. 核对 `wireguardIPv4Pool`、`wireguardIPv6Pool`、`wireguardIPv4Address` 和 `wireguardIPv6Address`。分配器会保留服务端网关，排除适用的 IPv4 网络地址和广播地址。已启用 WireGuard 时，如果未撤销设备地址重复、超出相应地址池或占用了网关、保留地址，服务端会在修改内核网卡前拒绝启动。请依据日志中的设备 ID 和地址检查备份与配置，修正错误配置或安排地址迁移。不要删除状态文件或随意替换密钥。
-4. 备份和检查完成后替换二进制。示例使用 `tools/pack` 生成的 Linux amd64 服务端文件名。
+4. 同时备份 `/etc/systemd/system/tunnel-server.service` 和已有的覆盖配置。使用内置安装时，在 `/opt/tunnel` 之外运行新版本的 `install`。以下示例使用 Linux amd64 服务端。直接登录 root 安装时可去掉 `sudo`，服务会以 root 运行。
 
 ```bash
-sudo cp tunnel-server-linux-amd64 /opt/tunnel/tunnel-server
+chmod +x ./tunnel-server-linux-amd64
+sudo ./tunnel-server-linux-amd64 install
+systemctl show tunnel-server -p User -p Group -p AmbientCapabilities -p CapabilityBoundingSet
 sudo systemctl start tunnel-server
 sudo systemctl status tunnel-server --no-pager
 ```
+
+旧版未修改的标准单元会更新为安装账号和新的网络权限。切换账号时只迁移 `/opt/tunnel` 目录本身及其中已有的 `server.json`、`control-cert.pem`、`control-key.pem`、`wireguard-state.json`、`server.json.wireguard.key` 和 `server.json.wireguard-state.json` 的属主及主组。不会改写文件内容，也不会递归修改其他文件。发现链接或不符合预期的属主时请先核对实际存储位置。自定义路径的证书、密钥及设备状态文件应在启动前确认新账号可以访问。
+
+管理员手动修改过的单元或已有本地覆盖配置时，安装程序仅替换程序，保留服务账号和目录属主。请核对 `ExecStart` 和[服务权限](#读取-iptables-失败)。回退时需同时恢复备份的单元、程序及原属主，执行 `sudo systemctl daemon-reload` 再启动。
 
 确认设备状态、双方近期握手、代理出口、DNS 和服务分享可用。自动分配的分享端口可能改变。若启动失败，停止服务，保留故障现场并核对日志。回退前检查升级后新增的撤销、密钥轮换或注册，避免恢复旧状态重新授权已撤销设备。
 

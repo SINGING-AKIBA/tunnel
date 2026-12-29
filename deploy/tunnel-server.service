@@ -1,7 +1,7 @@
 # Tunnel 服务端 systemd 单元
 #
-# 内置安装命令：sudo ./tunnel-server install，然后 sudo ./tunnel-server start
-# 手动安装：
+# 内置 install 由 sudo 的原用户或直接安装的 root 运行服务，自动填写 User 和 Group。
+# 手动安装本模板使用专用 tunnel 账号：
 #   sudo useradd -r -s /usr/sbin/nologin tunnel
 #   sudo mkdir -p /opt/tunnel && sudo chown tunnel:tunnel /opt/tunnel
 #   sudo cp tunnel-server-linux-amd64 /opt/tunnel/tunnel-server
@@ -39,13 +39,13 @@ KillSignal=SIGTERM
 TimeoutStopSec=20
 
 # 需要域名路由（server.json 里 vhostHttpPort/vhostHttpsPort 设成 80/443）时，
-# 将上面的 AmbientCapabilities 改为：
-#AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+# 将下面的 AmbientCapabilities 改为：
+#AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
 
 # WireGuard 网卡、IPv4 转发和 nftables NAT 需要 CAP_NET_ADMIN。
-# 保持专用 tunnel 用户运行，不要为 VPN 功能改成 root 服务。
-AmbientCapabilities=CAP_NET_ADMIN
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+# iptables 读取带 ipset 匹配的规则时需要 CAP_NET_RAW 打开原始套接字。
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
 
 # 每个访客连接都会占 fd，隧道一多很容易撞上默认的 1024
 LimitNOFILE=65535

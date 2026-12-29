@@ -6,13 +6,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
-
-	"tunnel/deploy"
 )
 
 const (
@@ -37,7 +33,7 @@ func serviceCommand(action string) int {
 		return cmd.Run()
 	}
 	if action == "install" {
-		err = installService(run)
+		err = installService(systemctl, run)
 	} else if action == "status" {
 		err = run("--no-pager", "status", unitName)
 	} else {
@@ -48,67 +44,38 @@ func serviceCommand(action string) int {
 	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && exit.ExitCode() > 0 {
-		// systemctl status also returns a nonzero code for an inactive unit.
+		// 服务未启动时 systemctl status 也会返回非零状态码。
 		return exit.ExitCode()
 	}
 	fmt.Fprintln(os.Stderr, "管理 tunnel-server 服务失败:", err)
 	return 1
 }
 
-func installService(run func(...string) error) error {
+func installService(systemctl string, run func(...string) error) error {
 	if _, err := os.Stat("/run/systemd/system"); err != nil {
 		return fmt.Errorf("未检测到运行中的 systemd: %w", err)
 	}
-	account, err := user.Lookup("tunnel")
-	var missing user.UnknownUserError
-	if errors.As(err, &missing) {
-		add := exec.Command("useradd", "--system", "--user-group", "--no-create-home", "--shell", "/usr/sbin/nologin", "tunnel")
-		add.Stderr = os.Stderr
-		if err := add.Run(); err != nil {
-			return err
-		}
-		account, err = user.Lookup("tunnel")
-	}
+	account, err := installerAccount(os.Getenv("SUDO_UID"), os.Getenv("SUDO_USER"))
 	if err != nil {
 		return err
-	}
-	group, err := user.LookupGroup("tunnel")
-	if err != nil {
-		return err
-	}
-	uid, uidErr := strconv.Atoi(account.Uid)
-	gid, gidErr := strconv.Atoi(group.Gid)
-	if uidErr != nil || gidErr != nil || uid <= 0 || gid <= 0 {
-		return errors.New("需要非 root 的 tunnel 用户和组")
-	}
-	if err := os.Mkdir(serverDir, 0750); err != nil && !errors.Is(err, os.ErrExist) {
-		return err
-	}
-	// The download may already be in /opt/tunnel. Only adjust the directory
-	// itself, never follow a link or recursively change data file ownership.
-	dir, err := os.OpenFile(serverDir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	info, err := dir.Stat()
-	if err != nil {
-		return err
-	}
-	owner := info.Sys().(*syscall.Stat_t).Uid
-	if owner == 0 {
-		if err := dir.Chown(uid, gid); err != nil {
-			return err
-		}
-	} else if int(owner) != uid {
-		return errors.New("/opt/tunnel 已属于其他用户，请核对目录归属后再安装")
 	}
 	self, err := os.Open("/proc/self/exe")
 	if err != nil {
 		return err
 	}
 	defer self.Close()
-	if err := installFiles(serverDir, unitDir, self); err != nil {
+	checkStopped := func() error {
+		out, err := exec.Command(systemctl, "show", "--property=ActiveState", "--value", unitName).Output()
+		if err != nil {
+			return fmt.Errorf("无法确认旧服务已停止: %w", err)
+		}
+		switch strings.TrimSpace(string(out)) {
+		case "inactive", "failed":
+			return nil
+		}
+		return errors.New("切换运行账号前，请先备份配置和密钥并执行 systemctl stop tunnel-server，再重新安装")
+	}
+	if err := installFiles(serverDir, unitDir, self, account, checkStopped); err != nil {
 		return err
 	}
 	if err := run("daemon-reload"); err != nil {
@@ -117,45 +84,106 @@ func installService(run func(...string) error) error {
 	if err := run("enable", unitName); err != nil {
 		return err
 	}
-	fmt.Println("已安装并启用 tunnel-server 开机自启。默认配置 /opt/tunnel/server.json，请确认 tunnel 用户有读写权限。")
-	fmt.Println("启动请执行 sudo ./tunnel-server start，更新运行中的服务请执行 sudo ./tunnel-server restart。")
+	fmt.Println("已安装并启用 tunnel-server 开机自启。默认配置 /opt/tunnel/server.json。")
+	fmt.Println("启动请执行 sudo systemctl start tunnel-server，更新运行中的服务请执行 sudo systemctl restart tunnel-server。")
 	return nil
 }
 
-func installFiles(dir, units string, binary io.Reader) error {
+func installFiles(dir, units string, binary io.Reader, account serviceAccount, checkStopped func() error) error {
 	unit := filepath.Join(units, unitName)
-	info, err := os.Lstat(unit)
-	switch {
-	case errors.Is(err, os.ErrNotExist):
-		if err := installFile(unit, strings.NewReader(strings.ReplaceAll(deploy.ServerUnit, "\r\n", "\n")), 0644); err != nil {
-			return err
-		}
-	case err != nil:
-		return err
-	case !info.Mode().IsRegular():
-		return fmt.Errorf("已有服务文件 %s 不是常规文件，请检查其指向", unit)
-	default:
-		fmt.Println("保留已有服务文件", unit)
-	}
-	return installFile(filepath.Join(dir, "tunnel-server"), binary, 0755)
-}
-
-// Write beside the destination so upgrades never truncate a running binary.
-func installFile(path string, src io.Reader, mode os.FileMode) error {
-	f, err := os.CreateTemp(filepath.Dir(path), ".tunnel-install-*")
+	previousUID, managed, err := installedUnitOwner(unit)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
+	if managed && previousUID >= 0 && previousUID != account.uid {
+		if err := checkStopped(); err != nil {
+			return err
+		}
+	}
+	if err := os.Mkdir(dir, 0750); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	d, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	exe, err := stageInstallFile(filepath.Join(dir, "tunnel-server"), binary, 0755)
+	if err != nil {
+		return err
+	}
+	defer exe.discard()
+	if !managed {
+		fmt.Println("保留自定义服务单元、覆盖配置和目录属主，请核对 User、Group、ExecStart 以及 CAP_NET_ADMIN 和 CAP_NET_RAW。")
+		return exe.publish()
+	}
+	service, err := stageInstallFile(unit, strings.NewReader(serviceUnit(account)), 0644)
+	if err != nil {
+		return err
+	}
+	defer service.discard()
+	if err := withServiceData(d, previousUID, account, func() error {
+		if err := exe.publish(); err != nil {
+			return err
+		}
+		return service.publish()
+	}); err != nil {
+		return err
+	}
+	fmt.Printf("服务单元运行账号 %s，主组 %s。请确认该账号可访问自定义配置路径和密钥。\n", account.name, account.group)
+	return nil
+}
+
+type stagedInstallFile struct {
+	file *os.File
+	path string
+}
+
+// 切换属主前完成两次写入，避免复制中断导致旧服务无法继续读取配置。
+func stageInstallFile(path string, src io.Reader, mode os.FileMode) (*stagedInstallFile, error) {
+	f, err := os.CreateTemp(filepath.Dir(path), ".tunnel-install-*")
+	if err != nil {
+		return nil, err
+	}
+	staged := &stagedInstallFile{f, path}
 	_, err = io.Copy(f, src)
 	if err == nil {
 		err = f.Chmod(mode)
 	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
+	if err == nil {
+		err = f.Sync()
 	}
+	if err != nil {
+		staged.discard()
+		return nil, err
+	}
+	return staged, nil
+}
+
+func (f *stagedInstallFile) discard() {
+	if f.file != nil {
+		f.file.Close()
+		os.Remove(f.file.Name())
+	}
+}
+
+func (f *stagedInstallFile) publish() error {
+	// 旧账号可能曾经拥有目录。保留原文件描述符直至确认路径仍指向同一独立文件。
+	original, err := f.file.Stat()
 	if err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), path)
+	temp := f.file.Name()
+	info, err := os.Lstat(temp)
+	if err != nil || !os.SameFile(original, info) || info.Sys().(*syscall.Stat_t).Nlink != 1 {
+		return errors.New("安装临时文件发生变化，请检查目录权限后重试")
+	}
+	if err := f.file.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(temp, f.path); err != nil {
+		return err
+	}
+	f.file = nil
+	return nil
 }
