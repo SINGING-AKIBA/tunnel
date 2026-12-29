@@ -6,6 +6,7 @@
 <title>Tunnel 客户端</title>
 <link rel="stylesheet" href="aurora.css">
 <link rel="stylesheet" href="onboarding.css">
+<link rel="stylesheet" href="maintenance.css">
 </head>
 <body>
 
@@ -461,8 +462,8 @@
     <section class="view hidden" data-view-panel="diagnostics">
       <div class="topbar">
         <div>
-          <div class="topbar__title">AI 诊断</div>
-          <div class="topbar__sub">仅允许读取系统信息、磁盘空间和进程名称。无法执行自定义命令或修改文件。</div>
+          <div class="topbar__title">AI 诊断与运维</div>
+          <div class="topbar__sub">查看系统和 VPN 状态。临时授权还可为本机安排软件和映射任务。</div>
         </div>
       </div>
       <div class="card">
@@ -473,6 +474,18 @@
           </div>
           <button type="button" class="btn btn--danger hidden" id="diagStop">立即撤销</button>
         </div>
+        <form id="diagDecision" class="hidden" style="margin-bottom:var(--space-4)">
+          <div class="card__title" role="status">AI 请求刷新本机 DNS 缓存</div>
+          <p class="card__sub" id="diagDecisionHint" style="margin-bottom:var(--space-3)"></p>
+          <div class="field">
+            <label class="field__label" for="diagApprovePassword">重新输入本机面板密码以确认</label>
+            <input class="input" type="password" id="diagApprovePassword" autocomplete="off" required>
+          </div>
+          <div class="row">
+            <button type="button" class="btn btn--secondary" id="diagDeny">拒绝</button>
+            <button type="submit" class="btn btn--primary" id="diagApprove">确认刷新一次</button>
+          </div>
+        </form>
         <div id="diagEndpoint" class="field hidden" style="margin-bottom:var(--space-4)">
           <label class="field__label" for="diagURL">公网 MCP 地址</label>
           <div class="row">
@@ -494,16 +507,85 @@
             <input id="diagPort" class="input input--mono" type="number" min="1024" max="65535" value="17441" required>
             <div class="field__hint">仅监听 127.0.0.1。</div>
           </div>
+          <div id="diagPublic" style="margin-bottom:var(--space-4)">
+            <div class="form-grid">
+              <div class="field">
+                <label class="field__label" for="diagName">设备名称</label>
+                <input id="diagName" class="input" autocomplete="off" maxlength="48" placeholder="默认使用本机名称">
+                <div class="field__hint">多台电脑建议使用不同名称，方便 AI 选择。</div>
+              </div>
+              <div class="field">
+                <label class="field__label" for="diagDuration">授权时长</label>
+                <select class="select" id="diagDuration">
+                  <option value="15m">15 分钟</option>
+                  <option value="1h" selected>1 小时</option>
+                  <option value="8h">8 小时</option>
+                  <option value="24h">24 小时</option>
+                  <option value="7d">7 天</option>
+                  <option value="permanent">永久 · 仅限只读</option>
+                </select>
+              </div>
+            </div>
+            <label class="checkbox-row" id="diagRequestOption">
+              <input type="checkbox" id="diagAllowDNS">
+              <span>允许 AI 申请刷新 DNS 缓存。每次都需要在本机输入密码确认。申请最多保留 60 秒，授权结束时立即失效。</span>
+            </label>
+            <section id="diagMaintenance" class="maintenance" hidden>
+              <label class="checkbox-row maintenance__title">
+                <input type="checkbox" id="diagAllowMaintenance" aria-controls="diagEditor">
+                <span>授权本次运维<span class="maintenance__subtitle">查询版本、安装或升级软件，启用或停用已有映射</span></span>
+              </label>
+              <fieldset id="diagEditor" hidden>
+                <legend class="field__label">软件管理</legend>
+                <div class="maintenance__inputs">
+                  <select id="diagManager" class="select" aria-label="本机包管理器"></select>
+                  <select id="diagSoftwareAction" class="select" aria-label="软件操作">
+                    <option value="install">安装</option>
+                    <option value="upgrade">升级</option>
+                    <option value="check">查版本</option>
+                  </select>
+                  <textarea id="diagSoftwareID" class="input input--mono" aria-label="软件包标识" aria-describedby="diagManagerHint" autocomplete="off" rows="1" maxlength="4096" spellcheck="false"></textarea>
+                  <button id="diagAddSoftware" type="button" class="btn btn--secondary">加入清单</button>
+                </div>
+                <p id="diagManagerHint" class="field__hint"></p>
+                <label class="field__label" for="diagMapping">已有端口映射</label>
+                <div class="maintenance__inputs maintenance__inputs--mapping">
+                  <select class="select" id="diagMapping"></select>
+                  <button id="diagAddMapping" type="button" class="btn btn--secondary">加入清单</button>
+                </div>
+                <p class="field__hint" id="diagMappingHint"></p>
+                <div class="maintenance__head">
+                  <strong>本机授权清单</strong>
+                  <span id="diagPlanCount" class="maintenance__count"></span>
+                </div>
+                <ol id="diagPlan" class="maintenance__list" aria-live="polite"></ol>
+                <div id="diagPlanHint" role="status" class="field__hint"></div>
+                <label class="checkbox-row">
+                  <input type="checkbox" id="diagConfirmMaintenance">
+                  <span>我已核对清单。令牌持有人可以选择其中的任务，每项只能执行一次，无需再次确认。启用映射会开放服务。授权结束后，已完成的变更仍保留。</span>
+                </label>
+              </fieldset>
+            </section>
+            <label class="checkbox-row hidden" id="diagPermanentOption">
+              <input type="checkbox" id="diagConfirmPermanent">
+              <span>我确认重连或重启后自动恢复只读访问，直到在本机撤销。令牌持有人可持续查看这台电脑的诊断信息。</span>
+            </label>
+          </div>
           <div class="field">
             <label class="field__label" for="diagPassword">确认本机面板密码</label>
             <input id="diagPassword" class="input" type="password" autocomplete="off" required>
           </div>
           <button type="submit" class="btn btn--primary" id="diagStart" style="margin-top:var(--space-4)">授权 1 小时</button>
         </form>
+        <section id="diagProgress" class="maintenance" aria-live="polite" hidden>
+          <div class="maintenance__head"><strong>本机运维进度</strong><span class="maintenance__count" id="diagProgressCount"></span></div>
+          <ol id="diagJobs" class="maintenance__list"></ol>
+          <p class="field__hint">撤销后不再开始新任务。正在运行的安装程序可能继续完成，请在本机核对。</p>
+        </section>
         <div id="diagRemote" class="hidden">
           <div class="card__title">连接 AI 工具</div>
-          <p class="card__sub">选择 Streamable HTTP，填入上方地址，将临时令牌粘贴到 Bearer Token 字段。离开本页后需重新授权才能获取令牌。</p>
-          <button type="button" class="btn btn--primary" id="diagCopyToken" style="margin-top:var(--space-4)">复制临时令牌</button>
+          <p class="card__sub">选择 Streamable HTTP，填入上方地址，将令牌粘贴到 Bearer Token 字段。离开本页后需重新授权才能获取令牌。请勿将令牌发进聊天。</p>
+          <button type="button" class="btn btn--primary" id="diagCopyToken" style="margin-top:var(--space-4)">复制本机令牌</button>
         </div>
         <div id="diagPair" class="hidden">
           <p class="card__sub">将配对文件保存在本机，供 tunnel-mcp 使用。离开本页后无法再次下载。</p>
@@ -511,6 +593,23 @@
         </div>
         <div id="diagError" role="alert" style="color:var(--color-error)"></div>
       </div>
+      <details class="card" id="diagGroup" style="margin-top:var(--space-4)">
+        <summary class="card__title" style="cursor:pointer">多台电脑共用一个 MCP 入口</summary>
+        <p class="card__sub">在各台电脑分别授权，仅合并同一公网地址下的令牌。逐个添加，最多 32 台。合并在本页完成，令牌仅暂存于页面内存中。</p>
+        <div class="field">
+          <label class="field__label" for="diagPart">添加一台电脑的令牌</label>
+          <div class="row">
+            <input class="input input--mono" id="diagPart" style="flex:1;min-width:0" type="password" autocomplete="off" spellcheck="false" placeholder="只粘贴令牌，无需 Bearer 前缀">
+            <button type="button" class="btn btn--secondary" id="diagAddPart">添加令牌</button>
+          </div>
+          <div class="field__hint" id="diagCount" aria-live="polite">已添加 0 台</div>
+        </div>
+        <div class="row">
+          <button type="button" class="btn btn--primary" id="diagCopyGroup" disabled>合并并复制</button>
+          <button type="button" class="btn btn--secondary" id="diagClearGroup">清空</button>
+        </div>
+        <p class="card__sub">把合并结果填入 AI 工具的 Bearer Token。先调用 list_devices，再按返回的设备名选择目标。每台电脑仍可单独撤销。</p>
+      </details>
       <div class="card" style="margin-top:var(--space-4)">
         <div class="card__head">
           <div class="card__title">最近调用</div>
@@ -685,6 +784,7 @@
 <script src="aurora.js"></script>
 <script src="jsqr.js"></script>
 <script src="onboarding.js"></script>
+<script src="maintenance.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

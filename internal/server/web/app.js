@@ -1062,8 +1062,8 @@
       mcpTLSKeyPath: proxy ? '' : mcp('Key').value.trim(),
     } : {};
     if (mcpBaseline.mcpPublicURL && mcpBaseline.mcpPublicURL !== config.mcpPublicURL) {
-      const prompt = enabled ? '如果补全后的地址与原地址不同，客户端需要重新授权。确定保存吗？'
-        : '关闭后将撤销现有公网授权并清除入口设置。服务器上的证书文件会保留。确定关闭吗？';
+      const prompt = enabled ? '更换公网地址会结束临时授权。已保存的永久只读授权只能在原地址和身份下恢复。确定保存吗？'
+        : '关闭后将停止公网访问并清除入口设置，保留服务器证书。重新启用原入口后，客户端可自动恢复永久只读授权。要彻底撤销，请在对应客户端操作。确定关闭吗？';
       if (!window.confirm(prompt)) return;
     }
     loadMCP({ enabled, baseline: mcpBaseline, config });

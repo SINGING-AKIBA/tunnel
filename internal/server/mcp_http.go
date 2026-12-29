@@ -1,9 +1,10 @@
 package server
 
 import (
-	"crypto/subtle"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +25,8 @@ import (
 
 // 公网入口的证书、路由与监听器一起切换。只有配置已通过校验且成功保存后才发布。
 type mcpService struct {
+	// 摘要只索引当前活跃授权。永久授权重连后的 runID 会变化。
+	grants  sync.Map // map[string]*publicGrant
 	mu      sync.Mutex
 	active  atomic.Pointer[mcpEndpoint]
 	failure error
@@ -290,6 +293,7 @@ func (s *Server) serveMCP(srv *http.Server, ln net.Listener) {
 
 func (s *Server) mcpHandler(host string, proxy bool) http.Handler {
 	slots := make(chan struct{}, 32)
+	var handlers sync.Map // 按工具集缓存，设备和凭据只存在于本次请求中。
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.URL.EscapedPath() != "/mcp" || r.URL.RawQuery != "" || r.URL.ForceQuery {
@@ -307,8 +311,8 @@ func (s *Server) mcpHandler(host string, proxy bool) http.Handler {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		g := s.authenticateMCP(r)
-		if g == nil {
+		devices := s.authenticateMCP(r)
+		if devices == nil {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="tunnel-mcp"`)
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -320,36 +324,58 @@ func (s *Server) mcpHandler(host string, proxy bool) http.Handler {
 			w.WriteHeader(http.StatusTooManyRequests)
 			return
 		}
-		if !g.limiter.Allow() {
+		if !devices.allowRequest() {
 			w.WriteHeader(http.StatusTooManyRequests)
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 		// 鉴权在此结束，凭据不进入工具参数或工具上下文。
 		r.Header.Del("Authorization")
-		g.handler.ServeHTTP(w, r)
+		profile := devices.profile
+		h, ok := handlers.Load(profile)
+		if !ok {
+			h, _ = handlers.LoadOrStore(profile, newMCPToolHandler(profile))
+		}
+		ctx := context.WithValue(r.Context(), mcpDevicesKey{}, devices)
+		h.(http.Handler).ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
-func (s *Server) authenticateMCP(r *http.Request) *publicGrant {
+const maxMCPDevices = 32
+
+func (s *Server) authenticateMCP(r *http.Request) *mcpDevices {
 	headers := r.Header.Values("Authorization")
 	if len(headers) != 1 {
 		return nil
 	}
 	scheme, token, _ := strings.Cut(headers[0], " ")
-	id, secret, _ := strings.Cut(token, ".")
-	if !strings.EqualFold(scheme, "Bearer") || len(id) != 16 || len(secret) != 64 {
+	if !strings.EqualFold(scheme, "Bearer") || len(token) > maxMCPDevices*82-1 {
 		return nil
 	}
-	c := s.ctlHub.Get(id)
-	if c == nil {
+	parts := strings.Split(token, "~")
+	if len(parts) > maxMCPDevices {
 		return nil
 	}
-	c.mcpMu.Lock()
-	g := c.mcpGrant
-	c.mcpMu.Unlock()
-	if g == nil || g.url != s.mcp.publicURL() || subtle.ConstantTimeCompare([]byte(g.hash), []byte(diagnostics.GrantHash(token))) != 1 || g.ctx.Err() != nil || !c.canDiagnose() {
-		return nil
+	seen := make(map[string]bool, len(parts))
+	grants := make([]*publicGrant, len(parts))
+	for i, part := range parts {
+		id, secret, _ := strings.Cut(part, ".")
+		if len(id) != 16 || len(secret) != 64 {
+			return nil
+		}
+		if _, err := hex.DecodeString(id + secret); err != nil {
+			return nil
+		}
+		hash := diagnostics.GrantHash(part)
+		if seen[hash] {
+			return nil
+		}
+		seen[hash] = true
+		if v, ok := s.mcp.grants.Load(hash); ok {
+			if g := v.(*publicGrant); g.valid() {
+				grants[i] = g
+			}
+		}
 	}
-	return g
+	return newMCPDevices(grants)
 }

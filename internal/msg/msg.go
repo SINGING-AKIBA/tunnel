@@ -34,16 +34,44 @@ const (
 	TypeMCPResult    = "mcpResult"
 )
 
-// MCP 只允许已有的只读查询。Grant 是临时凭据的摘要，不传递明文凭据。
+const (
+	MCPDiagnosticsVersion = 2
+	MCPMaintenanceVersion = 3
+	MCPToolVersion        = MCPMaintenanceVersion
+)
+
+// MCPPolicy 在发起授权和服务端确认时原样传递。空值兼容原有的一小时只读授权。
+type MCPPolicy struct {
+	Duration         string `json:"duration,omitempty"`
+	DisplayName      string `json:"displayName,omitempty"`
+	AllowDNSRequest  bool   `json:"allowDNSRequest,omitempty"`
+	AllowMaintenance bool   `json:"allowMaintenance,omitempty"`
+}
+
+// MaintenanceItem 只在回执中使用。任务由客户端本机创建，远端只可选已有编号。
+type MaintenanceItem struct {
+	ID     string `json:"id"`
+	Kind   string `json:"kind"`
+	Target string `json:"target"`
+	State  string `json:"state"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// Grant 是凭据的摘要，不传递明文凭据。
 type MCP struct {
-	Grant     string `json:"grant"`
-	RequestID string `json:"requestId,omitempty"`
-	Task      string `json:"task,omitempty"`
-	Output    string `json:"output,omitempty"`
-	Truncated bool   `json:"truncated,omitempty"`
+	MCPPolicy
+	ToolVersion int               `json:"toolVersion,omitempty"`
+	Grant       string            `json:"grant"`
+	RequestID   string            `json:"requestId,omitempty"`
+	Task        string            `json:"task,omitempty"`
+	TaskIDs     []string          `json:"taskIds,omitempty"`
+	Maintenance []MaintenanceItem `json:"maintenance,omitempty"`
+	Output      string            `json:"output,omitempty"`
+	Truncated   bool              `json:"truncated,omitempty"`
 }
 
 const (
+	ErrorCodeMCPGrantInUse           = "mcp_grant_in_use"
 	ErrorCodeWireGuardServerNotReady = "wireguard_server_not_ready"
 	ErrorCodeWireGuardRateLimited    = "wireguard_rate_limited"
 )
@@ -146,7 +174,8 @@ type Message struct {
 	WireGuardApprovalPending  bool     `json:"wireguardApprovalPending,omitempty"`
 
 	// Proxy 配置
-	Proxies []*ProxyConf `json:"proxies,omitempty"`
+	Proxies       []*ProxyConf `json:"proxies,omitempty"`
+	ProxyChangeID string       `json:"proxyChangeId,omitempty"`
 
 	// NewProxyResp / 通用
 	RemoteAddr string `json:"remoteAddr,omitempty"`

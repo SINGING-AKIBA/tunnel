@@ -189,7 +189,6 @@ window.createOnboarding = function ({ navigate, getConfig, saveConnection, refre
 
   function renderResult() {
     const item = mappings.find((p) => p.name === selected);
-    if (!item) selected = '';
     el('quickShare').hidden = !!item || (!adding && mappings.length > 0);
     el('newQuickShare').hidden = !el('quickShare').hidden;
     el('shareResult').hidden = !item;
@@ -217,6 +216,8 @@ window.createOnboarding = function ({ navigate, getConfig, saveConnection, refre
 
   function updateList(list) {
     mappings = list;
+    // 保存后状态刷新可能先返回，只有新的映射清单能确认所选映射已不存在。
+    if (selected && !list.some((p) => p.name === selected)) selected = '';
     el('shareList').hidden = !!shareLocked() || !list.length;
     el('navProxies').hidden = !!shareLocked() || !list.length;
     el('navProxies').textContent = String(list.length);

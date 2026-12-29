@@ -55,14 +55,17 @@ type Client struct {
 	// 服务端据此区分「同一客户端重连」与「同主机上的不同客户端进程」。
 	instanceID string
 
-	conn           net.Conn // 控制连接
-	runID          string
-	server         string // 服务端返回的标识
-	mcpURL         string // 仅由当前已校验证书的控制连接下发
-	writeMu        sync.Mutex
-	diagnostics    diagnostics.Session
-	diagnosticOpMu sync.Mutex
-	diagnosticBusy atomic.Bool
+	conn              net.Conn // 控制连接
+	runID             string
+	server            string // 服务端返回的标识
+	mcpURL            string // 仅由当前已校验证书的控制连接下发
+	mcpIdentity       string
+	diagnosticConsent *config.Store[diagnosticConsent]
+	diagnosticBlocked atomic.Bool
+	writeMu           sync.Mutex
+	diagnostics       diagnostics.Session
+	diagnosticOpMu    sync.Mutex
+	diagnosticBusy    atomic.Bool
 
 	mu      sync.RWMutex
 	status  string
@@ -70,8 +73,9 @@ type Client struct {
 	retry   int
 
 	// 代理状态汇总：proxyName -> *ProxyStatus
-	proxyMu sync.RWMutex
-	proxies map[string]*ProxyStatus
+	proxyMu     sync.RWMutex
+	proxies     map[string]*ProxyStatus
+	proxyChange *mappingChange
 
 	// 配置变更通知，触发重新上报隧道
 	reloadCh chan struct{}
@@ -125,8 +129,10 @@ type ProxyStatus struct {
 func New(store *config.Store[config.ClientConfig]) *Client {
 	cfg := store.Get()
 	log.SetLevel(log.ParseLevel(cfg.LogLevel))
-	return &Client{
+	consent, _ := config.NewStore(store.Path()+".mcp-readonly.json", func() diagnosticConsent { return diagnosticConsent{} })
+	c := &Client{
 		store:               store,
+		diagnosticConsent:   consent,
 		instanceID:          util.RandomToken(8), // 每个进程唯一，重连期间保持不变
 		status:              StatusDisconnected,
 		proxies:             make(map[string]*ProxyStatus),
@@ -134,6 +140,8 @@ func New(store *config.Store[config.ClientConfig]) *Client {
 		closeCh:             make(chan struct{}),
 		newWireGuardBackend: newPlatformWireGuardBackend,
 	}
+	c.diagnostics.VPNStatus = c.diagnosticVPN
+	return c
 }
 
 // InstanceID 返回本进程实例标识（面板与日志可用于定位具体客户端进程）。
@@ -1027,6 +1035,7 @@ func (c *Client) connectAndRun() error {
 	}
 
 	c.setStatus(StatusOnline, "")
+	c.resumeDiagnostics()
 	log.Infof("已连接服务端，runID=%s", c.runID)
 	authorized := c.Config()
 	pendingApproval := authorized.WireGuardApprovalPending
@@ -1201,10 +1210,14 @@ func (c *Client) login(conn net.Conn, cfg config.ClientConfig) error {
 		}
 	}
 
+	active := c.Config()
 	c.mu.Lock()
 	c.retry = 0
 	c.runID = resp.RunID
 	c.server = resp.Server
+	if active.ServerAddr == cfg.ServerAddr && active.ServerPort == cfg.ServerPort && strings.EqualFold(active.WireGuardServerFingerprint, serverFingerprint) {
+		c.mcpIdentity = diagnosticIdentity(active)
+	}
 	if _, secure := conn.(*tls.Conn); secure && !resp.WireGuardApprovalPending && strings.HasPrefix(resp.MCPURL, "https://") {
 		c.mcpURL = resp.MCPURL
 	}
@@ -1335,6 +1348,10 @@ func (c *Client) readLoop(conn net.Conn) error {
 			}(workerCtx, m.RunID, m.ProxyName)
 
 		case msg.TypeNewProxyResp:
+			if m.ProxyChangeID != "" {
+				c.receiveMappingChange(conn, m)
+				continue
+			}
 			online := m.Error == ""
 			c.proxyMu.Lock()
 			if st, ok := c.proxies[m.ProxyName]; ok {
@@ -1360,6 +1377,10 @@ func (c *Client) readLoop(conn net.Conn) error {
 			}
 
 		case msg.TypeCloseProxy:
+			if m.ProxyChangeID != "" {
+				c.receiveMappingChange(conn, m)
+				continue
+			}
 			c.removeProxyStatus(m.ProxyName)
 
 		case msg.TypeCloseClient:
@@ -1426,7 +1447,7 @@ func (c *Client) resolveTarget(proxyName string) (string, string, error) {
 		if name == "" {
 			name = fmt.Sprintf("%s-%s-%d", hostname(), p.Type, p.LocalPort)
 		}
-		if name == proxyName {
+		if name == proxyName && p.Enabled {
 			ip := p.LocalIP
 			if ip == "" {
 				ip = "127.0.0.1"
@@ -1610,9 +1631,11 @@ func (c *Client) endSession() {
 	if cancel != nil {
 		cancel()
 	}
+	c.diagnostics.StopPublic()
 	c.mu.Lock()
 	c.conn = nil
 	c.mcpURL = ""
+	c.mcpIdentity = ""
 	c.runID = ""
 	c.mu.Unlock()
 	// 旧会话断开后，自动分配的端口可能已由别的客户端使用。
@@ -1655,6 +1678,7 @@ func (c *Client) Close() {
 		// readLoop 退出前可能正在启动工作协程；先等它退出，之后再 Wait workerWg。
 		c.sessionWg.Wait()
 		c.workerWg.Wait()
+		c.diagnostics.WaitMaintenance()
 		if err := c.DisconnectWireGuard(context.Background()); err != nil {
 			log.Warnf("退出时清理 WireGuard 失败: %v", err)
 			if c.hasPendingWireGuardRestore() {

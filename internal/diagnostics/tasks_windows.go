@@ -5,10 +5,26 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
+
+func systemHealth() (time.Duration, uint64, error) {
+	// MEMORYSTATUSEX 含两个 DWORD 和七个 DWORDLONG。
+	var memory struct {
+		Length, Load uint32
+		TotalPhys    uint64
+		_            [6]uint64
+	}
+	memory.Length = uint32(unsafe.Sizeof(memory))
+	status := windows.NewLazySystemDLL("kernel32.dll").NewProc("GlobalMemoryStatusEx")
+	if ok, _, err := status.Call(uintptr(unsafe.Pointer(&memory))); ok == 0 {
+		return 0, 0, err
+	}
+	return windows.DurationSinceBoot(), memory.TotalPhys, nil
+}
 
 // 使用只读系统调用，避免继承高权限客户端的 Shell 和配置脚本。
 func platformTask(ctx context.Context, name string) (string, error) {

@@ -33,8 +33,9 @@ var webFS embed.FS
 
 // Dashboard 客户端本地 Web 面板。
 type Dashboard struct {
-	client *Client
-	mux    *http.ServeMux
+	client   *Client
+	flushDNS func(context.Context) error
+	mux      *http.ServeMux
 
 	sessMu        sync.Mutex
 	sessions      map[string]time.Time
@@ -49,6 +50,7 @@ type Dashboard struct {
 func NewDashboard(c *Client) *Dashboard {
 	d := &Dashboard{
 		client:   c,
+		flushDNS: flushLocalDNS,
 		mux:      http.NewServeMux(),
 		sessions: make(map[string]time.Time),
 	}

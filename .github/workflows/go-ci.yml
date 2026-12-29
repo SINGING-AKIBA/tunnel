@@ -113,6 +113,9 @@ jobs:
           node --check internal/server/web/app.js
           node --check internal/server/web/qrcode.js
           node --check internal/client/web/app.js
+          node --check internal/client/web/maintenance.js
+          node --check internal/client/web/onboarding.js
+          node --check tools/ci/onboarding.cjs
           node --check internal/client/web/jsqr.js
 
       - name: Build and verify standalone web panel
@@ -209,8 +212,11 @@ jobs:
           cache: true
           cache-dependency-path: go.mod
 
-      - name: Run native client and WireGuard unit tests
-        run: go test ./internal/wireguard ./internal/client
+      - name: Run native client, WireGuard and MCP unit tests
+        run: go test ./internal/wireguard ./internal/client ./internal/diagnostics ./cmd/tunnel-mcp
+
+      - name: Verify MCP pairing, per-device consent and reconnect over TLS
+        run: go test ./test/integration -run '^(TestPublicMCPThroughTLSControl|TestDiagnosticsThroughTunnel)$' -count=1
 
       - name: Build all packages natively
         run: go build ./...
