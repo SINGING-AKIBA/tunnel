@@ -4,6 +4,8 @@ package server
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +15,51 @@ import (
 
 	"tunnel/internal/config"
 )
+
+func TestWireGuardEgressIPSetPermissionPreview(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	// 复现带 ipset 匹配规则时的错误。只模拟系统命令，不读取宿主防火墙。
+	const tool = `#!/bin/sh
+echo 'private-rule-details' >&2
+echo "iptables v1.8.5 (nf_tables): Can't open socket to ipset." >&2
+exit 1
+`
+	if err := os.WriteFile(filepath.Join(dir, "iptables"), []byte(tool), 0755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := testEgressConfig()
+	cfg.WireGuardEgress = testEgressPolicy(t)
+	store, err := config.NewStore(filepath.Join(dir, "server.json"), func() config.ServerConfig { return cfg })
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{store: store}
+	req := httptest.NewRequest(http.MethodPost, "/api/wireguard/egress-ports", strings.NewReader(`{"action":"preview-revoke"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Tunnel-Firewall-Action", "1")
+	w := httptest.NewRecorder()
+	s.handleWireGuardEgress(w, req)
+	body := w.Body.String()
+	if w.Code != http.StatusConflict || !strings.Contains(body, "ipset") || !strings.Contains(body, "CAP_NET_RAW") ||
+		strings.Contains(body, "private-rule-details") || store.Get().WireGuardEgress != cfg.WireGuardEgress {
+		t.Fatalf("预览没有安全说明 ipset 权限问题：%d %s", w.Code, body)
+	}
+	report := s.wireGuardDiagnostics()
+	assertWireGuardDiagnosticStates(t, report, map[string]string{"egress_iptables": "warning"})
+	for _, check := range report.Checks {
+		if check.ID == "egress_iptables" && (!strings.Contains(check.Message, "CAP_NET_RAW") || strings.Contains(check.Message, "private-rule-details")) {
+			t.Fatalf("自检没有安全说明 ipset 权限问题：%s", check.Message)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "iptables-restore"), []byte(tool), 0755); err != nil {
+		t.Fatal(err)
+	}
+	err = applyEgressScript(context.Background(), "*filter\nCOMMIT\n")
+	if err == nil || !strings.Contains(err.Error(), "校验 iptables-restore") || !strings.Contains(err.Error(), "CAP_NET_RAW") || strings.Contains(err.Error(), "private-rule-details") {
+		t.Fatalf("校验没有安全说明 ipset 权限问题：%v", err)
+	}
+}
 
 // 仅在独立网络命名空间验证真实规则，永不修改测试宿主的防火墙。
 func TestWireGuardEgressLinuxNamespace(t *testing.T) {

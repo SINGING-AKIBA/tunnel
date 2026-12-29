@@ -55,6 +55,9 @@ func (s *Server) wireGuardDiagnostics() wireGuardDiagnostics {
 		run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
 			step, cancel := context.WithTimeout(ctx, time.Second)
 			defer cancel()
+			if name == "iptables" {
+				return readIPTables(step, args...)
+			}
 			return exec.CommandContext(step, name, args...).Output()
 		},
 	})
@@ -179,6 +182,13 @@ func inspectWireGuardHost(ctx context.Context, cfg config.ServerConfig, probe wi
 
 	nft, nftErr := probe.run(ctx, "nft", "-j", "list", "ruleset")
 	iptables, iptablesErr := probe.run(ctx, "iptables", "-S")
+	if iptablesErr != nil {
+		// 命令可能只读到部分规则，不能据此判断托管链完整。
+		iptables = nil
+		if cfg.WireGuardEnableNAT || cfg.WireGuardEgress.WireGuard != "" {
+			add("egress_iptables", "warning", firewallToolError(ctx, "读取", "iptables", iptablesErr).Error())
+		}
+	}
 	// 默认丢弃是风险信号，不等于已判定丢包；自定义链可能有精确的放行。
 	if (nftErr == nil && hasForwardDropPolicy(nft)) ||
 		(iptablesErr == nil && hasDiagnosticLine(string(iptables), "-P FORWARD DROP")) {

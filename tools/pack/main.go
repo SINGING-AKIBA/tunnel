@@ -151,11 +151,11 @@ func packServer(projectRoot, outDir string) {
 		report(out)
 	}
 
-	fmt.Println("  部署  scp 到服务器 → chmod +x → 直接跑即可（首次启动会随机生成令牌与面板口令）")
-	fmt.Println("        首次启动务必记下横幅里的「接入令牌」：客户端要用它才能接入")
-	fmt.Println("        面板默认只监听 127.0.0.1，要远程访问就改配置里的 dashboardAddr")
-	fmt.Println("        需要监听 80/443 时给二进制授权：setcap cap_net_bind_service=+ep <二进制>")
-	fmt.Println("        systemd 单元见 deploy/tunnel-server.service")
+	fmt.Println("  部署  上传对应架构的程序并命名为 tunnel-server，执行 chmod +x ./tunnel-server")
+	fmt.Println("        systemd 安装用 sudo ./tunnel-server install，启动用 sudo systemctl start tunnel-server")
+	fmt.Println("        sudo 安装使用原用户，直接用 root 安装使用 root。切换账号前请停服并备份。")
+	fmt.Println("        默认面板仅监听 127.0.0.1，首次启动的凭据保存在 /opt/tunnel/server.json。")
+	fmt.Println("        自定义服务单元的账号、网络权限及升级步骤见 deploy/README.md")
 }
 
 // buildAppBundle 组装 macOS .app 目录结构。

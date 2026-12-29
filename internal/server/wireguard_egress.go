@@ -339,12 +339,49 @@ func readEgressFirewall(ctx context.Context, p config.WireGuardEgressPolicy, rem
 			return "", invalid, errors.New("IPv4 转发未启用或无法读取。")
 		}
 	}
-	raw, err := exec.CommandContext(ctx, "iptables", "-w", "2", "-S").Output()
+	raw, err := readIPTables(ctx, "-w", "2", "-S")
 	if err != nil {
-		return "", invalid, errors.New("无法读取 iptables，请检查工具和服务权限。")
+		return "", invalid, firewallToolError(ctx, "读取", "iptables", err)
 	}
 	layout, err := inspectEgressLayout(string(raw), egressChain(p), removing)
 	return string(raw), layout, err
+}
+
+func readIPTables(ctx context.Context, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "iptables", args...)
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	out, err := cmd.Output()
+	if err != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return out, err
+}
+
+// 规则中可能有地址、注释和其他业务信息。只返回识别出的错误类别，不回传命令输出。
+func firewallToolError(ctx context.Context, action, tool string, err error) error {
+	prefix := action + " " + tool + " 失败。"
+	var exit *exec.ExitError
+	switch {
+	case ctx.Err() != nil, errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		return errors.New(prefix + "操作超时或已取消，请稍后重新预览。")
+	case errors.Is(err, exec.ErrNotFound), errors.Is(err, os.ErrNotExist):
+		return errors.New(prefix + "请检查工具是否已安装，以及服务的 PATH 是否包含工具目录。")
+	case errors.Is(err, os.ErrPermission):
+		return errors.New(prefix + "服务账号没有执行该工具的权限。")
+	case errors.As(err, &exit):
+		detail := strings.ToLower(string(exit.Stderr))
+		switch {
+		case strings.Contains(detail, "can't open socket to ipset"):
+			return errors.New(prefix + "无法打开 ipset 原始套接字。请检查服务的 AmbientCapabilities 和 CapabilityBoundingSet 是否均包含 CAP_NET_ADMIN 和 CAP_NET_RAW，更新后重启服务。")
+		case strings.Contains(detail, "kernel module xt_set is not loaded"):
+			return errors.New(prefix + "请检查服务端内核的 xt_set 和 ipset 支持。")
+		case strings.Contains(detail, "xtables lock"), strings.Contains(detail, "xtables.lock"):
+			return errors.New(prefix + "请检查 xtables 锁是否被占用或服务账号无权访问。")
+		case strings.Contains(detail, "permission denied"), strings.Contains(detail, "operation not permitted"), strings.Contains(detail, "must be root"):
+			return errors.New(prefix + "请检查服务进程的 CAP_NET_ADMIN 和系统安全策略。")
+		}
+	}
+	return errors.New(prefix + "请检查工具版本、运行权限和防火墙规则状态。")
 }
 
 func applyEgressScript(ctx context.Context, script string) error {
@@ -353,13 +390,16 @@ func applyEgressScript(ctx context.Context, script string) error {
 	}
 	for _, test := range []bool{true, false} {
 		args := []string{"--wait", "2", "--noflush"}
+		action := "应用"
 		if test {
 			args = append(args, "--test")
+			action = "校验"
 		}
 		cmd := exec.CommandContext(ctx, "iptables-restore", args...)
+		cmd.Env = append(os.Environ(), "LC_ALL=C")
 		cmd.Stdin = strings.NewReader(script)
-		if err := cmd.Run(); err != nil {
-			return errors.New("iptables 批量校验或应用失败；未确认更改，请检查工具、权限和规则状态。")
+		if _, err := cmd.Output(); err != nil {
+			return firewallToolError(ctx, action, "iptables-restore", err)
 		}
 	}
 	return nil
