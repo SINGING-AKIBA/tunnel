@@ -243,7 +243,6 @@ func nativeAllowedPrefixes(values []string) ([]netip.Prefix, error) {
 }
 
 func nativeMTU(cfg ClientConfig) int {
-	const defaultMTU = 1420
 	return defaultMTU
 }
 

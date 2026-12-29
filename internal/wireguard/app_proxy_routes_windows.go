@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os/exec"
-	"strconv"
+	"net/netip"
+
+	"golang.org/x/sys/windows"
+	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
 )
 
 type windowsAppProxyRouteBackend struct {
@@ -36,26 +38,54 @@ func (b *windowsAppProxyRouteBackend) Apply(ctx context.Context, plan GlobalPlan
 	if err != nil {
 		return nil, fmt.Errorf("find application proxy interface %q: %w", b.interfaceName, err)
 	}
-	index := strconv.Itoa(iface.Index)
-	args := []string{"ADD", "0.0.0.0", "MASK", "0.0.0.0", "0.0.0.0", "METRIC", "9999", "IF", index}
-	if output, err := exec.CommandContext(ctx, "route", args...).CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("add interface-scoped application proxy route: %w: %s", err, output)
+	luid, err := winipcfg.LUIDFromIndex(uint32(iface.Index))
+	if err != nil {
+		return nil, fmt.Errorf("find application proxy interface ID: %w", err)
 	}
-	return &windowsAppProxyRouteSnapshot{index: index}, nil
+	return applyWindowsSteps(ctx, []windowsStep{
+		appProxyMTUStep(func() (*winipcfg.MibIPInterfaceRow, error) {
+			return luid.IPInterface(windows.AF_INET)
+		}, (*winipcfg.MibIPInterfaceRow).Set),
+		func() (func() error, error) {
+			// Keep the low-priority route scoped to the same Wintun LUID
+			// during installation and cleanup, even if indexes get reused.
+			next := netip.IPv4Unspecified()
+			prefix := netip.PrefixFrom(next, 0)
+			if err := luid.AddRoute(prefix, next, 9999); err != nil {
+				return nil, fmt.Errorf("add interface-scoped application proxy route: %w", err)
+			}
+			return func() error { return luid.DeleteRoute(prefix, next) }, nil
+		},
+	})
 }
 
-type windowsAppProxyRouteSnapshot struct {
-	index string
-}
-
-func (s *windowsAppProxyRouteSnapshot) Restore(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
-		return err
+// The MTU passed to tun.CreateTUN limits the userspace device but Windows
+// can still report 65535 to TCP. This can stall TLS after a valid handshake.
+func appProxyMTUStep(read func() (*winipcfg.MibIPInterfaceRow, error), write func(*winipcfg.MibIPInterfaceRow) error) windowsStep {
+	return func() (func() error, error) {
+		row, err := read()
+		if err != nil {
+			return nil, fmt.Errorf("read application proxy IPv4 MTU: %w", err)
+		}
+		before := row.NLMTU
+		if before > 0 && before <= defaultMTU {
+			return nil, nil
+		}
+		row.NLMTU = defaultMTU
+		if err = write(row); err != nil {
+			return nil, fmt.Errorf("set application proxy IPv4 MTU: %w", err)
+		}
+		return func() error {
+			// Preserve newer administrator changes, including metrics.
+			current, err := read()
+			if err != nil {
+				return err
+			}
+			if current.NLMTU != defaultMTU {
+				return nil
+			}
+			current.NLMTU = before
+			return write(current)
+		}, nil
 	}
-	args := []string{"DELETE", "0.0.0.0", "MASK", "0.0.0.0", "0.0.0.0", "IF", s.index}
-	if output, err := exec.CommandContext(ctx, "route", args...).CombinedOutput(); err != nil {
-		return fmt.Errorf("remove interface-scoped application proxy route: %w: %s", err, output)
-	}
-	s.index = ""
-	return nil
 }

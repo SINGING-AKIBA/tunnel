@@ -57,6 +57,7 @@ async function verifyGlobal(h, probe) {
   console.log('CI_VPN_STAGE global_disconnected');
   begin('reconnect_application_proxy');
   await connect('app-proxy');
+  h.checkAppMTU();
 }
 
 async function verifyWeb(h) {
