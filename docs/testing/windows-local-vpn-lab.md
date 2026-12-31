@@ -6,14 +6,14 @@
 
 - 使用已登录 GitHub CLI 的 Windows x64 电脑。账户需要能触发本仓库的 Actions 任务、创建并删除临时仓库 Secret。已验证 GitHub CLI 2.102.0，要求 `gh workflow run` 能返回这次新建的运行链接。
 - 原桌面客户端必须已保存可用的 Tunnel 公网中转地址、端口映射令牌和核对过的控制 TLS 指纹。仅凭 VPN 设备注册无法发布映射。中转需允许新增一个 TCP 和一个 UDP 映射。
-- 保持普通上网方式，避免同时启用其他全局 VPN。允许当前用户通过 Windows UAC 创建临时 Wintun 网卡。
+- 保持普通上网方式，避免同时启用其他全局 VPN。应用代理使用进程内的 WireGuard 网络栈，无需管理员权限或 Wintun 网卡。
 - 可先在 GitHub 的 **Windows Linux VPN internet access** 工作流里选择 `master`，填写 `lab_id` 为 `smoke`，单独检查 Linux 安装、运行账号和重启后的设备身份。留空仍会执行原有的三组 Windows + WSL2 测试。
 
 ## 开始测试
 
 1. 将独立联调包完整解压，双击 **start-vpn-lab.cmd**，保留控制台窗口。启动器用当前用户的 GitHub CLI 创建临时会话并显示运行链接。
-2. 等待 Linux 回连，确认 UAC。桌面端使用单独的临时配置和随机面板端口。只在这台电脑上查看自动打开的面板凭据。不要发送该文件或复制整个测试目录。
-3. 在新面板确认应用代理已握手，点击网页检测。启动器会通过两个应用代理分别读取 Example Domain 页面并报告结果。
+2. 等待 Linux 回连。桌面端以当前用户身份启动，使用单独的临时配置和随机面板端口。只在这台电脑上查看自动打开的面板凭据。不要发送该文件或复制整个测试目录。
+3. 在新面板确认「用户态 WireGuard」已握手，点击网页检测。启动器会通过两个应用代理分别读取 Example Domain 页面并报告结果。
 4. 如需手动验证，使用控制台显示的本机端口。SOCKS5 需开启代理端解析域名，例如 curl 的 `socks5h`。HTTP 代理使用 CONNECT。不要改系统代理或切换到全局模式。
 5. 在测试面板点退出，或者回到启动器按 **Ctrl+C**。临时客户端停止后，映射和配置会被释放。Linux 收到断连后约半分钟退出，CI 另设运行超时。请勿直接结束进程。
 
@@ -29,7 +29,7 @@
 
 ## 从源码准备启动器
 
-在仓库根目录，从已核验的 Windows x64 原生包取出 `tunnel-client.exe`、`wintun.dll`、`WINTUN-COPYING` 和 `WINTUN-NOTICE.txt` 到独立目录 `dist\VPN-Lab`，再在 PowerShell 执行下列命令。
+在仓库根目录，从同一版本的 Windows x64 原生包取出已核验的 `tunnel-client.exe` 到独立目录 `dist\VPN-Lab`，再在 PowerShell 执行下列命令。此联调包只测试应用代理，无需复制 `wintun.dll`。
 
 ```powershell
 go test ./tools/vpnlab
@@ -37,4 +37,4 @@ go build -trimpath -o dist/VPN-Lab/vpnlab.exe ./tools/vpnlab
 Copy-Item -LiteralPath deploy/start-vpn-lab.cmd,internal/client/web/jsqr.LICENSE,internal/server/web/qrcode.LICENSE,docs/testing/windows-local-vpn-lab.md -Destination dist/VPN-Lab
 ```
 
-启动脚本和 `vpnlab.exe -desktop` 默认使用 `master`。仅准备独立客户端目录时可再加 `-prepare-only`，该选项不会请求管理员权限，使用者应先退出自己启动的客户端再结束联调。
+启动脚本和 `vpnlab.exe -desktop` 默认使用 `master`。仅准备独立客户端目录时可再加 `-prepare-only`，使用者应先退出自己启动的客户端再结束联调。

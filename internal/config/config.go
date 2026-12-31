@@ -124,6 +124,15 @@ func DefaultServerConfig() ServerConfig {
 // 客户端配置
 // ============================================================
 
+// ProxyPolicy 默认不修改系统代理，直连例外需用户显式选择。
+type ProxyPolicy struct {
+	System    string `json:"system,omitempty"`
+	BypassLAN bool   `json:"bypassLAN,omitempty"`
+	Direct    string `json:"direct,omitempty"`
+	CNIPv4    string `json:"cnIPv4,omitempty"`
+	GlobalLAN bool   `json:"globalLAN,omitempty"`
+}
+
 // ClientConfig 客户端运行参数。
 type ClientConfig struct {
 	ServerAddr    string           `json:"serverAddr"`    // 服务端地址
@@ -136,30 +145,31 @@ type ClientConfig struct {
 	Proxies       []*msg.ProxyConf `json:"proxies"` // 端口映射列表
 
 	// WireGuard 客户端配置。私钥只保存到 WireGuardPrivateKeyPath，不进入普通配置 JSON。
-	WireGuardEnabled           bool     `json:"wireguardEnabled,omitempty"`
-	WireGuardMode              string   `json:"wireguardMode,omitempty"`
-	WireGuardProxySOCKS5Addr   string   `json:"wireguardProxySocks5Addr,omitempty"`
-	WireGuardProxyHTTPAddr     string   `json:"wireguardProxyHttpAddr,omitempty"`
-	WireGuardDNSServers        []string `json:"wireguardDnsServers,omitempty"`
-	WireGuardKillSwitch        bool     `json:"wireguardKillSwitch,omitempty"`
-	WireGuardIPv6Policy        string   `json:"wireguardIpv6Policy,omitempty"`
-	WireGuardInterface         string   `json:"wireguardInterface,omitempty"`
-	WireGuardPrivateKeyPath    string   `json:"wireguardPrivateKeyPath,omitempty"`
-	WireGuardServerKey         string   `json:"wireguardServerKey,omitempty"`
-	WireGuardEndpoint          string   `json:"wireguardEndpoint,omitempty"`
-	WireGuardAllowedIPs        []string `json:"wireguardAllowedIps,omitempty"`
-	WireGuardAddress4          string   `json:"wireguardAddress4,omitempty"`
-	WireGuardAddress6          string   `json:"wireguardAddress6,omitempty"`
-	WireGuardListenPort        int      `json:"wireguardListenPort,omitempty"`
-	WireGuardKeepaliveSeconds  int      `json:"wireguardKeepaliveSeconds,omitempty"`
-	WireGuardEnrollmentToken   string   `json:"wireguardEnrollmentToken,omitempty"`
-	WireGuardDeviceToken       string   `json:"wireguardDeviceToken,omitempty"`
-	WireGuardServerFingerprint string   `json:"wireguardServerFingerprint,omitempty"`
-	WireGuardOnly              bool     `json:"wireguardOnly,omitempty"`
-	WireGuardApprovalPending   bool     `json:"wireguardApprovalPending,omitempty"`
-	WireGuardUserID            string   `json:"wireguardUserId,omitempty"`
-	WireGuardDeviceID          string   `json:"wireguardDeviceId,omitempty"`
-	WireGuardAutoConnect       bool     `json:"wireguardAutoConnect,omitempty"`
+	WireGuardEnabled           bool        `json:"wireguardEnabled,omitempty"`
+	WireGuardMode              string      `json:"wireguardMode,omitempty"`
+	WireGuardProxySOCKS5Addr   string      `json:"wireguardProxySocks5Addr,omitempty"`
+	WireGuardProxyHTTPAddr     string      `json:"wireguardProxyHttpAddr,omitempty"`
+	WireGuardProxyPolicy       ProxyPolicy `json:"wireguardProxyPolicy,omitzero"`
+	WireGuardDNSServers        []string    `json:"wireguardDnsServers,omitempty"`
+	WireGuardKillSwitch        bool        `json:"wireguardKillSwitch,omitempty"`
+	WireGuardIPv6Policy        string      `json:"wireguardIpv6Policy,omitempty"`
+	WireGuardInterface         string      `json:"wireguardInterface,omitempty"`
+	WireGuardPrivateKeyPath    string      `json:"wireguardPrivateKeyPath,omitempty"`
+	WireGuardServerKey         string      `json:"wireguardServerKey,omitempty"`
+	WireGuardEndpoint          string      `json:"wireguardEndpoint,omitempty"`
+	WireGuardAllowedIPs        []string    `json:"wireguardAllowedIps,omitempty"`
+	WireGuardAddress4          string      `json:"wireguardAddress4,omitempty"`
+	WireGuardAddress6          string      `json:"wireguardAddress6,omitempty"`
+	WireGuardListenPort        int         `json:"wireguardListenPort,omitempty"`
+	WireGuardKeepaliveSeconds  int         `json:"wireguardKeepaliveSeconds,omitempty"`
+	WireGuardEnrollmentToken   string      `json:"wireguardEnrollmentToken,omitempty"`
+	WireGuardDeviceToken       string      `json:"wireguardDeviceToken,omitempty"`
+	WireGuardServerFingerprint string      `json:"wireguardServerFingerprint,omitempty"`
+	WireGuardOnly              bool        `json:"wireguardOnly,omitempty"`
+	WireGuardApprovalPending   bool        `json:"wireguardApprovalPending,omitempty"`
+	WireGuardUserID            string      `json:"wireguardUserId,omitempty"`
+	WireGuardDeviceID          string      `json:"wireguardDeviceId,omitempty"`
+	WireGuardAutoConnect       bool        `json:"wireguardAutoConnect,omitempty"`
 
 	// Windows 全局模式在面板确认后才允许随客户端自动启用。
 	WireGuardWindowsGlobalConfirmed bool `json:"wireguardWindowsGlobalConfirmed,omitempty"`

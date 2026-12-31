@@ -51,20 +51,28 @@ func (b *LinuxGlobalBackend) Apply(ctx context.Context, plan GlobalPlan) (Networ
 	}
 	routeSnapshot, err := b.routes.ApplyRoutes(ctx, plan)
 	if err != nil {
-		return nil, err
+		return routeSnapshot, err
+	}
+	state := &linuxGlobalSnapshot{snapshots: []NetworkSnapshot{routeSnapshot}}
+	rollback := func(cause error) (NetworkSnapshot, error) {
+		if restoreErr := state.Restore(context.Background()); restoreErr != nil {
+			return state, errors.Join(cause, restoreErr)
+		}
+		return nil, cause
 	}
 	resolverSnapshot, err := b.resolver.Apply(ctx, plan.DNSServers)
 	if err != nil {
-		_ = routeSnapshot.Restore(context.Background())
-		return nil, err
+		return rollback(err)
 	}
-	killSnapshot, err := b.killswitch.Apply(ctx, LinuxKillSwitchConfig{InterfaceName: b.interfaceName, Endpoint: b.endpoint})
+	state.snapshots = append(state.snapshots, resolverSnapshot)
+	killSnapshot, err := b.killswitch.Apply(ctx, LinuxKillSwitchConfig{
+		InterfaceName: b.interfaceName, Endpoint: b.endpoint, lan: plan.directLAN(plan.Control.Addr()),
+	})
 	if err != nil {
-		_ = resolverSnapshot.Restore(context.Background())
-		_ = routeSnapshot.Restore(context.Background())
-		return nil, err
+		return rollback(err)
 	}
-	return &linuxGlobalSnapshot{snapshots: []NetworkSnapshot{routeSnapshot, resolverSnapshot, killSnapshot}}, nil
+	state.snapshots = append(state.snapshots, killSnapshot)
+	return state, nil
 }
 
 type linuxGlobalSnapshot struct {

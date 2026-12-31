@@ -49,6 +49,41 @@ func TestKillSwitchRestoreUsesDeleteTable(t *testing.T) {
 	}
 }
 
+func TestLinuxGlobalBypassLAN(t *testing.T) {
+	p := lanTestPlan(t)
+	specs, err := linuxGlobalRouteSpecs(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for raw, want := range map[string]bool{
+		"192.168.1.34": false, "10.0.0.9": false, "172.18.99.99": false,
+		"192.168.1.80": false, "192.168.1.81": false,
+		"192.168.1.1": true, "1.1.1.1": true, "8.8.8.8": true,
+	} {
+		addr := netip.MustParseAddr(raw)
+		got := false
+		for _, spec := range specs {
+			if !spec.EndpointBypass && !spec.Block && spec.Prefix.Contains(addr) {
+				got = true
+			}
+		}
+		if got != want {
+			t.Errorf("VPN route for %s = %v", raw, got)
+		}
+	}
+	lan := p.directLAN(p.Control.Addr())
+	script := buildKillSwitchScript("test", "wg0", p.Endpoint, lan...)
+	first := strings.Index(script, "guard ip daddr "+lan[0].String()+" accept")
+	for _, rule := range []string{"guard tcp dport 53 drop", "guard udp dport 53 drop"} {
+		if index := strings.Index(script, rule); index < 0 || index >= first || index >= strings.Index(script, "ct state established,related accept") {
+			t.Fatal("missing DNS guard before LAN allow", script)
+		}
+	}
+	if strings.Contains(script, "hook input") || !strings.Contains(script, "guard counter drop") {
+		t.Fatal(script)
+	}
+}
+
 func mustEndpoint(value string) netip.AddrPort {
 	endpoint, err := netip.ParseAddrPort(value)
 	if err != nil {

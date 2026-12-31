@@ -125,8 +125,7 @@ func runDesktop(ctx context.Context, ref string, launch bool) error {
 	}
 }
 
-// Only start the packaged desktop in its isolated home. The UAC prompt is
-// for the client, never for gh or the public relay account.
+// 仅在独立目录启动应用代理，保留当前用户身份，无需提权。
 func launchDesktop(ctx context.Context, home string) error {
 	exe, err := os.Executable()
 	if err != nil {
@@ -136,10 +135,10 @@ func launchDesktop(ctx context.Context, home string) error {
 		return errors.New("未找到配套 tunnel-client.exe")
 	}
 	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-Command",
-		"$ErrorActionPreference='Stop'; Start-Process -FilePath $env:TUNNEL_LAB_HELPER -ArgumentList @('-client-session',$env:TUNNEL_LAB_SESSION) -Verb RunAs -WindowStyle Hidden")
+		"$ErrorActionPreference='Stop'; Start-Process -FilePath $env:TUNNEL_LAB_HELPER -ArgumentList @('-client-session',$env:TUNNEL_LAB_SESSION) -WindowStyle Hidden")
 	cmd.Env = append(os.Environ(), "TUNNEL_LAB_HELPER="+exe, "TUNNEL_LAB_SESSION="+filepath.Base(filepath.Dir(home)))
 	if cmd.Run() != nil {
-		return errors.New("未启动 Windows 测试客户端，请核对 UAC 和 PowerShell 运行策略")
+		return errors.New("未启动 Windows 测试客户端，请核对 PowerShell 运行策略")
 	}
 	for i := 0; i < 60; i++ {
 		path := filepath.Join(home, "dashboard-access.txt")
@@ -154,7 +153,7 @@ func launchDesktop(ctx context.Context, home string) error {
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
-	return errors.New("未等到测试客户端启动，请检查是否以同一 Windows 账户授权")
+	return errors.New("未等到测试客户端启动，请核对独立测试包和目录权限")
 }
 
 func startLabClient(name string) error {

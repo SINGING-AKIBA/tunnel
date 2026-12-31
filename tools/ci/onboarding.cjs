@@ -73,6 +73,9 @@ async function checkVPN(page, png) {
       return send({ ok: false, message: '隧道 DNS 未响应' });
     }
     if (path === '/api/wireguard/capabilities') return send(caps);
+    if (path === '/api/wireguard/region' && req.method() === 'POST' && req.headers()['x-tunnel-region'] === 'CN') {
+      return send({ ranges: ['192.0.2.0/24'] });
+    }
     if (path === '/api/wireguard/elevate') {
       elevationRequests.push(req.method());
       return send({ ok: true });
@@ -212,19 +215,49 @@ async function checkVPN(page, png) {
   await hidden('#proxyAddresses');
   await click('#disconnectWireGuardBtn');
   await visible('#wireguardConnectHint:has-text("代理已断开")');
-  caps = { platform: 'windows', supportedModes: ['app-proxy'], needsElevation: true };
+  caps = { platform: 'windows', supportedModes: ['app-proxy'], globalNeedsElevation: true,
+    systemProxy: { supported: true, active: true } };
   await page.reload();
   await click('.choice[data-go="wireguard"]');
-  await visible('#vpnPlatform:has-text("run-client-as-admin.cmd")');
-  check(await page.locator('#connectWireGuardBtn').isDisabled() &&
-    await page.locator('#cfgWireGuardModeGlobal').isDisabled(), '未提权或无全局模式时仍可操作');
+  await visible('#connectWireGuardBtn:enabled');
+  check(await page.locator('#cfgWireGuardModeGlobal').isDisabled(), '无全局模式时仍可选择全局');
+  await hidden('#vpnPlatform');
   await hidden('#elevateVPN');
+  await visible('#vpnProxyHint:has-text("已检测到系统代理")');
+  step('验证混合端口、地区规则导入和已有代理接管确认');
+  await page.locator('#vpnSystemProxy').selectOption('pac');
+  await click('#vpnProxyAdvanced summary');
+  await page.locator('#vpnSocksPort').fill('11808');
+  await page.locator('#vpnHTTPPort').fill('11808');
+  await page.locator('#vpnDirect').fill('example.com,192.168.1.0/24');
+  page.once('dialog', dialog => dialog.accept());
+  await click('#vpnImportCN');
+  await visible('#vpnCNStatus:has-text("已选 1 个 CN 网段")');
+  await checkLayout(page, 320, 720, false, 'vpn-mixed-small');
+  page.once('dialog', dialog => dialog.dismiss());
+  await click('#connectWireGuardBtn');
+  check(submissions.length === 3, '取消接管后仍提交了系统代理设置');
+  page.once('dialog', dialog => dialog.accept());
+  await click('#connectWireGuardBtn');
+  await visible('#proxyAddresses');
+  const accepted = submissions[3];
+  check(accepted?.confirmReplaceProxy && accepted.wireguardProxySocks5Addr === '127.0.0.1:11808' &&
+    accepted.wireguardProxyHttpAddr === accepted.wireguardProxySocks5Addr &&
+    accepted.wireguardProxyPolicy.system === 'pac' && accepted.wireguardProxyPolicy.direct === 'example.com,192.168.1.0/24' &&
+    accepted.wireguardProxyPolicy.cnIPv4 === '192.0.2.0/24', '混合端口、分流或确认丢失');
+  await click('#disconnectWireGuardBtn');
+  await visible('#wireguardConnectHint:has-text("代理已断开")');
+  cfg = { ...cfg, wireguardMode: 'global', wireguardProxyPolicy: {}, confirmReplaceProxy: false };
 
   step('模拟 Windows 试用全局模式和提权确认，不触发系统提权');
-  caps = { platform: 'windows', supportedModes: ['app-proxy', 'global'], needsElevation: true, canElevate: true };
+  caps = { platform: 'windows', supportedModes: ['app-proxy', 'global'], globalNeedsElevation: true, canElevate: true };
   await page.reload();
   await click('.choice[data-go="wireguard"]');
   await visible('#elevateVPN');
+  await page.locator('#cfgWireGuardMode').selectOption('app-proxy');
+  await visible('#connectWireGuardBtn:enabled');
+  await hidden('#elevateVPN');
+  await page.locator('#cfgWireGuardMode').selectOption('global');
   await visible('#vpnPlatform:has-text("暂时中断服务分享")');
   check(await page.locator('#connectWireGuardBtn').isDisabled(), '未提权时不能连接');
   await checkLayout(page, 320, 620, false, 'vpn-elevate-small');
@@ -236,7 +269,7 @@ async function checkVPN(page, png) {
   await visible('#vpnPlatform:has-text("正在重启")');
   check(elevationRequests.length === 1 && elevationRequests[0] === 'POST', '提权请求应只提交一次');
 
-  caps = { ...caps, needsElevation: false, canElevate: false };
+  caps = { ...caps, globalNeedsElevation: false, canElevate: false };
   await page.reload();
   await click('.choice[data-go="wireguard"]');
   await visible('#connectWireGuardBtn:enabled');
@@ -245,11 +278,11 @@ async function checkVPN(page, png) {
   await visible('#wireguardModeHint:has-text("Windows 全局模式为试用功能")');
   page.once('dialog', (dialog) => dialog.dismiss());
   await click('#connectWireGuardBtn');
-  check(submissions.length === 3, '取消 Windows 全局模式后仍然提交设置');
+  check(submissions.length === 4, '取消 Windows 全局模式后仍然提交设置');
   page.once('dialog', (dialog) => dialog.accept());
   await click('#connectWireGuardBtn');
   await visible('#vpnNextHint:has-text("全局代理已开启")');
-  check(submissions[3]?.wireguardMode === 'global' && submissions[3].confirmWindowsGlobal && !submissions[3].wireguardEnrollmentToken,
+  check(submissions[4]?.wireguardMode === 'global' && submissions[4].confirmWindowsGlobal && !submissions[4].wireguardEnrollmentToken,
     'Windows 试用全局模式没有使用现有设备身份');
   await visible('#vpnCheckBtn');
   await visible('#vpnTitle:has-text("网页访问待验证")');
@@ -287,7 +320,7 @@ async function checkVPN(page, png) {
   await visible('#configMsg:has-text("配置已保存")');
   const change = rotations[0];
   check(rotations.length === 1 && change.confirmed && change.oldPin === oldPin && change.newPin === newPin &&
-    change.deviceId === 'desktop' && !change.token && submissions.length === 4, '指纹更新意外提交了其他设置');
+    change.deviceId === 'desktop' && !change.token && submissions.length === 5, '指纹更新意外提交了其他设置');
   Object.assign(cfg, { wireguardEnrollmentToken: '********', wireguardDeviceTokenPresent: false });
   await click('#reloadConfigBtn');
   await visible('#controlPinHint:has-text("邀请码绑定")');

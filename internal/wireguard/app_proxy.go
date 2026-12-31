@@ -11,6 +11,9 @@ import (
 )
 
 type AppProxyConfig struct {
+	// 用户态隧道提供只接受 IP 地址的底层拨号器；域名统一经隧道 DNS 解析。
+	TunnelDial      func(context.Context, string, string) (net.Conn, error)
+	Direct          *DirectRules
 	InterfaceName   string
 	DNSServers      []string
 	SOCKS5Addr      string
@@ -32,9 +35,18 @@ func NewAppProxy(cfg AppProxyConfig) (*AppProxy, error) {
 	if cfg.SOCKS5Addr == "" && cfg.HTTPConnectAddr == "" {
 		return nil, errors.New("at least one application proxy listen address is required")
 	}
-	dial, err := NewInterfaceDialContext(cfg.InterfaceName, cfg.DNSServers...)
+	var dial proxyDialFunc
+	var err error
+	if cfg.TunnelDial != nil {
+		dial, err = routedDialContext(cfg.DNSServers, cfg.TunnelDial, cfg.Direct)
+	} else {
+		dial, err = NewInterfaceDialContext(cfg.InterfaceName, cfg.DNSServers...)
+	}
 	if err != nil {
 		return nil, err
+	}
+	if cfg.Direct != nil {
+		dial = cfg.Direct.wrap(dial, (&net.Dialer{}).DialContext)
 	}
 	result := &AppProxy{socksAddr: cfg.SOCKS5Addr, httpAddr: cfg.HTTPConnectAddr}
 	if cfg.SOCKS5Addr != "" {
@@ -47,10 +59,8 @@ func NewAppProxy(cfg AppProxyConfig) (*AppProxy, error) {
 			return nil, fmt.Errorf("create SOCKS5 proxy: %w", err)
 		}
 	}
-	if cfg.HTTPConnectAddr != "" {
-		if cfg.HTTPConnectAddr == cfg.SOCKS5Addr {
-			return nil, errors.New("SOCKS5 and HTTP proxy addresses must differ")
-		}
+	// proxy.Server 按连接首字节识别协议，相同地址只需绑定一次。
+	if cfg.HTTPConnectAddr != "" && cfg.HTTPConnectAddr != cfg.SOCKS5Addr {
 		result.http, err = proxy.NewServer(proxy.Config{
 			ListenAddr:  cfg.HTTPConnectAddr,
 			DialContext: dial,
@@ -77,7 +87,7 @@ func (p *AppProxy) Start() error {
 	if p.socks != nil {
 		socksListener, err = net.Listen("tcp", p.socksAddr)
 		if err != nil {
-			return fmt.Errorf("listen SOCKS5 proxy on %s: %w", p.socksAddr, err)
+			return fmt.Errorf("无法监听代理 %s，请检查端口是否被其他程序占用或更换端口: %w", p.socksAddr, err)
 		}
 	}
 	if p.http != nil {
@@ -86,7 +96,7 @@ func (p *AppProxy) Start() error {
 			if socksListener != nil {
 				_ = socksListener.Close()
 			}
-			return fmt.Errorf("listen HTTP CONNECT proxy on %s: %w", p.httpAddr, err)
+			return fmt.Errorf("无法监听 HTTP 代理 %s，请检查端口是否被其他程序占用或更换端口: %w", p.httpAddr, err)
 		}
 	}
 	p.socksListener = socksListener

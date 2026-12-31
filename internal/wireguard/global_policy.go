@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+
+	"go4.org/netipx"
 )
 
 // Use the same IP packet size in the native tunnel and OS route backends.
@@ -26,6 +28,9 @@ const (
 )
 
 type GlobalPolicy struct {
+	BypassLAN     bool
+	TunnelIPs     []string
+	Control       string
 	InterfaceName string
 	Endpoint      string
 	IPv4Tunnel    bool
@@ -42,6 +47,9 @@ type RouteSpec struct {
 }
 
 type GlobalPlan struct {
+	BypassLAN     bool
+	TunnelIPs     []netip.Prefix
+	Control       netip.AddrPort
 	InterfaceName string
 	Endpoint      netip.AddrPort
 	Routes        []RouteSpec
@@ -93,6 +101,41 @@ func BuildGlobalPlan(policy GlobalPolicy) (GlobalPlan, error) {
 		}
 		dns = append(dns, address)
 	}
+	var tunnelIPs []netip.Prefix
+	var control netip.AddrPort
+	if policy.BypassLAN {
+		for _, value := range policy.TunnelIPs {
+			value = strings.TrimSpace(value)
+			if value == "" {
+				continue
+			}
+			prefix, err := netip.ParsePrefix(value)
+			if err != nil {
+				addr, parseErr := netip.ParseAddr(value)
+				if parseErr != nil {
+					return GlobalPlan{}, fmt.Errorf("无效的隧道地址 %q", value)
+				}
+				prefix = netip.PrefixFrom(addr, addr.BitLen())
+			}
+			// 客户端会额外追加 0.0.0.0/0，它只用于 WireGuard 的公网流量。
+			if prefix.Addr().Is4() && prefix.Bits() > 0 {
+				tunnelIPs = append(tunnelIPs, prefix.Masked())
+			}
+		}
+		if policy.Control != "" {
+			var err error
+			control, err = netip.ParseAddrPort(policy.Control)
+			// Windows 的全局后端会在安装策略之前解析尚未连接的域名。
+			if runtime.GOOS != "windows" && (err != nil || control.Port() == 0) {
+				return GlobalPlan{}, errors.New("请使用控制连接的实际地址和端口")
+			}
+		}
+		for _, resolver := range dns {
+			if resolver == endpoint.Addr() || resolver == control.Addr() {
+				return GlobalPlan{}, errors.New("隧道 DNS 不能使用需直连的控制地址或 WireGuard 端点")
+			}
+		}
+	}
 	endpointPrefix := netip.PrefixFrom(endpoint.Addr(), endpoint.Addr().BitLen())
 	routes := []RouteSpec{
 		{Prefix: endpointPrefix, EndpointBypass: true},
@@ -104,6 +147,9 @@ func BuildGlobalPlan(policy GlobalPolicy) (GlobalPlan, error) {
 		routes = append(routes, RouteSpec{Prefix: netip.MustParsePrefix("::/0"), Block: true})
 	}
 	return GlobalPlan{
+		BypassLAN:     policy.BypassLAN,
+		TunnelIPs:     tunnelIPs,
+		Control:       control,
 		InterfaceName: name,
 		Endpoint:      endpoint,
 		Routes:        routes,
@@ -111,6 +157,43 @@ func BuildGlobalPlan(policy GlobalPolicy) (GlobalPlan, error) {
 		KillSwitch:    true,
 		MTU:           mtu,
 	}, nil
+}
+
+// 只允许出站访问 RFC1918。控制地址、WireGuard 对端、隧道内网和 DNS
+// 均不参与直连。Windows 和 Linux 的路由与断线保护必须使用相同范围。
+func (p GlobalPlan) directLAN(control netip.Addr) []netip.Prefix {
+	if !p.BypassLAN {
+		return nil
+	}
+	var b netipx.IPSetBuilder
+	for _, prefix := range lanIPv4 {
+		b.AddPrefix(prefix)
+	}
+	for _, prefix := range p.TunnelIPs {
+		b.RemovePrefix(prefix)
+	}
+	for _, dns := range p.DNSServers {
+		b.Remove(dns)
+	}
+	b.Remove(p.Endpoint.Addr())
+	if control.IsValid() {
+		b.Remove(control)
+	}
+	set, err := b.IPSet()
+	if err != nil {
+		return nil
+	}
+	return set.Prefixes()
+}
+
+// 非默认 AllowedIPs 和本机地址已由 WireGuard 网卡安装，避免重复添加。
+func (p GlobalPlan) hasTunnelRoute(prefix netip.Prefix) bool {
+	for _, route := range p.TunnelIPs {
+		if route.Bits() <= prefix.Bits() && route.Contains(prefix.Addr()) {
+			return true
+		}
+	}
+	return false
 }
 
 type NetworkSnapshot interface {

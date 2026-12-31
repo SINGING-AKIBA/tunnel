@@ -775,6 +775,14 @@
       document.getElementById('cfgLogLevel').value = c.logLevel || 'info';
       document.getElementById('cfgWireGuardEnabled').checked = !!c.wireguardEnabled;
       document.getElementById('cfgWireGuardMode').value = c.wireguardMode || 'app-proxy';
+      const policy = c.wireguardProxyPolicy || {};
+      systemProxy.value = policy.system || '';
+      document.getElementById('vpnSocksPort').value = (c.wireguardProxySocks5Addr || '127.0.0.1:10808').split(':').pop();
+      document.getElementById('vpnHTTPPort').value = (c.wireguardProxyHttpAddr || '127.0.0.1:10809').split(':').pop();
+      document.getElementById('vpnLAN').checked = !!policy.bypassLAN;
+      document.getElementById('vpnGlobalLAN').checked = !!policy.globalLAN;
+      document.getElementById('vpnDirect').value = policy.direct || '';
+      showRegion(policy.cnIPv4 || '');
       updateWireGuardModeHint();
       document.getElementById('cfgWireGuardUserID').value = c.wireguardUserId || '';
       document.getElementById('cfgWireGuardDeviceID').value = c.wireguardDeviceId || '';
@@ -908,6 +916,35 @@
   const connectBtn = document.getElementById('connectWireGuardBtn');
   const disconnectBtn = document.getElementById('disconnectWireGuardBtn');
   const modeSelect = document.getElementById('cfgWireGuardMode');
+  const systemProxy = document.getElementById('vpnSystemProxy');
+  let cnRanges = '';
+  const regionStatus = document.getElementById('vpnCNStatus');
+  const importCN = document.getElementById('vpnImportCN');
+  const removeCN = document.getElementById('vpnRemoveCN');
+  function showRegion(value) {
+    cnRanges = value;
+    regionStatus.textContent = value ? '已选 ' + value.trim().split(/\s+/).length + ' 个 CN 网段' : '未选择地区直连';
+    removeCN.hidden = !value;
+    importCN.textContent = value ? '更新地区规则' : '导入中国大陆 IPv4 直连规则';
+  }
+  removeCN.addEventListener('click', () => showRegion(''));
+  importCN.addEventListener('click', async () => {
+    const baseline = configBaseline;
+    importCN.disabled = removeCN.disabled = true;
+    regionStatus.textContent = '正在读取 APNIC 分配表…';
+    try {
+      const result = await A.api('/api/wireguard/region', {method:'POST', headers:{'X-Tunnel-Region':'CN'}});
+      if (configBaseline !== baseline) return;
+      const ranges = result.ranges;
+      if (window.confirm('将 ' + ranges.length + ' 个 CN 网段加入直连列表。匹配的连接将绕过 VPN，自定义规则保持不变。确认加入？')) {
+        showRegion(ranges.join('\n'));
+      } else showRegion(cnRanges);
+    } catch (err) {
+      if (!handleAuthError(err) && configBaseline === baseline) regionStatus.textContent = err.message;
+    } finally {
+      importCN.disabled = removeCN.disabled = false;
+    }
+  });
   const inviteField = document.getElementById('cfgWireGuardEnrollmentToken');
   const addressField = document.getElementById('cfgQuickServerAddr');
   const portField = document.getElementById('cfgQuickServerPort');
@@ -918,6 +955,7 @@
     document.getElementById('vpnServerFields').hidden = !show;
     document.getElementById('vpnInviteFields').hidden = !show;
     document.getElementById('wireguardModeHint').hidden = !show;
+    document.getElementById('vpnProxySettings').hidden = !show;
     document.getElementById('vpnSubtitle').hidden = !show;
     connectBtn.hidden = !show;
     editVPN.setAttribute('aria-expanded', String(show));
@@ -934,7 +972,35 @@
   });
 
   function confirmWindowsGlobal() {
-    return window.confirm('开启全局代理会影响整台电脑，可能中断远程桌面和局域网连接。握手后会阻止隧道外的普通流量和 IPv6。启用自动连接后，下次启动客户端会再次尝试连接。确认开启？');
+    const lan = document.getElementById('vpnGlobalLAN').checked ? '已允许直连局域网 IPv4。' : '';
+    return window.confirm('开启全局代理会影响整台电脑，可能中断远程桌面和局域网连接。' + lan + '握手后会阻止隧道外的普通流量和 IPv6。启用自动连接后，下次启动客户端会再次尝试连接。确认开启？');
+  }
+
+  function proxyChanges(enabled) {
+    const global = modeSelect.value === 'global';
+    const policy = { ...(configBaseline.wireguardProxyPolicy || {}) };
+    if (global) {
+      policy.globalLAN = document.getElementById('vpnGlobalLAN').checked;
+      return { wireguardProxyPolicy: policy };
+    }
+    const address = id => {
+      const field = document.getElementById(id);
+      const port = Number(field.value);
+      if (!Number.isInteger(port) || port < 1 || port > 65535 || port === configBaseline.dashboardPort) {
+        document.getElementById('vpnProxyAdvanced').open = true;
+        guide.ensure(field, false, '请填写 1 到 65535 的代理端口，并避开面板端口。');
+      }
+      return '127.0.0.1:' + port;
+    };
+    const socks = address('vpnSocksPort'), http = address('vpnHTTPPort');
+    policy.system = systemProxy.value;
+    policy.bypassLAN = document.getElementById('vpnLAN').checked;
+    policy.direct = document.getElementById('vpnDirect').value.trim();
+    policy.cnIPv4 = cnRanges;
+    const replace = !!(enabled && policy.system && capabilities.systemProxy?.active);
+    if (replace && !window.confirm('检测到当前系统已启用代理或自动检测。允许 Tunnel 在本次连接期间临时接管吗？断开时将恢复原设置。若其他程序已修改代理，将保留新的设置。')) return null;
+    return { wireguardProxySocks5Addr: socks, wireguardProxyHttpAddr: http,
+      wireguardProxyPolicy: policy, confirmReplaceProxy: replace };
   }
 
   function wireGuardDNSServers() {
@@ -950,8 +1016,10 @@
     if (global && !confirmWindowsGlobal()) return;
     A.btnLoading(btn, true);
     try {
+      const proxy = proxyChanges(enabled && configBaseline.wireguardAutoConnect);
+      if (!proxy) return;
       await saveConnection({
-        wireguardEnabled: enabled, wireguardMode: modeSelect.value, confirmWindowsGlobal: global,
+        ...proxy, wireguardEnabled: enabled, wireguardMode: modeSelect.value, confirmWindowsGlobal: global,
         wireguardAutoConnect: enabled && configBaseline.wireguardAutoConnect,
         wireguardInterface: value('Interface'), wireguardPrivateKeyPath: value('PrivateKeyPath'),
         wireguardServerKey: value('ServerKey'), wireguardEndpoint: value('Endpoint'),
@@ -1123,7 +1191,7 @@
     wireguardStatusBody.innerHTML =
       '<table class="ui-table"><tbody>' +
       '<tr><td>状态</td><td><span class="badge ' + meta[1] + '">' + meta[0] + '</span></td></tr>' +
-      '<tr><td>接口</td><td class="mono">' + A.escapeHtml(status.interface || '—') + '</td></tr>' +
+      '<tr><td>接口</td><td class="mono">' + (status.userspace ? '用户态 WireGuard' : A.escapeHtml(status.interface || '—')) + '</td></tr>' +
       '<tr><td>代理模式</td><td>' + (status.mode === 'global' ? '全局代理' : '应用代理') + '</td></tr>' +
       (status.mode === 'app-proxy' && state === 'connected' ? '<tr><td>SOCKS5</td><td class="mono">' + A.escapeHtml(status.proxySocks5 || '127.0.0.1:10808') + '</td></tr><tr><td>HTTP CONNECT</td><td class="mono">' + A.escapeHtml(status.proxyHttp || '127.0.0.1:10809') + '</td></tr>' : '') +
       '<tr><td>服务端 endpoint</td><td class="mono">' + A.escapeHtml(status.endpoint || '—') + '</td></tr>' +
@@ -1134,15 +1202,37 @@
       '</tbody></table>';
   }
 
+  function needsVPNAdmin() {
+    return modeSelect.value === 'global' && !!capabilities.globalNeedsElevation;
+  }
+
   function updateWireGuardModeHint() {
     const mode = document.getElementById('cfgWireGuardMode')?.value || 'app-proxy';
     const hint = document.getElementById('wireguardModeHint');
     if (!hint) return;
+    document.getElementById('appProxySettings').hidden = mode === 'global';
+    document.getElementById('globalProxySettings').hidden = mode !== 'global';
+    const note = document.getElementById('vpnPlatform');
+    const admin = needsVPNAdmin();
+    document.getElementById('elevateVPN').hidden = !(admin && capabilities.canElevate);
+    note.hidden = !admin;
+    if (admin) note.textContent = capabilities.platform === 'windows'
+      ? capabilities.canElevate ? '全局模式需要 Windows 管理员权限。重启会暂时中断服务分享，未保存的输入会丢失。'
+        : '全局模式需要 Windows 管理员权限，请双击完整安装包中的 run-client-as-admin.cmd。'
+      : '全局模式需要管理员或 root 权限。应用代理可直接使用。';
+    connectBtn.disabled = vpnBusy || admin || !configLoaded;
+    const desktop = capabilities.systemProxy;
+    for (const opt of systemProxy.options) opt.disabled = !!opt.value && !desktop?.supported;
+    const proxyHint = document.getElementById('vpnProxyHint');
+    proxyHint.textContent = !desktop?.supported ? '当前桌面无法自动设置系统代理，可手动指定应用代理。'
+      : (desktop.active ? '已检测到系统代理或自动检测。' : '') +
+        (systemProxy.value ? '握手和本地监听成功后启用，断开时恢复。仅影响遵循系统代理的应用。'
+        : '保留系统现有设置，例如 v2rayN。');
     hint.textContent = mode === 'global'
       ? capabilities.platform === 'windows'
         ? 'Windows 全局模式为试用功能。IPv4 和 DNS 通过 VPN，阻止 IPv6 和隧道外的普通流量，局域网服务可能中断。断开 VPN 或退出客户端后恢复原网络。'
         : '全局代理会把电脑的 IPv4 流量经 VPN 转发，并启用 Kill Switch。切换网络前请先断开 VPN。'
-      : '只有单独设置代理的应用会通过服务器联网。请确认该应用支持 SOCKS5 或 HTTP CONNECT。';
+      : '应用代理无需管理员权限或虚拟网卡。可设置系统代理，也可在应用中单独配置。';
   }
 
   async function loadWireGuardCapabilities() {
@@ -1157,24 +1247,16 @@
       if (!supported && document.getElementById('cfgWireGuardMode').value === 'global') {
         document.getElementById('cfgWireGuardMode').value = 'app-proxy';
       }
-      updateWireGuardModeHint();
-      const note = document.getElementById('vpnPlatform');
-      document.getElementById('elevateVPN').hidden = !(capabilities.needsElevation && capabilities.canElevate);
-      note.hidden = !capabilities.needsElevation;
-      if (capabilities.needsElevation) {
-        note.textContent = capabilities.canElevate
-          ? '创建 VPN 网卡需要 Windows 管理员权限。重启会暂时中断服务分享，未保存的输入会丢失。'
-          : '创建 VPN 网卡需要 Windows 管理员权限。请先退出客户端，再以管理员身份运行原程序，或双击完整安装包中的 run-client-as-admin.cmd。';
-      }
     } catch (_) {
       option.disabled = true;
       modeSelect.value = 'app-proxy';
       option.textContent = '全局代理（当前平台暂不支持）';
     }
-    connectBtn.disabled = vpnBusy || !!capabilities.needsElevation;
+    updateWireGuardModeHint();
   }
 
   document.getElementById('cfgWireGuardMode').addEventListener('change', updateWireGuardModeHint);
+  systemProxy.addEventListener('change', updateWireGuardModeHint);
   document.getElementById('elevateVPN').addEventListener('click', async (event) => {
     if (!capabilities.canElevate || !window.confirm('重启会短暂中断当前服务分享，未保存的输入会丢失。确认以管理员身份重启？')) return;
     const button = event.currentTarget;
@@ -1228,7 +1310,7 @@
     const global = vpn.mode === 'global';
     const pending = vpn.state === 'pending';
     const showAddresses = ready && !global;
-    checkBox.hidden = !ready || capabilities.platform !== 'windows';
+    checkBox.hidden = !ready;
     if ((checkBox.hidden || checkedMode !== vpn.mode) && checkResult.textContent) {
       ++checkRequest;
       checkBtn.disabled = false;
@@ -1241,14 +1323,16 @@
     document.getElementById('proxyAddresses').hidden = !showAddresses;
     document.getElementById('socksAddress').textContent = showAddresses ? vpn.proxySocks5 : '';
     document.getElementById('httpAddress').textContent = showAddresses ? vpn.proxyHttp : '';
-    document.getElementById('vpnNextTitle').textContent = ready && global ? '2　验证全局代理' : '2　在应用里设置代理';
+    document.getElementById('vpnNextTitle').textContent = ready && global ? '2　验证全局代理'
+      : ready && vpn.systemProxy ? '2　验证系统代理' : '2　在应用里设置代理';
     next.textContent = !ready ? '连接成功后，这里会显示下一步。'
       : global ? 'IPv4 全局代理已开启。请验证网页访问，并检查系统和浏览器是否仍在使用其他代理。切换网络前先断开 VPN。'
+      : vpn.systemProxy ? '已设置' + (vpn.systemProxy === 'pac' ? ' PAC 自动分流' : '系统代理') + '。可使用遵循系统代理的浏览器验证。其他应用可手动使用以下端口。'
       : '打开应用的「网络」或「代理」设置，选择手动代理。下面两种任选一种。若地址和端口分开填写，冒号后面的数字就是端口。';
     const autoConnect = vpn.autoConnect ?? configBaseline.wireguardAutoConnect;
     const canStopRetry = autoConnect && (server.enrolled || vpn.state === 'error');
     disconnectBtn.hidden = !vpn.cleanupPending && !canStopRetry && !['connecting', 'reconnecting', 'connected'].includes(vpn.state);
-    connectBtn.disabled = !!capabilities.needsElevation || vpnBusy || !configLoaded;
+    connectBtn.disabled = needsVPNAdmin() || vpnBusy || !configLoaded;
     if (vpnBusy) return;
     if (!ready) editingVPN = false;
     editVPN.hidden = !ready;
@@ -1264,7 +1348,8 @@
       ? '已注册，等待管理员批准。客户端每 30 秒自动重试，无需再次扫码。'
       : '已注册，等待管理员批准。为保持服务分享在线，批准后请再次点击连接。';
     else if (failedChange) text = '当前仍使用' + (global ? '全局代理' : '应用代理') + '。' + vpn.lastError;
-    else if (ready) text = global ? 'VPN 已握手，全局 IPv4 代理已开启。' : 'VPN 已握手。请继续设置应用，其他应用的网络不会改变。';
+    else if (ready) text = global ? 'VPN 已握手，全局 IPv4 代理已开启。' : vpn.systemProxy
+      ? 'VPN 已握手，系统代理已设置。' : 'VPN 已握手。请继续设置应用，其他应用的网络不会改变。';
     else if (vpn.state === 'reconnecting') text = vpn.lastError || '正在等待 VPN 重新握手。';
     else if (waiting && reason) text = guide.connectionIssue(reason);
     else if (vpn.state === 'error' && vpn.lastError) text = guide.connectionIssue(vpn.lastError);
@@ -1356,11 +1441,13 @@
       }
       const global = mode === 'global' && capabilities.platform === 'windows';
       if (global && !confirmWindowsGlobal()) return;
+      const proxy = proxyChanges(true);
+      if (!proxy) return;
       vpnBusy = true;
       A.btnLoading(connectBtn, true);
       guide.feedback('wireguardConnectHint', '正在提交连接设置…');
       const changes = {
-        ...address, wireguardMode: mode, wireguardEnabled: true, wireguardAutoConnect: true,
+        ...address, ...proxy, wireguardMode: mode, wireguardEnabled: true, wireguardAutoConnect: true,
         confirmWindowsGlobal: global, wireguardDnsServers: wireGuardDNSServers(),
       };
       if (invitation) {

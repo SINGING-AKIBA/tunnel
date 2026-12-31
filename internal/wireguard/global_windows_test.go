@@ -91,6 +91,35 @@ func TestWindowsGlobalRulesRestrictByProcessAndPort(t *testing.T) {
 	}
 }
 
+func TestWindowsGlobalBypassLAN(t *testing.T) {
+	p := lanTestPlan(t)
+	prefixes, err := windowsGlobalPrefixes(p, p.Control)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for raw, want := range map[string]bool{
+		"192.168.1.34": false, "10.0.0.9": false, "172.18.99.99": false,
+		"192.168.1.80": false, "192.168.1.81": false,
+		"10.240.0.1": true, "172.18.22.42": true, "192.168.1.1": true, "1.1.1.1": true,
+	} {
+		addr := netip.MustParseAddr(raw)
+		if got := slices.ContainsFunc(prefixes, func(prefix netip.Prefix) bool { return prefix.Contains(addr) }); got != want {
+			t.Errorf("VPN route for %s = %v", raw, got)
+		}
+	}
+	var direct []netip.Prefix
+	for _, rule := range windowsGlobalRules(77, "test.exe", p, p.Control) {
+		if rule.Name != "Tunnel LAN" {
+			continue
+		}
+		if rule.Layer != wf.LayerALEAuthConnectV4 || rule.Action != wf.ActionPermit || rule.Weight >= 30 || len(rule.Conditions) != 1 || rule.Conditions[0].Field != wf.FieldIPRemoteAddress {
+			t.Fatal("invalid LAN filter", rule)
+		}
+		direct = append(direct, rule.Conditions[0].Value.(netip.Prefix))
+	}
+	checkLANPrefixes(t, direct)
+}
+
 // Opt in to checking the installed Windows WFP schema. This only enumerates
 // field metadata and does not create any filters, adapters or routes.
 func TestWindowsGlobalWFPFields(t *testing.T) {

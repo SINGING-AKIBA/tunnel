@@ -24,6 +24,7 @@ import (
 	"tunnel/internal/config"
 	"tunnel/internal/log"
 	"tunnel/internal/msg"
+	"tunnel/internal/systemproxy"
 	"tunnel/internal/util"
 	"tunnel/internal/wireguard"
 )
@@ -91,6 +92,7 @@ func (d *Dashboard) routes() {
 	d.mux.HandleFunc("/api/diagnostics", d.auth(d.handleDiagnostics))
 	d.mux.HandleFunc("/api/wireguard/status", d.auth(d.handleWireGuardStatus))
 	d.mux.HandleFunc("/api/wireguard/check", d.auth(d.handleWireGuardCheck))
+	d.mux.HandleFunc("/api/wireguard/region", d.auth(d.handleProxyRegion))
 	d.mux.HandleFunc("/api/wireguard/capabilities", d.auth(d.handleWireGuardCapabilities))
 	d.mux.HandleFunc("/api/wireguard/connect", d.auth(d.handleWireGuardConnect))
 	d.mux.HandleFunc("/api/wireguard/keygen", d.auth(d.handleWireGuardKeygen))
@@ -579,11 +581,14 @@ func (d *Dashboard) handleWireGuardCapabilities(w http.ResponseWriter, r *http.R
 	if wireguard.SupportsGlobalMode() {
 		modes = append(modes, "global")
 	}
+	desktop, _ := systemproxy.Inspect()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"platform":       runtime.GOOS,
-		"needsElevation": runtime.GOOS == "windows" && !hasAdminPrivileges(),
-		"canElevate":     d.canElevate(),
-		"supportedModes": modes,
+		"platform":             runtime.GOOS,
+		"needsElevation":       false,
+		"globalNeedsElevation": wireguard.SupportsGlobalMode() && !hasAdminPrivileges(),
+		"systemProxy":          desktop,
+		"canElevate":           d.canElevate(),
+		"supportedModes":       modes,
 	})
 }
 
@@ -739,35 +744,37 @@ func (d *Dashboard) handleReload(w http.ResponseWriter, r *http.Request) {
 }
 
 type clientSettingsInput struct {
-	WireGuardServerFingerprint string   `json:"wireguardServerFingerprint"`
-	ServerAddr                 string   `json:"serverAddr"`
-	ServerPort                 int      `json:"serverPort"`
-	Token                      string   `json:"token"`
-	DashboardPort              int      `json:"dashboardPort"`
-	DashboardUser              string   `json:"dashboardUser"`
-	DashboardPwd               string   `json:"dashboardPwd"`
-	LogLevel                   string   `json:"logLevel"`
-	WireGuardEnabled           bool     `json:"wireguardEnabled"`
-	WireGuardMode              string   `json:"wireguardMode"`
-	ConfirmWindowsGlobal       bool     `json:"confirmWindowsGlobal"`
-	WireGuardProxySOCKS5Addr   string   `json:"wireguardProxySocks5Addr"`
-	WireGuardProxyHTTPAddr     string   `json:"wireguardProxyHttpAddr"`
-	WireGuardDNSServers        []string `json:"wireguardDnsServers"`
-	WireGuardKillSwitch        bool     `json:"wireguardKillSwitch"`
-	WireGuardIPv6Policy        string   `json:"wireguardIpv6Policy"`
-	WireGuardInterface         string   `json:"wireguardInterface"`
-	WireGuardPrivateKeyPath    string   `json:"wireguardPrivateKeyPath"`
-	WireGuardServerKey         string   `json:"wireguardServerKey"`
-	WireGuardEndpoint          string   `json:"wireguardEndpoint"`
-	WireGuardAllowedIPs        []string `json:"wireguardAllowedIps"`
-	WireGuardAddress4          string   `json:"wireguardAddress4"`
-	WireGuardAddress6          string   `json:"wireguardAddress6"`
-	WireGuardListenPort        int      `json:"wireguardListenPort"`
-	WireGuardKeepaliveSeconds  int      `json:"wireguardKeepaliveSeconds"`
-	WireGuardEnrollmentToken   string   `json:"wireguardEnrollmentToken"`
-	WireGuardUserID            string   `json:"wireguardUserId"`
-	WireGuardDeviceID          string   `json:"wireguardDeviceId"`
-	WireGuardAutoConnect       bool     `json:"wireguardAutoConnect"`
+	WireGuardServerFingerprint string              `json:"wireguardServerFingerprint"`
+	ServerAddr                 string              `json:"serverAddr"`
+	ServerPort                 int                 `json:"serverPort"`
+	Token                      string              `json:"token"`
+	DashboardPort              int                 `json:"dashboardPort"`
+	DashboardUser              string              `json:"dashboardUser"`
+	DashboardPwd               string              `json:"dashboardPwd"`
+	LogLevel                   string              `json:"logLevel"`
+	WireGuardEnabled           bool                `json:"wireguardEnabled"`
+	WireGuardMode              string              `json:"wireguardMode"`
+	ConfirmWindowsGlobal       bool                `json:"confirmWindowsGlobal"`
+	WireGuardProxySOCKS5Addr   string              `json:"wireguardProxySocks5Addr"`
+	WireGuardProxyHTTPAddr     string              `json:"wireguardProxyHttpAddr"`
+	WireGuardProxyPolicy       *config.ProxyPolicy `json:"wireguardProxyPolicy"`
+	ConfirmReplaceProxy        bool                `json:"confirmReplaceProxy"`
+	WireGuardDNSServers        []string            `json:"wireguardDnsServers"`
+	WireGuardKillSwitch        bool                `json:"wireguardKillSwitch"`
+	WireGuardIPv6Policy        string              `json:"wireguardIpv6Policy"`
+	WireGuardInterface         string              `json:"wireguardInterface"`
+	WireGuardPrivateKeyPath    string              `json:"wireguardPrivateKeyPath"`
+	WireGuardServerKey         string              `json:"wireguardServerKey"`
+	WireGuardEndpoint          string              `json:"wireguardEndpoint"`
+	WireGuardAllowedIPs        []string            `json:"wireguardAllowedIps"`
+	WireGuardAddress4          string              `json:"wireguardAddress4"`
+	WireGuardAddress6          string              `json:"wireguardAddress6"`
+	WireGuardListenPort        int                 `json:"wireguardListenPort"`
+	WireGuardKeepaliveSeconds  int                 `json:"wireguardKeepaliveSeconds"`
+	WireGuardEnrollmentToken   string              `json:"wireguardEnrollmentToken"`
+	WireGuardUserID            string              `json:"wireguardUserId"`
+	WireGuardDeviceID          string              `json:"wireguardDeviceId"`
+	WireGuardAutoConnect       bool                `json:"wireguardAutoConnect"`
 }
 
 func clientConnectionSettingsChanged(before, after config.ClientConfig) bool {
@@ -780,6 +787,7 @@ func clientConnectionSettingsChanged(before, after config.ClientConfig) bool {
 		before.WireGuardWindowsGlobalConfirmed != after.WireGuardWindowsGlobalConfirmed ||
 		before.WireGuardProxySOCKS5Addr != after.WireGuardProxySOCKS5Addr ||
 		before.WireGuardProxyHTTPAddr != after.WireGuardProxyHTTPAddr ||
+		before.WireGuardProxyPolicy != after.WireGuardProxyPolicy ||
 		before.WireGuardKillSwitch != after.WireGuardKillSwitch ||
 		before.WireGuardIPv6Policy != after.WireGuardIPv6Policy ||
 		!slices.Equal(before.WireGuardDNSServers, after.WireGuardDNSServers) ||
@@ -910,6 +918,18 @@ func updateClientSettings(store *config.Store[config.ClientConfig], baseline, in
 		}
 		if incoming.WireGuardProxyHTTPAddr != baseline.WireGuardProxyHTTPAddr && strings.TrimSpace(incoming.WireGuardProxyHTTPAddr) != "" {
 			cfg.WireGuardProxyHTTPAddr = strings.TrimSpace(incoming.WireGuardProxyHTTPAddr)
+		}
+		if policy := incoming.WireGuardProxyPolicy; policy != nil && (baseline.WireGuardProxyPolicy == nil || *baseline.WireGuardProxyPolicy != *policy) {
+			cfg.WireGuardProxyPolicy = *policy
+		}
+		if cfg.WireGuardProxyPolicy != before.WireGuardProxyPolicy ||
+			cfg.WireGuardProxyHTTPAddr != before.WireGuardProxyHTTPAddr ||
+			cfg.WireGuardProxySOCKS5Addr != before.WireGuardProxySOCKS5Addr {
+			if _, e := validateProxySettings(*cfg); e != nil {
+				*cfg = before
+				validationErr = e
+				return
+			}
 		}
 		if incoming.WireGuardInterface != baseline.WireGuardInterface {
 			cfg.WireGuardInterface = strings.TrimSpace(incoming.WireGuardInterface)
@@ -1043,6 +1063,10 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 			DashboardUser: current.DashboardUser, DashboardPwd: current.DashboardPwd,
 			LogLevel:                  current.LogLevel,
 			WireGuardEnabled:          current.WireGuardEnabled,
+			WireGuardMode:             current.WireGuardMode,
+			WireGuardProxyHTTPAddr:    current.WireGuardProxyHTTPAddr,
+			WireGuardProxySOCKS5Addr:  current.WireGuardProxySOCKS5Addr,
+			WireGuardProxyPolicy:      &current.WireGuardProxyPolicy,
 			WireGuardDNSServers:       current.WireGuardDNSServers,
 			WireGuardInterface:        current.WireGuardInterface,
 			WireGuardPrivateKeyPath:   current.WireGuardPrivateKeyPath,
@@ -1107,7 +1131,7 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 		// 这样并发保存隧道时，配置更新不会覆盖刚写入的隧道列表。
 		before := d.client.Config()
 		needRestart, err := updateClientSettings(d.client.store, baseline, incoming)
-		if errors.Is(err, errInvalidTunnelDNS) {
+		if errors.Is(err, errInvalidTunnelDNS) || errors.Is(err, errProxySettings) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
@@ -1120,6 +1144,13 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		after := d.client.Config()
+		if incoming.ConfirmReplaceProxy && incoming.WireGuardProxyPolicy != nil && incoming.WireGuardMode == "app-proxy" &&
+			after.WireGuardEnabled && after.WireGuardMode == "app-proxy" && after.WireGuardProxyPolicy.System != "" &&
+			after.WireGuardProxyPolicy == *incoming.WireGuardProxyPolicy && incoming.WireGuardProxyHTTPAddr == after.WireGuardProxyHTTPAddr {
+			d.client.wireguardMu.Lock()
+			d.client.proxyConsent = &proxyConsent{mode: after.WireGuardProxyPolicy.System, target: after.WireGuardProxyHTTPAddr, until: time.Now().Add(time.Minute)}
+			d.client.wireguardMu.Unlock()
+		}
 		access := after
 		if addr, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr); ok {
 			access.DashboardPort = addr.Port

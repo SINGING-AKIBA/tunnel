@@ -131,10 +131,11 @@ func packClient(projectRoot, outDir, arch, version string, windowsOnly bool) {
 		report(out)
 	}
 
-	fmt.Println("  Windows  双击 exe 即可（WireGuard 需管理员权限创建虚拟网卡；wintun.dll 已附带，勿与 exe 分开）")
-	fmt.Println("  macOS    拷到 Mac 后双击（首次可能需右键→打开，未签名会被 Gatekeeper 拦截）")
+	fmt.Println("  应用代理使用用户态 WireGuard，无需管理员权限或虚拟网卡")
+	fmt.Println("  Windows  双击 exe 启动。全局 IPv4 需要管理员权限和同目录的 wintun.dll")
+	fmt.Println("  macOS    双击 .app 启动应用代理，未签名的应用可能被 Gatekeeper 拦截")
 	fmt.Println("           从 Windows 传输请用 zip/tar，Compress-Archive 会丢掉可执行权限")
-	fmt.Println("  Linux    chmod +x 后运行；面板地址在启动横幅里（无头场景加 -desktop 会拉浏览器）")
+	fmt.Println("  Linux    赋予可执行权限后运行，桌面模式加 -desktop。全局 IPv4 需要 root 权限")
 }
 
 // packServer 打包服务端产物。

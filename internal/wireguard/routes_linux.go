@@ -12,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/vishvananda/netlink"
+	"go4.org/netipx"
 )
 
 type LinuxRouteBackend struct {
@@ -24,7 +25,7 @@ func NewLinuxRouteBackend() *LinuxRouteBackend {
 
 // ApplyRoutes changes only kernel routes. DNS and Kill Switch are intentionally
 // separate backends and must be composed before enabling global mode.
-func (b *LinuxRouteBackend) ApplyRoutes(ctx context.Context, plan GlobalPlan) (NetworkSnapshot, error) {
+func (b *LinuxRouteBackend) ApplyRoutes(ctx context.Context, plan GlobalPlan) (snapshot NetworkSnapshot, result error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -34,8 +35,20 @@ func (b *LinuxRouteBackend) ApplyRoutes(ctx context.Context, plan GlobalPlan) (N
 	if err != nil {
 		return nil, fmt.Errorf("find global route interface %q: %w", plan.InterfaceName, err)
 	}
-	added := make([]netlink.Route, 0, len(plan.Routes))
-	for _, spec := range plan.Routes {
+	specs, err := linuxGlobalRouteSpecs(plan)
+	if err != nil {
+		return nil, err
+	}
+	added := &linuxRouteSnapshot{routes: make([]netlink.Route, 0, len(specs))}
+	defer func() {
+		if result != nil {
+			if err := added.Restore(context.Background()); err != nil {
+				snapshot = added
+				result = errors.Join(result, err)
+			}
+		}
+	}()
+	for _, spec := range specs {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -49,9 +62,42 @@ func (b *LinuxRouteBackend) ApplyRoutes(ctx context.Context, plan GlobalPlan) (N
 			}
 			return nil, fmt.Errorf("add global route %s: %w", spec.Prefix, err)
 		}
-		added = append(added, route)
+		added.routes = append(added.routes, route)
 	}
-	return &linuxRouteSnapshot{routes: added}, nil
+	return added, nil
+}
+
+// 拆分全局 IPv4 默认路由。局域网沿用原路由，隧道内网和 DNS 留在 VPN。
+func linuxGlobalRouteSpecs(p GlobalPlan) ([]RouteSpec, error) {
+	if !p.BypassLAN {
+		return p.Routes, nil
+	}
+	var specs []RouteSpec
+	for _, spec := range p.Routes {
+		if spec.Block || spec.EndpointBypass || !spec.Prefix.Addr().Is4() || spec.Prefix.Bits() != 0 {
+			specs = append(specs, spec)
+			continue
+		}
+		var b netipx.IPSetBuilder
+		b.AddPrefix(spec.Prefix)
+		for _, prefix := range p.directLAN(p.Control.Addr()) {
+			b.RemovePrefix(prefix)
+		}
+		b.Remove(p.Endpoint.Addr())
+		if p.Control.IsValid() {
+			b.Remove(p.Control.Addr())
+		}
+		routes, err := b.IPSet()
+		if err != nil {
+			return nil, err
+		}
+		for _, prefix := range routes.Prefixes() {
+			if !p.hasTunnelRoute(prefix) {
+				specs = append(specs, RouteSpec{Prefix: prefix})
+			}
+		}
+	}
+	return specs, nil
 }
 
 type linuxRouteSnapshot struct {
@@ -66,6 +112,7 @@ func (s *linuxRouteSnapshot) Restore(ctx context.Context) error {
 		if err := netlink.RouteDel(&s.routes[i]); err != nil && !errors.Is(err, syscall.ESRCH) {
 			return err
 		}
+		s.routes = s.routes[:i]
 	}
 	return nil
 }

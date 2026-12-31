@@ -1,7 +1,7 @@
 # 部署文档
 
-Tunnel 是 Go 实现的内网穿透与 WireGuard VPN 工具。核心控制面为单二进制部署；
-WireGuard 数据面使用官方 WireGuard Go 库、平台 TUN 驱动和 Linux netlink/nftables 依赖。
+Tunnel 是 Go 实现的内网穿透与 WireGuard VPN 工具。核心控制面采用单二进制部署。
+应用代理在用户态运行 WireGuard。全局模式使用 Windows 的 Wintun 或 Linux 内核 WireGuard，Linux 服务端还使用 netlink 和 nftables。
 无需数据库或额外常驻运行时。
 
 - 服务端 `tunnel-server` 部署在有公网地址的机器上。控制和工作连接共用 TCP 接入端口（默认 7000）。外部访客使用的端口、域名入口、WireGuard UDP 和公网诊断 HTTPS 按实际用途另外放行。
@@ -20,7 +20,7 @@ WireGuard 数据面使用官方 WireGuard Go 库、平台 TUN 驱动和 Linux ne
 在开发机上交叉编译，产物全在 `dist/`（已被 git 忽略）：
 
 ```bash
-go run ./tools/pack                      # 旧版桌面壳和 Linux 服务端（非完整 WireGuard 发布包）
+go run ./tools/pack                      # 桌面客户端和 Linux 服务端，不生成完整压缩包
 go run ./tools/pack -target server       # 只出 Linux 服务端
 go run ./tools/pack -arch arm64          # 只出 macOS Apple Silicon 客户端
 go run ./tools/pack -out build -version 1.1.0
@@ -35,6 +35,7 @@ go run ./tools/pack -out build -version 1.1.0
 | `TunnelClient-windows-amd64.exe` | Windows 客户端，免安装，默认桌面模式 |
 | `TunnelClient-macos-arm64.app` | macOS 客户端（Apple Silicon） |
 | `TunnelClient-macos-amd64.app` | macOS 客户端（Intel） |
+| `tunnel-client-linux-amd64`、`tunnel-client-linux-arm64` | Linux 客户端，桌面启动时添加 `-desktop` |
 
 服务端产物已带 `-s -w` 去符号，客户端额外用 `-H=windowsgui` 隐藏控制台窗口。
 macOS 的 `.app` 从 Windows 传输请用 zip/tar，`Compress-Archive` 会丢掉可执行权限。
@@ -45,9 +46,7 @@ macOS 的 `.app` 从 Windows 传输请用 zip/tar，`Compress-Archive` 会丢掉
 VERSION=dev bash ./tools/package-native-clients.sh
 ```
 
-该脚本生成 Linux、Windows amd64 和 macOS arm64 完整包；Windows 包含校验过的 Wintun DLL 与 UAC 启动器，
-Linux 包含 CAP_NET_ADMIN 安装脚本与 systemd unit，macOS 包含管理员授权启动/停止脚本。
-日常测试和分发应使用这些 `tunnel-*.tar.gz / .zip` 原生包，不要把上面的旧版单文件 exe 当作完整 VPN 安装包。
+该脚本生成 Linux、Windows amd64 和 macOS arm64 完整包。Windows 包含校验过的 Wintun DLL 与 UAC 启动器，Linux 包含网络权限安装脚本与 systemd unit，macOS 提供普通用户启动脚本。推荐分发这些包含用户指南的压缩包。日常使用应用代理无需执行授权脚本。
 
 ---
 
@@ -247,7 +246,7 @@ journalctl -u tunnel-server -n 50 --no-pager
 1. 打开服务端「WireGuard 设备 → 服务端自检」，核对 IPv4 转发、出口网卡和 NAT。应用代理与全局模式共用这个出口。若网页已可访问，无需为默认丢弃警告重复添加规则。
 2. 启用托管 NAT 后，打开「应用端口放行」查看识别到的防火墙和 VPN 地址池。首次打开未配置的 Linux 服务端时，页面会预填 TCP 80（HTTP）、443（HTTPS）和客户端默认 DNS，UDP 端口留空。已有策略会显示原值和网页访问缺项。需要补齐时点「填入网页访问设置」，原有端口和自定义 DNS 都会保留。例如仅有 TCP 10002 时，补齐后预览会显示 `80,443,10002`。10002 仅为业务端口示例，普通网页访问无需添加。
 3. 打开页面或填入建议值不会修改防火墙。只需 HTTPS 时可不填 TCP 80。核对隧道 DNS 与客户端一致且从服务器可达，再点「预览并放行」，检查网卡、出口、地址池、端口和 DNS 后确认。DNS 仅向指定公网 IPv4 地址放行 UDP/TCP 53 及已建立连接的回程。此授权适用于对应地址池中的已授权设备。
-4. 在 Windows 客户端点「通过 VPN 检测微软 HTTPS」，再用实际应用打开页面。应用代理需在该应用中设置代理，全局模式可用无代理的浏览器验证。若网页仍不可用，确认实际 DNS 在服务器网络中可达，并检查云侧出站及其他防火墙规则。
+4. 在客户端点「通过 VPN 检测微软 HTTPS」，再用实际应用打开页面。应用代理可在目标应用中手动配置，或用遵循系统代理的浏览器验证自动设置或 PAC。全局模式可用无代理的浏览器验证。若网页仍不可用，确认实际 DNS 在服务器网络中可达，并检查云侧出站及其他防火墙规则。
 
 应用代理代为解析域名时，按「隧道 DNS」的配置顺序尝试。每台上游最多等待 1.5 秒，UDP 答复被截断时在同一时限内向该上游重试 TCP。故障上游在接下来 30 秒内排到其他解析器之后，期满后随下一次查询按原顺序重试。域名不存在不会触发切换。若所有上游均失败，客户端返回解析错误，不改用本机 DNS。此策略也用于面板的 HTTPS 检测。全局模式下普通应用的 DNS 切换由操作系统负责。
 
@@ -391,17 +390,27 @@ stream {
 
 ## 三、部署客户端
 
+### 应用代理与桌面设置
+
+应用代理默认在用户态运行，无需管理员权限或虚拟网卡。客户端只在本机监听 TCP，默认 SOCKS5 地址为 `127.0.0.1:10808`，HTTP 代理地址为 `127.0.0.1:10809`，支持 HTTP 和 HTTPS CONNECT。在「本地端口与直连规则」中将两个端口设为同一空闲值即可共用混合端口。若端口已被占用，先修改端口再连接。
+
+默认不改变系统代理。选择「自动设置系统代理」或「PAC 自动分流」时，客户端会在握手且本地端口就绪后接管桌面代理。若原来启用了代理或自动检测，需确认本次接管。客户端将原设置保存到配置文件旁的 `.proxy-backup` 文件，断开时恢复。如果用户或其他程序已更改代理，保留新设置。异常退出后请用原账户和配置目录重启，以便尝试恢复。保护备份文件并避免随包分发。
+
+Windows 使用当前用户的 WinINet 设置。Linux 需要 GNOME、D-Bus、`/usr/bin/gsettings` 和 `/usr/bin/dconf`。macOS 使用系统提供的 `scutil` 和 `osascript`，要求具有修改当前网络服务的权限。缺少桌面会话、组件或授权时，可手动指定应用代理。
+
+应用层支持直连域名后缀、IPv4 和 CIDR。`.cn` 仅按域名后缀匹配。全局 IPv4 仅在 Windows 和 Linux 提供，独立于自定义应用规则。若在可信网络上允许局域网出站直连，`10.0.0.0/8`、`172.16.0.0/12` 和 `192.168.0.0/16` 可绕过隧道，入站权限保持不变。此例外排除隧道网段、隧道 DNS、控制地址和 WireGuard 端点。详见[客户端使用说明](../docs/user-guide/getting-started.md#本地端口与直连规则)。
+
 ### Windows（普通用户 + UAC）
 
 使用原生 WireGuard 发布包 `dist/tunnel-windows-amd64.zip`，完整解压到用户可写目录。
-只分享服务时双击 `tunnel-client.exe`。使用 VPN 时需要以管理员身份运行整个客户端。普通桌面实例可在「应用代理」页选择「以管理员身份重启客户端」并确认 UAC。此操作会暂时中断分享，未保存的输入会丢失。取消授权时原客户端保留运行。
+双击 `tunnel-client.exe` 即可使用应用代理和分享服务。切换到全局 IPv4 时需要管理员权限。普通桌面实例选择全局模式后可点「以管理员身份重启客户端」并确认 UAC。此操作会暂时中断分享，未保存的输入会丢失。取消授权时原客户端保留运行。
 
 快捷重启要求同一账户能通过 UAC 提权，且使用默认桌面配置。指定 `-c`、设置 `TUNNEL_HOME` 或无法使用同账户提权时不会提供该按钮。可先在原面板点「退出客户端」，再用同一账户运行 `run-client-as-admin.cmd` 或右键原程序选「以管理员身份运行」。自定义配置须沿用原启动参数和数据目录。换用另一账户时不能直接解密原账户的 Windows DPAPI 私钥。
 
 原生打包脚本校验 Wintun 0.14.1 压缩包后将 `wintun.dll` 放在 EXE 同目录。
 客户端配置、日志和私钥默认保存在当前用户的 `%APPDATA%\TunnelClient\`。登录页需要的本机账号、密码和实际面板 URL 可在该目录的 `dashboard-access.txt` 查看，请勿转发。首次从默认桌面配置自动打开浏览器时支持一次性本机登录。
 
-再次启动会检测已有实例并打开现有面板。不要只复制 EXE；必须保留同目录的 `wintun.dll`。
+再次启动会检测已有实例并打开现有面板。使用全局 IPv4 时须保留 EXE 同目录的 `wintun.dll`。
 
 #### Windows 全局 IPv4 试用
 
@@ -412,32 +421,22 @@ stream {
 - 完成 WireGuard 握手后，客户端安装 WFP 动态规则，再配置 Wintun 路由、优先级、MTU 和 DNS。常规 IPv4 经隧道转发，非回环 IPv6 和隧道外的普通连接被阻断。例外包括本机回环、DHCPv4 和 Tunnel 程序到指定控制与 VPN 端点的连接。其他应用直连相同服务器 IP 也可能被阻断。系统防火墙的拒绝规则仍然有效。
 - 策略约束常规 TCP/UDP 53 查询。浏览器可能自行选择加密 DNS，上游是否符合要求需另行验证。首次握手前没有全局断线保护。正常断开或退出会按相反顺序清理策略，WFP 动态规则随会话或进程退出释放。进程退出后不提供持续阻断。启用全局模式后，下次以管理员身份启动时还会尝试自动连接。试用结束后先点「断开 VPN」关闭自动连接。实机验收应包括出口、DNS、IPv6、断网、重启、网络切换和退出恢复。
 
-### macOS（管理员授权原型）
+### macOS（应用代理）
 
-当前原生 WireGuard 包面向 Apple Silicon：`dist/tunnel-darwin-arm64.tar.gz`。
-解压后运行 `bash ./run-client-macos.command`，系统会弹出管理员授权提示；停止时运行
-`bash ./stop-client-macos.command`。
+Apple Silicon 用户解压 `dist/tunnel-darwin-arm64.tar.gz` 后，在终端进入 `tunnel-darwin-arm64` 目录执行 `./tunnel-client -desktop`。使用 `tools/pack` 生成的 `.app` 时可直接打开。配置位于当前用户的 `~/Library/Application Support/TunnelClient/`。请保持面板仅监听回环地址。
 
-此原型为了创建 utun 网卡和修改系统路由，会以管理员权限运行整个 Tunnel 客户端进程，
-配置数据位于当前用户的 `~/Library/Application Support/TunnelClient/`，启动脚本会将数据目录和
-本地面板凭据文件归还当前用户所有。请保持面板仅监听 loopback。
-
-这不是最终的 macOS 安全架构。正式面向普通消费者分发，应替换为签名的 Network Extension
-或范围更窄的特权 helper，并完成 Apple Developer 签名、notarization 和 macOS 原生运行验收。
+双击 `run-client-macos.command` 即可以普通用户身份启动。退出时使用面板或同目录的 `stop-client-macos.command`。正式分发前应完成 Apple Developer 签名、公证及桌面代理权限、恢复、睡眠唤醒和网络切换的实机验收。
 
 ### Linux（普通用户安装）
 
-`dist/tunnel-linux-amd64.tar.gz` 包含客户端、安装脚本和 systemd unit。解压后执行：
+`dist/tunnel-linux-amd64.tar.gz` 包含客户端、安装脚本和 systemd unit。解压后在普通用户的桌面会话运行以下命令。
 
 ```bash
-sudo apt-get install -y libcap2-bin
-sudo bash ./install-client-linux.sh ./tunnel-client
-tunnel-client -desktop
+cd tunnel-linux-amd64
+./tunnel-client -desktop
 ```
 
-安装脚本给客户端二进制授予 `CAP_NET_ADMIN` 和 `CAP_NET_RAW`，配置和私钥保存在当前用户的
-`~/.config/TunnelClient/`。应用代理日常启动不需要 sudo，全局模式需要 root 权限。替换二进制升级后重新运行安装脚本，
-以恢复 Linux file capability。可用 `TUNNEL_HOME` 覆盖用户数据目录。
+配置和私钥默认保存在 `~/.config/TunnelClient/`，可用 `TUNNEL_HOME` 覆盖用户数据目录。应用代理无需运行 `install-client-linux.sh`。该脚本会额外授予 `CAP_NET_ADMIN` 和 `CAP_NET_RAW`，仅在已有部署依赖这些权限时使用。全局模式需要 root 权限。
 
 需要后台常驻时，使用仓库提供的 `deploy/tunnel-client.service`。它以专用 `tunnel`
 用户运行，并通过 systemd AmbientCapabilities 仅授予 `CAP_NET_ADMIN`：
@@ -692,7 +691,7 @@ sudo systemctl status tunnel-server --no-pager
 
 确认设备状态、双方近期握手、代理出口、DNS 和服务分享可用。自动分配的分享端口可能改变。若启动失败，停止服务，保留故障现场并核对日志。回退前检查升级后新增的撤销、密钥轮换或注册，避免恢复旧状态重新授权已撤销设备。
 
-客户端先断开 VPN 并退出进程，保留数据目录再替换完整客户端包。Windows 保留同一账户和配套 Wintun，Linux 重新执行安装脚本，重连时使用已有设备身份。
+客户端先断开 VPN，确认系统代理已恢复并退出进程，保留数据目录再替换完整客户端包。Windows 保留同一账户和全局模式所需的配套 Wintun。Linux 仅在原部署依赖文件能力时重新执行安装脚本。重连时使用已有设备身份。
 
 #### 升级后提示控制连接 TLS 指纹不匹配
 

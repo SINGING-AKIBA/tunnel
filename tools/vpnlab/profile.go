@@ -106,7 +106,6 @@ func (s session) prepareDesktop(ctx context.Context, dir string) (config.ClientC
 	cfg.WireGuardEnrollmentToken = code
 	cfg.WireGuardMode = "app-proxy"
 	cfg.WireGuardDNSServers = []string{"10.251.0.1"}
-	cfg.WireGuardInterface = "Lab" + rand.Text()[:8]
 	cfg.WireGuardPrivateKeyPath = filepath.Join(dir, "vpn.key")
 	cfg.DashboardPort, cfg.DashboardPwd = ports[0], rand.Text()
 	cfg.WireGuardProxySOCKS5Addr = local(ports[1])

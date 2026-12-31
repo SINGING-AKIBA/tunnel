@@ -4,6 +4,7 @@
 tunnel-mcp.json
 *.mcp-readonly.json
 *.mcp-readonly.json.bad
+*.proxy-backup
 
 # 桌面打包产物与本地构建目录
 dist/

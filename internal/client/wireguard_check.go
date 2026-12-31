@@ -26,6 +26,7 @@ func (d *Dashboard) handleWireGuardCheck(w http.ResponseWriter, r *http.Request)
 	c := d.client
 	c.wireguardMu.Lock()
 	session := c.wireguardSession
+	backend := c.wireguardBackend
 	dns := slices.Clone(c.wireguardNetwork.dns)
 	c.wireguardMu.Unlock()
 	status := c.WireGuardStatus()
@@ -33,7 +34,13 @@ func (d *Dashboard) handleWireGuardCheck(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "请先连接 VPN 并等待握手完成。"})
 		return
 	}
-	dial, err := wireguard.NewInterfaceDialContext(status.Interface, dns...)
+	var dial func(context.Context, string, string) (net.Conn, error)
+	var err error
+	if userspace, ok := backend.(tunnelDialer); ok {
+		dial, err = wireguard.NewTunnelDialContext(dns, userspace.DialContext)
+	} else {
+		dial, err = wireguard.NewInterfaceDialContext(status.Interface, dns...)
+	}
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "无法使用当前隧道网卡，请重新连接。"})
 		return

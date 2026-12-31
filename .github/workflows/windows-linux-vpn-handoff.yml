@@ -12,7 +12,11 @@ on:
       - 'tools/pack/**'
       - 'cmd/tunnel-client/**'
       - 'internal/client/**'
+      - 'internal/config/**'
       - 'internal/proxy/**'
+      - 'internal/systemproxy/**'
+      - 'go.mod'
+      - 'go.sum'
       - 'cmd/tunnel-server/**'
       - 'internal/server/**'
       - 'internal/wireguard/**'
@@ -64,7 +68,7 @@ jobs:
 
   handoff:
     if: github.event_name != 'workflow_dispatch' || inputs.lab_id == ''
-    name: Windows QR, Wintun and Linux / ${{ matrix.profile }}
+    name: Windows QR, WireGuard and Linux / ${{ matrix.profile }}
     runs-on: windows-latest
     timeout-minutes: 18
     strategy:
@@ -260,7 +264,13 @@ jobs:
             $env:TUNNEL_HOME = $clientHome
             $env:TUNNEL_NO_BROWSER = '1'
             $clientExe = Join-Path $clientStage 'TunnelClient-windows-amd64.exe'
-            $clientProcess = Start-Process -FilePath $clientExe -ArgumentList '-desktop' -WorkingDirectory $clientStage -WindowStyle Hidden -PassThru
+            # The application-only run starts without a bundled Wintun DLL.
+            # The other two profiles exercise global mode and keep the full package.
+            if ($env:VPN_PROFILE -eq 'web') {
+              $appDir = New-Item -ItemType Directory -Path (Join-Path $clientStage 'userspace')
+              $clientExe = (Copy-Item -LiteralPath $clientExe -Destination $appDir.FullName -PassThru).FullName
+            }
+            $clientProcess = Start-Process -FilePath $clientExe -ArgumentList '-desktop' -WorkingDirectory (Split-Path -Parent $clientExe) -WindowStyle Hidden -PassThru
             $output = Join-Path $clientStage 'vpn-stage.log'
             $stderr = Join-Path $clientStage 'vpn-error.log'
             $harness = (Resolve-Path 'tools/ci/windows-vpn-qr.cjs').Path

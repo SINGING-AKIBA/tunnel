@@ -14,6 +14,7 @@ import (
 type LinuxKillSwitchConfig struct {
 	InterfaceName string
 	Endpoint      string
+	lan           []netip.Prefix
 }
 
 type LinuxKillSwitchManager struct {
@@ -41,7 +42,7 @@ func (m *LinuxKillSwitchManager) Apply(ctx context.Context, cfg LinuxKillSwitchC
 		return nil, fmt.Errorf("invalid WireGuard endpoint %q", cfg.Endpoint)
 	}
 	_ = m.runner(ctx, []string{"delete", "table", "inet", m.table}, "")
-	script := buildKillSwitchScript(m.table, cfg.InterfaceName, endpoint)
+	script := buildKillSwitchScript(m.table, cfg.InterfaceName, endpoint, cfg.lan...)
 	if err := m.runner(ctx, []string{"-f", "-"}, script); err != nil {
 		return nil, fmt.Errorf("install Kill Switch rules: %w", err)
 	}
@@ -57,7 +58,7 @@ func (s *killSwitchSnapshot) Restore(ctx context.Context) error {
 	return s.runner(ctx, []string{"delete", "table", "inet", s.table}, "")
 }
 
-func buildKillSwitchScript(table, interfaceName string, endpoint netip.AddrPort) string {
+func buildKillSwitchScript(table, interfaceName string, endpoint netip.AddrPort, lan ...netip.Prefix) string {
 	var b strings.Builder
 	b.WriteString("add table inet ")
 	b.WriteString(table)
@@ -81,9 +82,6 @@ func buildKillSwitchScript(table, interfaceName string, endpoint netip.AddrPort)
 	b.WriteString(" guard oifname \"lo\" accept\n")
 	b.WriteString("add rule inet ")
 	b.WriteString(table)
-	b.WriteString(" guard ct state established,related accept\n")
-	b.WriteString("add rule inet ")
-	b.WriteString(table)
 	b.WriteString(" guard ")
 	if endpoint.Addr().Is4() {
 		b.WriteString("ip daddr ")
@@ -94,6 +92,15 @@ func buildKillSwitchScript(table, interfaceName string, endpoint netip.AddrPort)
 	b.WriteString(" udp dport ")
 	b.WriteString(strconv.Itoa(int(endpoint.Port())))
 	b.WriteString(" accept\n")
+	if len(lan) > 0 {
+		// 在原有连接放行之前禁止经物理网卡发出 DNS，保留隧道和回环。
+		fmt.Fprintf(&b, "add rule inet %s guard tcp dport 53 drop\n", table)
+		fmt.Fprintf(&b, "add rule inet %s guard udp dport 53 drop\n", table)
+		for _, prefix := range lan {
+			fmt.Fprintf(&b, "add rule inet %s guard ip daddr %s accept\n", table, prefix)
+		}
+	}
+	fmt.Fprintf(&b, "add rule inet %s guard ct state established,related accept\n", table)
 	b.WriteString("add rule inet ")
 	b.WriteString(table)
 	b.WriteString(" guard counter drop\n")

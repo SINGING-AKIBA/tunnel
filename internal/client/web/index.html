@@ -217,6 +217,51 @@
             </div>
           </div>
           <p class="field__hint" id="wireguardModeHint">只有设置了代理的应用才会通过服务器联网。</p>
+          <div id="vpnProxySettings">
+            <div id="appProxySettings">
+              <div class="field">
+                <label class="field__label" for="vpnSystemProxy">系统代理</label>
+                <select class="select" id="vpnSystemProxy">
+                  <option value="">不改变系统代理（手动设置应用）</option>
+                  <option value="auto">自动设置系统代理</option>
+                  <option value="pac">PAC 自动分流</option>
+                </select>
+                <p class="field__hint" id="vpnProxyHint" role="status"></p>
+              </div>
+              <details class="technical" id="vpnProxyAdvanced">
+                <summary>本地端口与直连规则</summary>
+                <div class="server-fields">
+                  <div class="field">
+                    <label class="field__label" for="vpnSocksPort">SOCKS5 端口</label>
+                    <input class="input input--mono" id="vpnSocksPort" type="number" min="1" max="65535">
+                  </div>
+                  <div class="field">
+                    <label class="field__label" for="vpnHTTPPort">HTTP / HTTPS 端口</label>
+                    <input class="input input--mono" id="vpnHTTPPort" type="number" min="1" max="65535">
+                  </div>
+                </div>
+                <p class="field__hint">仅监听 127.0.0.1。两个端口填相同数字即可共用混合端口。端口被占用时可改用 11808 或 11809。</p>
+                <label class="field__label"><input type="checkbox" id="vpnLAN"> 直连局域网 IPv4、localhost 和 .local 域名</label>
+                <div class="field">
+                  <div class="row">
+                    <button class="btn btn--secondary btn--sm" type="button" id="vpnImportCN">导入中国大陆 IPv4 直连规则</button>
+                    <button class="btn btn--ghost-danger btn--sm" type="button" id="vpnRemoveCN" hidden>移除地区规则</button>
+                  </div>
+                  <p class="field__hint" id="vpnCNStatus" role="status"></p>
+                  <p class="field__hint">只在点击导入时请求 APNIC 公开分配表。CN 地址分配记录仅作参考，可能与服务器实际位置不同。保存并重连后生效。</p>
+                </div>
+                <div class="field">
+                  <label class="field__label" for="vpnDirect">直连域名、IPv4 和网段</label>
+                  <textarea class="input input--mono" id="vpnDirect" rows="3" style="height:auto;resize:vertical" spellcheck="false" placeholder="例如 example.com, 192.168.1.0/24"></textarea>
+                  <p class="field__hint">用逗号或换行分隔。域名及其子域名使用本机 DNS 并直连。可粘贴地区 IPv4 网段列表，或填写 .cn 只按域名后缀匹配。其他请求通过隧道，失败时不会自动直连。</p>
+                </div>
+              </details>
+            </div>
+            <div id="globalProxySettings" hidden>
+              <label class="field__label"><input type="checkbox" id="vpnGlobalLAN"> 允许直连局域网 IPv4（绕过隧道）</label>
+              <p class="field__hint">仅在信任的网络开启，允许访问 10.x、172.16–31.x 和 192.168.x 网段。其他流量仍受断线保护。</p>
+            </div>
+          </div>
           <div id="vpnFormIssue" class="guide-feedback" role="alert"></div>
           <div class="row" style="margin-top:var(--space-4)">
             <button class="btn btn--primary" type="submit" id="connectWireGuardBtn" disabled>连接并自动配置</button>
@@ -290,7 +335,7 @@
         </div>
         <div id="proxyAddresses" hidden>
           <div class="copy-line"><span>SOCKS5</span><code id="socksAddress"></code><button class="btn btn--secondary" type="button" data-copy-field="socksAddress">复制 SOCKS5</button></div>
-          <div class="copy-line"><span>HTTP CONNECT</span><code id="httpAddress"></code><button class="btn btn--secondary" type="button" data-copy-field="httpAddress">复制 HTTP</button></div>
+          <div class="copy-line"><span>HTTP / HTTPS</span><code id="httpAddress"></code><button class="btn btn--secondary" type="button" data-copy-field="httpAddress">复制 HTTP</button></div>
           <p class="guide-tip">保存后，在该应用里打开一个已知可访问的页面，再查看下方的收发流量是否增加。停用前请先恢复应用原来的代理设置。</p>
         </div>
       </div>

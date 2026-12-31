@@ -56,6 +56,50 @@ async function json(request, url) {
   return response.json();
 }
 
+function windowsNetwork(command) {
+  return execFileSync('powershell.exe',
+    ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', "$ErrorActionPreference='Stop'; " + command], {
+      encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000, windowsHide: true,
+    }).trim();
+}
+
+// Only compare the fixture's adapters. WSL and the hosted VM own unrelated interfaces.
+function networkChecks(adapter) {
+  need(/^[a-zA-Z0-9 _-]{1,64}$/.test(adapter));
+  const inventory = () => windowsNetwork(
+    "Get-NetAdapter -IncludeHidden | Where-Object { $_.Name -eq '" + adapter + "' -or " +
+    "$_.DriverFileName -eq 'wintun.sys' -or $_.InterfaceDescription -match 'Wintun|WireGuard' } | " +
+    'Select-Object -ExpandProperty InterfaceGuid | Sort-Object');
+  const baseline = inventory();
+  return {
+    checkApp(status) {
+      begin('application_proxy_userspace');
+      need(status?.state === 'connected' && status.mode === 'app-proxy' && status.hasHandshake &&
+        status.userspace === true && status.interface === '' && !status.cleanupPending && !status.lastError &&
+        status.proxySocks5 === '127.0.0.1:10808' && status.proxyHttp === '127.0.0.1:10809');
+      need(inventory() === baseline);
+      console.log('CI_VPN_STAGE userspace_proxy_without_new_adapter');
+    },
+    checkGlobal(status) {
+      begin('global_wintun_interface');
+      need(status?.userspace === false && status.interface === adapter);
+      const [index, mtu, routes] = windowsNetwork(
+        "$id = (Get-NetAdapter -Name '" + adapter + "' -IncludeHidden).ifIndex; " +
+        '$id; (Get-NetIPInterface -InterfaceIndex $id -AddressFamily IPv4).NlMtu; ' +
+        '@(Find-NetRoute -RemoteIPAddress 1.1.1.1 | Where-Object InterfaceIndex -eq $id).Count'
+      ).split(/\s+/).map(Number);
+      need(Number.isSafeInteger(index) && index > 0 && mtu === 1420 && routes > 0);
+      return index;
+    },
+    async checkCleanup(index) {
+      begin('windows_network_cleanup');
+      await poll(() => inventory() === baseline && windowsNetwork(
+        '@(Get-NetRoute | Where-Object InterfaceIndex -eq ' + index + ').Count') === '0', 12000);
+      console.log('CI_VPN_STAGE windows_wintun_adapter_and_routes_removed');
+    },
+  };
+}
+
 async function run() {
   delete process.env.DEBUG;
   delete process.env.PWDEBUG;
@@ -78,6 +122,7 @@ async function run() {
   const initial = JSON.parse(await readFile(clientConf, 'utf8'));
   need(!initial.wireguardDeviceToken && !initial.wireguardEnrollmentToken);
   need(!(await stat(key).catch(e => e.code === 'ENOENT' ? null : Promise.reject(e))));
+  const network = networkChecks(initial.wireguardInterface || 'TunnelWG');
 
   begin('browser_start');
   const browser = await chromium.launch({ channel: 'msedge', headless: true, timeout: 8000 });
@@ -191,7 +236,8 @@ async function run() {
         [/native wireguard addresses|assign ipv[46] address/, 'native_address'],
         [/native wireguard routes|native windows .*route/, 'native_route'],
         [/application proxy route/, 'app_route'],
-        [/listen socks5|listen http connect/, 'proxy_listener'],
+        [/listen socks5|listen http connect|无法监听/, 'proxy_listener'],
+        [/用户态|netstack/, 'userspace'],
         [/探测地址暂不可达/, 'probe_route'],
         [/首次握手超时/, 'handshake_timeout'],
         [/peer stat|读取 wireguard 握手状态失败/, 'stats'],
@@ -222,22 +268,7 @@ async function run() {
     need(Number(serverHandshake?.[1]) > 0 && clientState.lastHandshake);
     console.log('CI_VPN_STAGE wireguard_both_sides_handshake');
 
-    const adapter = clientState.interface;
-    need(typeof adapter === 'string' && /^[a-zA-Z0-9 _-]{1,64}$/.test(adapter));
-    const windowsNetwork = command => execFileSync('powershell.exe',
-      ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command], {
-        encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10000, windowsHide: true,
-      }).trim();
-    // The tunnel engine can report 1420 while Windows still advertises a
-    // 65535-byte IPv4 interface to TCP. Inspect the effective OS setting.
-    const checkAppMTU = () => {
-      begin('application_proxy_interface_mtu');
-      const mtu = Number(windowsNetwork(
-        "(Get-NetIPInterface -InterfaceAlias '" + adapter + "' -AddressFamily IPv4 -ErrorAction Stop).NlMtu"));
-      console.log('CI_VPN_DIAGNOSTIC application_proxy_ipv4_mtu=' + mtu);
-      need(mtu === 1420);
-    };
-    checkAppMTU();
+    network.checkApp(clientState);
 
     const target = 'http://198.18.77.2:18080/echo';
     const baseCurl = ['-q', '--silent', '--show-error', '--fail', '--connect-timeout', '3', '--max-time', '7'];
@@ -261,7 +292,7 @@ async function run() {
       ['http_connect', 'http://127.0.0.1:10809', ['--proxytunnel']],
     ];
     const web = {
-      begin, need, poll, client, server, browser, curl, counters, protocols, runDir, checkAppMTU,
+      begin, need, poll, client, server, browser, curl, counters, protocols, runDir, network,
       linux: (...args) => wsl(distro, ...args),
       status: () => json(client.request, clientBase + '/api/wireguard/status'),
     };
@@ -269,6 +300,8 @@ async function run() {
       await verifyWeb(web);
       return;
     }
+    // Plain HTTP uses the same mixed port as SOCKS5. The other listener still tests CONNECT.
+    protocols.push(['http_forward', 'http://127.0.0.1:10808', []]);
     async function verifyProxies() {
       const failures = [];
       for (const [name, proxy, flags] of protocols) {
@@ -391,11 +424,6 @@ async function run() {
       return listeners.every(value => value === false);
     };
 
-    const interfaceIndex = () => Number(windowsNetwork(
-      "(Get-NetAdapter -IncludeHidden -Name '" + adapter + "' -ErrorAction Stop).ifIndex"));
-    const beforeIndex = interfaceIndex();
-    need(Number.isSafeInteger(beforeIndex) && beforeIndex > 0);
-
     wsl(distro, 'touch', runDir + '/stop-server');
     await poll(() => {
       wsl(distro, 'test', '-f', runDir + '/server-stopped');
@@ -425,10 +453,9 @@ async function run() {
       return false;
     }, 50000);
     const afterRestart = JSON.parse(await readFile(clientConf, 'utf8'));
-    need(resumed.interface === adapter && afterRestart.wireguardDeviceToken === preRestart.wireguardDeviceToken &&
+    need(afterRestart.wireguardDeviceToken === preRestart.wireguardDeviceToken &&
       afterRestart.wireguardDeviceId === preRestart.wireguardDeviceId && !afterRestart.wireguardEnrollmentToken);
-    const resumedIndex = interfaceIndex();
-    need(Number.isSafeInteger(resumedIndex) && resumedIndex > 0);
+    network.checkApp(resumed);
     begin('restarted_origin_health');
     await poll(() => {
       wsl(distro, 'test', '-f', runDir + '/restarted-healthy');
@@ -457,13 +484,6 @@ async function run() {
     need(devices?.some(x => x.ID === deviceId && x.RevokedAt));
     console.log('CI_VPN_STAGE device_revoked_peer_removed_proxy_listeners_closed');
 
-    begin('windows_network_cleanup');
-    await poll(() => windowsNetwork(
-      "$adapter = Get-NetAdapter -Name '" + adapter + "' -IncludeHidden -ErrorAction SilentlyContinue; " +
-      "$routes = @(Get-NetRoute -InterfaceIndex " + [...new Set([beforeIndex, resumedIndex])].join(',') +
-      " -ErrorAction SilentlyContinue); " +
-      "if (-not $adapter -and $routes.Count -eq 0) { 'clean' }") === 'clean', 12000);
-    console.log('CI_VPN_STAGE windows_wintun_adapter_and_routes_removed');
     if (!recoveryTrafficOK) {
       stage = 'restart_proxy_traffic';
       throw new Error('recovery traffic failed');

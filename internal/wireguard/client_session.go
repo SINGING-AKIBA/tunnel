@@ -24,11 +24,13 @@ type ClientSession struct {
 	network *GlobalManager
 	proxy   AppProxyRunner
 
-	mu         sync.Mutex
-	cancel     context.CancelFunc
-	proxyDone  chan error
-	applied    bool
-	restoreErr error
+	mu           sync.Mutex
+	cancel       context.CancelFunc
+	proxyDone    chan error
+	applied      bool
+	restoreErr   error
+	restoreProxy func() error
+	proxyStarted bool
 }
 
 // NewClientSession creates a lifecycle coordinator. network and proxy are
@@ -85,6 +87,15 @@ func (s *ClientSession) Connect(ctx context.Context, clientConfig ClientConfig, 
 		if err := starter.Start(); err != nil {
 			return errors.Join(fmt.Errorf("start application proxy listeners: %w", err), s.disconnectLocked(context.Background(), false))
 		}
+		s.proxyStarted = true
+	}
+	// 仅本地端口全部就绪后接管系统代理。恢复失败时保留句柄以便重试。
+	if active, ok := s.proxy.(interface{ Activate() (func() error, error) }); ok {
+		restore, err := active.Activate()
+		s.restoreProxy = restore
+		if err != nil {
+			return errors.Join(err, s.disconnectLocked(context.Background(), false))
+		}
 	}
 	sessionCtx, sessionCancel := context.WithCancel(context.Background())
 	s.cancel = sessionCancel
@@ -125,6 +136,14 @@ func (s *ClientSession) Disconnect(ctx context.Context) error {
 }
 
 func (s *ClientSession) disconnectLocked(ctx context.Context, closeClient bool) error {
+	if s.restoreProxy != nil {
+		if err := s.restoreProxy(); err != nil {
+			s.restoreErr = fmt.Errorf("恢复系统代理失败: %w", err)
+			return s.restoreErr
+		}
+		s.restoreProxy = nil
+		s.restoreErr = nil
+	}
 	cancel := s.cancel
 	proxyDone := s.proxyDone
 	s.cancel = nil
@@ -138,6 +157,9 @@ func (s *ClientSession) disconnectLocked(ctx context.Context, closeClient bool) 
 				proxyErr = fmt.Errorf("stop application proxy: %w", err)
 			}
 		}
+	}
+	if cancel != nil || s.proxyStarted {
+		s.proxyStarted = false
 		if closer, ok := s.proxy.(interface{ Close() error }); ok {
 			if err := closer.Close(); err != nil {
 				proxyErr = errors.Join(proxyErr, fmt.Errorf("close application proxy listeners: %w", err))

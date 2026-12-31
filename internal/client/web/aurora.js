@@ -101,7 +101,7 @@
     opts = opts || {};
     const init = {
       method: opts.method || 'GET',
-      headers: {},
+      headers: { ...opts.headers },
       credentials: 'same-origin',
     };
     if (opts.body !== undefined) {

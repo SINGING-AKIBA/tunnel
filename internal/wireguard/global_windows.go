@@ -46,6 +46,9 @@ func windowsGlobalPrefixes(p GlobalPlan, control netip.AddrPort) ([]netip.Prefix
 	for _, skip := range []string{"0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3"} {
 		builder.RemovePrefix(netip.MustParsePrefix(skip))
 	}
+	for _, prefix := range p.directLAN(control.Addr()) {
+		builder.RemovePrefix(prefix)
+	}
 	builder.Remove(p.Endpoint.Addr())
 	builder.Remove(control.Addr())
 	routes, err := builder.IPSet()
@@ -120,6 +123,9 @@ func (b *windowsGlobalBackend) Apply(ctx context.Context, p GlobalPlan) (Network
 		},
 	}
 	for _, prefix := range prefixes {
+		if p.hasTunnelRoute(prefix) {
+			continue
+		}
 		steps = append(steps, func() (func() error, error) {
 			next := netip.IPv4Unspecified()
 			if err := luid.AddRoute(prefix, next, 0); err != nil {

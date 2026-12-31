@@ -1,22 +1,25 @@
 # Linux native WireGuard package
 
-The Linux package uses the kernel WireGuard backend. The client needs `CAP_NET_ADMIN` to create its WireGuard interface and install the server-gateway route.
+The application proxy runs WireGuard in userspace. It requires no kernel WireGuard interface, elevated permissions or file capabilities.
 
-## Install for a normal desktop user
+## Start as a normal desktop user
 
-Install the capability once; the client then runs as the signed-in user without `sudo` on every launch:
+Extract `tunnel-linux-amd64.tar.gz`, then run the client as the signed-in user in a desktop session.
 
 ```bash
-sudo apt-get install -y libcap2-bin
-sudo bash ./install-client-linux.sh ./tunnel-client
-tunnel-client -desktop
+cd tunnel-linux-amd64
+./tunnel-client -desktop
 ```
 
-The default configuration and private key are stored under `~/.config/TunnelClient/`. Set `TUNNEL_HOME` to override the data directory. After replacing the binary during an upgrade, rerun the installer because Linux clears file capabilities when the executable is replaced.
+The default configuration and private key are stored under `~/.config/TunnelClient/`. Set `TUNNEL_HOME` to override the data directory. The bundled capability installer is optional for legacy deployments. Skip it for the application proxy.
 
 ## Ordinary WireGuard VPN user
 
-Start the desktop client with `tunnel-client -desktop`. Choose “让应用走代理” on the home page and enter the server address, TCP control port and one-time invitation. Once the handshake completes, configure the proxy in your application. The server-wide reverse-tunnel access token is reserved for trusted publishing devices. See `使用说明.txt` for both workflows.
+Choose “让应用走代理” and enter the server address, TCP control port and one-time invitation. For manual mode, wait for the handshake, then configure SOCKS5 or an HTTP proxy supporting HTTP and HTTPS CONNECT in the application. Both use TCP. You can keep two ports or assign the same free port to both protocols. See `使用说明.txt` for domain suffix, IPv4 and CIDR direct rules.
+
+Automatic settings and PAC require a GNOME session with D-Bus, `/usr/bin/gsettings` and `/usr/bin/dconf`. Replacing another proxy requires confirmation for this connection. Disconnect restores the prior settings unless another program has changed them. Use manual mode on other desktops. Reserve the server-wide access token for trusted publishing devices.
+
+Global IPv4 requires root and the kernel WireGuard backend. On trusted networks you can allow direct outbound access to private LAN IPv4 ranges. Custom application proxy rules apply only to the application proxy.
 
 ## Run as a service (reverse-tunnel mode)
 

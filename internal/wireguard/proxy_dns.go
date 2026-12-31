@@ -19,6 +19,11 @@ const (
 
 type proxyDialFunc func(context.Context, string, string) (net.Conn, error)
 
+// NewTunnelDialContext 为纯 IP 拨号器添加隧道内 DNS，不经过用户配置的直连规则。
+func NewTunnelDialContext(servers []string, dial func(context.Context, string, string) (net.Conn, error)) (func(context.Context, string, string) (net.Conn, error), error) {
+	return newProxyDialContext(servers, dial)
+}
+
 type proxyDNS struct {
 	targets []string
 	dial    proxyDialFunc
@@ -129,6 +134,10 @@ func (r *proxyDNS) lookupIPv4(ctx context.Context, host string) ([]netip.Addr, e
 // DNS 和目标连接共用绑定网卡的拨号器及总时限。只把解析后的地址交给拨号器，
 // 避免隧道 DNS 失败时回落到系统解析器。
 func newProxyDialContext(servers []string, dial proxyDialFunc) (proxyDialFunc, error) {
+	return routedDialContext(servers, dial, nil)
+}
+
+func routedDialContext(servers []string, dial proxyDialFunc, rules *DirectRules) (proxyDialFunc, error) {
 	r, err := proxyResolver(servers, dial)
 	if err != nil {
 		return nil, err
@@ -157,7 +166,12 @@ func newProxyDialContext(servers []string, dial proxyDialFunc) (proxyDialFunc, e
 		for i, ip := range ips {
 			// 为同一域名的其余 IPv4 地址保留连接时间。
 			attempt, stop := context.WithTimeout(ctx, time.Until(deadline)/time.Duration(len(ips)-i))
-			conn, err := dial(attempt, network, net.JoinHostPort(ip.String(), port))
+			// 目的地为已选公网段时直连，私网名必须显式指定，避免外部 DNS 把连接引向内网。
+			connect := dial
+			if rules != nil && ip.IsGlobalUnicast() && !ip.IsPrivate() && rules.ranges.Contains(ip) {
+				connect = (&net.Dialer{}).DialContext
+			}
+			conn, err := connect(attempt, network, net.JoinHostPort(ip.String(), port))
 			stop()
 			if err == nil || ctx.Err() != nil {
 				return conn, err

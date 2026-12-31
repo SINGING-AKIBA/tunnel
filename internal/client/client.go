@@ -25,6 +25,7 @@ import (
 	"tunnel/internal/diagnostics"
 	"tunnel/internal/log"
 	"tunnel/internal/msg"
+	"tunnel/internal/systemproxy"
 	"tunnel/internal/util"
 	"tunnel/internal/wireguard"
 )
@@ -102,6 +103,7 @@ type Client struct {
 	wireguardNetwork    wireGuardNetworkConfig
 	wireguardPublicKey  string
 	wireguardLastErr    string
+	proxyConsent        *proxyConsent
 
 	newWireGuardBackend              func(string) (wireguard.ClientBackend, error)
 	newWireGuardAppProxyRouteBackend func(string) (wireguard.NetworkBackend, error)
@@ -131,14 +133,13 @@ func New(store *config.Store[config.ClientConfig]) *Client {
 	log.SetLevel(log.ParseLevel(cfg.LogLevel))
 	consent, _ := config.NewStore(store.Path()+".mcp-readonly.json", func() diagnosticConsent { return diagnosticConsent{} })
 	c := &Client{
-		store:               store,
-		diagnosticConsent:   consent,
-		instanceID:          util.RandomToken(8), // 每个进程唯一，重连期间保持不变
-		status:              StatusDisconnected,
-		proxies:             make(map[string]*ProxyStatus),
-		reloadCh:            make(chan struct{}, 1),
-		closeCh:             make(chan struct{}),
-		newWireGuardBackend: newPlatformWireGuardBackend,
+		store:             store,
+		diagnosticConsent: consent,
+		instanceID:        util.RandomToken(8), // 每个进程唯一，重连期间保持不变
+		status:            StatusDisconnected,
+		proxies:           make(map[string]*ProxyStatus),
+		reloadCh:          make(chan struct{}, 1),
+		closeCh:           make(chan struct{}),
 	}
 	c.diagnostics.VPNStatus = c.diagnosticVPN
 	return c
@@ -195,9 +196,13 @@ type WireGuardStatus struct {
 	TransmitBytes  uint64                `json:"transmitBytes"`
 	LastError      string                `json:"lastError"`
 	CleanupPending bool                  `json:"cleanupPending"`
+	Userspace      bool                  `json:"userspace"`
+	SystemProxy    string                `json:"systemProxy,omitempty"`
+	BypassLAN      bool                  `json:"bypassLAN,omitempty"`
 }
 
 type wireGuardNetworkConfig struct {
+	policy               config.ProxyPolicy
 	socks, http, control string
 	ipv6                 wireguard.IPv6Policy
 	dns                  []string
@@ -205,7 +210,7 @@ type wireGuardNetworkConfig struct {
 
 func (n wireGuardNetworkConfig) equal(other wireGuardNetworkConfig) bool {
 	return n.socks == other.socks && n.http == other.http && n.control == other.control &&
-		n.ipv6 == other.ipv6 && slices.Equal(n.dns, other.dns)
+		n.ipv6 == other.ipv6 && n.policy == other.policy && slices.Equal(n.dns, other.dns)
 }
 
 func wireGuardProxyAddresses(cfg config.ClientConfig) (string, string) {
@@ -265,6 +270,15 @@ func (c *Client) WireGuardStatus() WireGuardStatus {
 		status.Interface = active.InterfaceName
 		status.ProxySOCKS5 = c.wireguardNetwork.socks
 		status.ProxyHTTP = c.wireguardNetwork.http
+		status.BypassLAN = c.wireguardNetwork.policy.GlobalLAN
+		if status.Mode == "app-proxy" {
+			status.BypassLAN = c.wireguardNetwork.policy.BypassLAN
+			status.SystemProxy = c.wireguardNetwork.policy.System
+			_, status.Userspace = backend.(tunnelDialer)
+			if status.Userspace {
+				status.Interface = ""
+			}
+		}
 	}
 	if cfg.WireGuardApprovalPending {
 		status.State = wireguard.ClientPendingApproval
@@ -272,7 +286,7 @@ func (c *Client) WireGuardStatus() WireGuardStatus {
 			status.LastError = ErrWireGuardApprovalPending.Error()
 		}
 	}
-	if named, ok := backend.(interface{ InterfaceName() string }); ok {
+	if named, ok := backend.(interface{ InterfaceName() string }); ok && !status.Userspace {
 		if actual := strings.TrimSpace(named.InterfaceName()); actual != "" {
 			status.Interface = actual
 		}
@@ -346,7 +360,8 @@ func (c *Client) autoConnectWireGuard(ctx context.Context, authorized config.Cli
 		pendingRestore := err != nil && c.hasPendingWireGuardRestore()
 		c.wireguardOpMu.Unlock()
 		if err == nil || ctx.Err() != nil || errors.Is(err, errWireGuardNeedsElevation) ||
-			errors.Is(err, errWindowsGlobalConfirmation) || pendingRestore {
+			errors.Is(err, errWindowsGlobalConfirmation) || errors.Is(err, systemproxy.ErrConflict) ||
+			errors.Is(err, systemproxy.ErrUnsupported) || errors.Is(err, errProxySettings) || pendingRestore {
 			return
 		}
 		delay := reconnectDelay(attempt, err)
@@ -448,7 +463,8 @@ func (c *Client) connectWireGuardLocked(ctx context.Context, cfg config.ClientCo
 		ListenPort:    cfg.WireGuardListenPort,
 		Keepalive:     time.Duration(cfg.WireGuardKeepaliveSeconds) * time.Second,
 	}
-	settings := wireGuardNetworkConfig{dns: slices.Clone(cfg.WireGuardDNSServers)}
+	settings := wireGuardNetworkConfig{dns: slices.Clone(cfg.WireGuardDNSServers), policy: cfg.WireGuardProxyPolicy}
+	var direct *wireguard.DirectRules
 	if len(settings.dns) == 0 {
 		settings.dns = config.DefaultClientConfig().WireGuardDNSServers
 	}
@@ -465,9 +481,20 @@ func (c *Client) connectWireGuardLocked(ctx context.Context, cfg config.ClientCo
 				c.setWireGuardError(err)
 				return err
 			}
+		} else if settings.policy.GlobalLAN {
+			if address, e := c.controlEndpoint(cfg); e == nil {
+				if ip, _, e := net.SplitHostPort(address); e == nil && net.ParseIP(ip).To4() != nil {
+					settings.control = address
+				}
+			}
 		}
 	} else {
 		settings.socks, settings.http = wireGuardProxyAddresses(cfg)
+		direct, err = validateProxySettings(cfg)
+		if err != nil {
+			c.setWireGuardError(err)
+			return err
+		}
 	}
 
 	c.wireguardMu.Lock()
@@ -488,11 +515,15 @@ func (c *Client) connectWireGuardLocked(ctx context.Context, cfg config.ClientCo
 		return fmt.Errorf("关闭旧 WireGuard 会话失败: %w", err)
 	}
 
-	factory := c.newWireGuardBackend
-	if factory == nil {
-		factory = newPlatformWireGuardBackend
+	var backend wireguard.ClientBackend
+	switch {
+	case c.newWireGuardBackend != nil:
+		backend, err = c.newWireGuardBackend(interfaceName)
+	case mode == "app-proxy":
+		backend = wireguard.NewUserspaceClientBackend()
+	default:
+		backend, err = newPlatformWireGuardBackend(interfaceName)
 	}
-	backend, err := factory(interfaceName)
 	if err != nil {
 		c.setWireGuardError(err)
 		return err
@@ -529,19 +560,14 @@ func (c *Client) connectWireGuardLocked(ctx context.Context, cfg config.ClientCo
 	)
 	switch mode {
 	case "app-proxy":
-		routeFactory := c.newWireGuardAppProxyRouteBackend
-		if routeFactory == nil {
-			routeFactory = wireguard.NewAppProxyRouteBackend
-		}
-		routeBackend, routeErr := routeFactory(actualInterfaceName)
-		if routeErr != nil {
-			_ = wgClient.Close(context.Background())
-			_ = closeWireGuardBackend(backend)
-			c.setWireGuardError(routeErr)
-			return routeErr
-		}
-		network, err = wireguard.NewGlobalManager(routeBackend)
-		if err == nil {
+		// 用户态网络栈没有系统网卡，无需安装系统代理路由。
+		if routeFactory := c.newWireGuardAppProxyRouteBackend; routeFactory != nil {
+			routeBackend, routeErr := routeFactory(actualInterfaceName)
+			if routeErr != nil {
+				err = routeErr
+				break
+			}
+			network, err = wireguard.NewGlobalManager(routeBackend)
 			plan = &wireguard.GlobalPlan{InterfaceName: actualInterfaceName}
 		}
 		if err == nil {
@@ -550,11 +576,19 @@ func (c *Client) connectWireGuardLocked(ctx context.Context, cfg config.ClientCo
 				SOCKS5Addr:      settings.socks,
 				HTTPConnectAddr: settings.http,
 				DNSServers:      settings.dns,
+				Direct:          direct,
+			}
+			if userspace, ok := backend.(tunnelDialer); ok {
+				proxyConfig.TunnelDial = userspace.DialContext
 			}
 			proxyFactory := c.newWireGuardAppProxy
 			if proxyFactory == nil {
 				proxyFactory = func(cfg wireguard.AppProxyConfig) (wireguard.AppProxyRunner, error) {
-					return wireguard.NewAppProxy(cfg)
+					p, err := wireguard.NewAppProxy(cfg)
+					if err != nil || settings.policy.System == "" {
+						return p, err
+					}
+					return c.managedProxy(p, settings, direct), nil
 				}
 			}
 			proxy, err = proxyFactory(proxyConfig)
@@ -573,6 +607,9 @@ func (c *Client) connectWireGuardLocked(ctx context.Context, cfg config.ClientCo
 		if err == nil {
 			var globalPlan wireguard.GlobalPlan
 			globalPlan, err = wireguard.BuildGlobalPlan(wireguard.GlobalPolicy{
+				BypassLAN:     settings.policy.GlobalLAN,
+				Control:       settings.control,
+				TunnelIPs:     append(slices.Clone(wgConfig.AllowedIPs), wgConfig.Address4),
 				InterfaceName: actualInterfaceName,
 				Endpoint:      wgConfig.Endpoint,
 				IPv4Tunnel:    true,
@@ -659,6 +696,10 @@ func waitForWireGuardHandshake(ctx context.Context, backend wireguard.ClientBack
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
 	var lastProbeErr error
+	probeDial := (&net.Dialer{Timeout: 2 * time.Second}).DialContext
+	if userspace, ok := backend.(tunnelDialer); ok {
+		probeDial = userspace.DialContext
+	}
 	for {
 		stats, err := statsBackend.PeerStats()
 		if err != nil {
@@ -671,7 +712,7 @@ func waitForWireGuardHandshake(ctx context.Context, backend wireguard.ClientBack
 		}
 		// 接口地址刚添加时处于 Tentative（Windows DAD 未完成），此时 UDP connect
 		// 会报 host unreachable；持续重试直到地址可用或超时。
-		if probeConn, dialErr := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(
+		if probeConn, dialErr := probeDial(
 			waitCtx, "udp", probeAddr,
 		); dialErr != nil {
 			lastProbeErr = dialErr
@@ -893,6 +934,10 @@ func (c *Client) Run() {
 }
 
 func (c *Client) run(desktop bool) {
+	if err := c.recoverSystemProxy(); err != nil {
+		log.Warnf("恢复上次系统代理失败: %v", err)
+		c.setWireGuardError(err)
+	}
 	for {
 		select {
 		case <-c.closeCh:

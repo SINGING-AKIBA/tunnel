@@ -33,7 +33,7 @@ async function verifyGlobal(h, probe) {
       [response.status(), Number(sent?.wireguardMode === mode)].join(','));
     need(response.ok() && sent?.wireguardMode === mode && !sent.wireguardEnrollmentToken);
     let last = '';
-    await poll(async () => {
+    return poll(async () => {
       const s = await status();
       const detail = String(s?.lastError || '');
       const reason = !detail ? 'none' : /wintun|native tun/i.test(detail) ? 'wintun' :
@@ -43,21 +43,21 @@ async function verifyGlobal(h, probe) {
       const evidence = [state, reason, Number(s?.mode === mode), Number(!!s?.hasHandshake)].join(',');
       if (last !== evidence) console.log('CI_VPN_DIAGNOSTIC switch_state,reason,mode_match,handshake=' + evidence);
       last = evidence;
-      return s?.state === 'connected' && s.hasHandshake && s.mode === mode && !s.lastError;
+      return s?.state === 'connected' && s.hasHandshake && s.mode === mode && !s.lastError ? s : null;
     }, 18000);
   };
   begin('disconnect_application_proxy');
   await disconnect();
   begin('global');
-  await connect('global');
+  const index = h.network.checkGlobal(await connect('global'));
   console.log('CI_VPN_STAGE global_wintun_handshake');
   await probe();
   begin('disconnect_global');
   await disconnect();
   console.log('CI_VPN_STAGE global_disconnected');
+  await h.network.checkCleanup(index);
   begin('reconnect_application_proxy');
-  await connect('app-proxy');
-  h.checkAppMTU();
+  h.network.checkApp(await connect('app-proxy'));
 }
 
 async function verifyWeb(h) {

@@ -53,7 +53,9 @@ func TestIsolatedProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.WireGuardEnrollmentToken != code || cfg.Token != "" || cfg.WireGuardMode != "app-proxy" || cfg.ServerAddr != loopback || cfg.ServerPort != s.Control || cfg.WireGuardInterface == "" || cfg.WireGuardProxySOCKS5Addr == cfg.WireGuardProxyHTTPAddr || cfg.DashboardPwd == s.Password {
+	if cfg.WireGuardEnrollmentToken != code || cfg.Token != "" || cfg.WireGuardMode != "app-proxy" ||
+		cfg.ServerAddr != loopback || cfg.ServerPort != s.Control || cfg.WireGuardInterface != "" ||
+		cfg.WireGuardProxyPolicy != (config.ProxyPolicy{}) || cfg.WireGuardProxySOCKS5Addr == cfg.WireGuardProxyHTTPAddr || cfg.DashboardPwd == s.Password {
 		t.Fatal("profile is not isolated")
 	}
 	if _, err = s.prepareDesktop(t.Context(), dir); err == nil {

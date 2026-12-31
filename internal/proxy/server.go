@@ -4,12 +4,12 @@ package proxy
 import (
 	"bufio"
 	"context"
+	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -125,15 +125,15 @@ func (s *Server) authenticated(header string) bool {
 	if s.cfg.Credentials == nil {
 		return true
 	}
-	const prefix = "Basic "
-	if !strings.HasPrefix(header, prefix) {
+	scheme, payload, ok := strings.Cut(header, " ")
+	if !ok || !strings.EqualFold(scheme, "Basic") {
 		return false
 	}
-	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(strings.TrimPrefix(header, prefix)))
+	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(payload))
 	if err != nil {
 		return false
 	}
-	return string(decoded) == s.cfg.Credentials.Username+":"+s.cfg.Credentials.Password
+	return subtle.ConstantTimeCompare(decoded, []byte(s.cfg.Credentials.Username+":"+s.cfg.Credentials.Password)) == 1
 }
 
 func (s *Server) handleSOCKS5(ctx context.Context, conn net.Conn, br *bufio.Reader) {
@@ -216,31 +216,6 @@ func (s *Server) socksAuth(conn net.Conn, br *bufio.Reader) bool {
 	return true
 }
 
-func (s *Server) handleHTTP(ctx context.Context, conn net.Conn, br *bufio.Reader) {
-	req, err := http.ReadRequest(br)
-	if err != nil {
-		return
-	}
-	if req.Method != http.MethodConnect {
-		writeHTTPError(conn, http.StatusMethodNotAllowed)
-		return
-	}
-	if !s.authenticated(req.Header.Get("Proxy-Authorization")) {
-		_, _ = io.WriteString(conn, "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"tunnel\"\r\nContent-Length: 0\r\n\r\n")
-		return
-	}
-	upstream, err := s.dial(ctx, req.Host)
-	if err != nil {
-		writeHTTPError(conn, http.StatusBadGateway)
-		return
-	}
-	defer upstream.Close()
-	if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
-		return
-	}
-	proxyCopy(ctx, conn, br, upstream, s.cfg.IdleTimeout)
-}
-
 func (s *Server) dial(ctx context.Context, address string) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.DialTimeout)
 	defer cancel()
@@ -297,10 +272,6 @@ func readSOCKS5Target(br *bufio.Reader) (socksTarget, error) {
 func writeSOCKS5Reply(w io.Writer, code byte) error {
 	_, err := w.Write([]byte{5, code, 0, 1, 0, 0, 0, 0, 0, 0})
 	return err
-}
-
-func writeHTTPError(w io.Writer, status int) {
-	_, _ = fmt.Fprintf(w, "HTTP/1.1 %d %s\r\nContent-Length: 0\r\n\r\n", status, http.StatusText(status))
 }
 
 func proxyCopy(ctx context.Context, left net.Conn, buffered *bufio.Reader, right net.Conn, idle time.Duration) {

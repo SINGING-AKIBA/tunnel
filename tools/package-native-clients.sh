@@ -67,9 +67,6 @@ Prebuilt Binaries License: see WINTUN-COPYING from the verified upstream archive
 EOF
   fi
 
-  if [[ "${goos}" == "darwin" ]]; then
-    printf '%s\n' "The macOS utun backend requires the documented privileged or Network Extension deployment profile." >> "${package_dir}/NATIVE-WIREGUARD.md"
-  fi
   if [[ "${goos}" == "windows" ]]; then
     (cd "${stage_dir}" && zip -q -r "${root_dir}/${out_dir}/tunnel-${suffix}.zip" "tunnel-${suffix}")
   else

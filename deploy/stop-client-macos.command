@@ -1,12 +1,17 @@
 #!/bin/bash
 set -euo pipefail
 
-data_dir="$HOME/Library/Application Support/TunnelClient"
-osascript - "$data_dir" <<'APPLESCRIPT'
-on run argv
-	set dataPath to quoted form of (item 1 of argv)
-	set pidPath to quoted form of ((item 1 of argv) & "/tunnel-client.pid")
-	set shellCommand to "if [ -f " & pidPath & " ]; then kill $(cat " & pidPath & ") 2>/dev/null || true; rm -f " & pidPath & "; fi"
-	do shell script shellCommand with administrator privileges
-end run
-APPLESCRIPT
+package_dir="$(cd "$(dirname "$0")" && pwd -P)"
+pid_file="$HOME/Library/Application Support/TunnelClient/tunnel-client.pid"
+pid=""
+if [[ -f "$pid_file" && ! -L "$pid_file" ]]; then
+  read -r pid < "$pid_file" || true
+fi
+# 仅向当前用户从同一目录启动的客户端发送退出信号。
+if [[ "$pid" =~ ^[1-9][0-9]*$ ]] &&
+   [[ "$(ps -p "$pid" -o uid= | tr -d ' ')" == "$(id -u)" ]] &&
+   [[ "$(ps -ww -p "$pid" -o command=)" == "$package_dir/tunnel-client -desktop" ]]; then
+  kill -TERM "$pid"
+else
+  echo "未找到匹配的客户端，请在本机面板中点「退出客户端」。"
+fi

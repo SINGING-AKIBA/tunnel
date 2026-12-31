@@ -48,8 +48,7 @@ func verifyDesktop(ctx context.Context, cfg config.ClientConfig) {
 		{"SOCKS5", "socks5h", cfg.WireGuardProxySOCKS5Addr},
 		{"HTTP CONNECT", "http", cfg.WireGuardProxyHTTPAddr},
 	} {
-		// It takes a few seconds after the dashboard opens to enroll,
-		// create the Wintun interface and start both proxy listeners.
+		// 等待设备注册、用户态 WireGuard 握手和本地代理监听就绪。
 		deadline := time.Now().Add(35 * time.Second)
 		for time.Now().Before(deadline) {
 			conn, err := net.DialTimeout("tcp4", p.addr, time.Second)

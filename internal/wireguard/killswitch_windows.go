@@ -86,6 +86,10 @@ func windowsGlobalRules(luid uint64, appID string, p GlobalPlan, control netip.A
 		add(layer, "DHCPv4", 20, wf.ActionPermit, eq(wf.FieldIPProtocol, wf.IPProtoUDP),
 			eq(wf.FieldIPLocalPort, uint16(68)), eq(wf.FieldIPRemotePort, uint16(67)))
 	}
+	// 局域网仅出站可用，优先级低于 DNS 限制。
+	for _, prefix := range p.directLAN(control.Addr()) {
+		add(wf.LayerALEAuthConnectV4, "LAN", 10, wf.ActionPermit, eq(wf.FieldIPRemoteAddress, prefix))
+	}
 	// IPv6 首期只保留本机回环。所有例外安装完成后再应用兜底拒绝。
 	layers := []wf.LayerID{wf.LayerALEAuthConnectV4, wf.LayerALEAuthConnectV6, wf.LayerALEAuthRecvAcceptV4, wf.LayerALEAuthRecvAcceptV6}
 	for _, layer := range layers {
