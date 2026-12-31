@@ -181,6 +181,27 @@ func inspectWireGuardHost(ctx context.Context, cfg config.ServerConfig, probe wi
 	}
 
 	nft, nftErr := probe.run(ctx, "nft", "-j", "list", "ruleset")
+	if cfg.WireGuardEgress.FirewalldIn != "" || hasFirewalldForward(nft) {
+		p := cfg.WireGuardEgress
+		switch {
+		case p.FirewalldIn == "":
+			add("forward_firewall", "warning", "检测到 firewalld 转发链。即使 iptables 默认允许，仍可能被区域规则拒绝。请在「应用端口放行」预览整个 VPN 地址池的网页访问策略。")
+		case !hasFirewalldForward(nft):
+			add("forward_firewall", "unknown", "已保存 firewalld 策略，未核实当前转发链。请刷新「应用端口放行」检查运行状态。")
+		default:
+			_, name := fwNames(p)
+			active, e := probe.run(ctx, "firewall-cmd", "--get-active-policies")
+			if e != nil || !hasDiagnosticToken(strings.Fields(string(active)), name) {
+				add("forward_firewall", "warning", "未检测到已启用的 firewalld 托管策略，请检查区域绑定并重新预览。")
+			} else if !hasDiagnosticToken(strings.Split(p.TCP, ","), "443") || p.DNS == "" {
+				add("forward_firewall", "warning", "firewalld 策略缺少 TCP 443 或 DNS，请检查「应用端口放行」。")
+			} else {
+				add("forward_firewall", "ok", "已检测到 firewalld 活动策略，配置地址池 "+p.Pool+"。实际访问仍需客户端验证。")
+			}
+		}
+		add("client_end_to_end", "unknown", "请从客户端验证 VPN 握手、隧道 DNS 和网页访问。")
+		return report
+	}
 	iptables, iptablesErr := probe.run(ctx, "iptables", "-S")
 	if iptablesErr != nil {
 		// 命令可能只读到部分规则，不能据此判断托管链完整。
@@ -254,6 +275,23 @@ func hasTunnelMasquerade(output, wan, pool string) bool {
 		tokens := strings.Fields(line)
 		if len(tokens) >= 6 && tokens[0] == "oifname" && strings.Trim(tokens[1], "\"") == wan &&
 			strings.Join(tokens[2:5], " ") == "ip saddr "+pool && tokens[len(tokens)-1] == "masquerade" {
+			return true
+		}
+	}
+	return false
+}
+
+func hasFirewalldForward(output []byte) bool {
+	var rules struct {
+		Entries []struct {
+			Chain *struct{ Table, Hook string } `json:"chain"`
+		} `json:"nftables"`
+	}
+	if json.Unmarshal(output, &rules) != nil {
+		return false
+	}
+	for _, e := range rules.Entries {
+		if e.Chain != nil && e.Chain.Table == "firewalld" && e.Chain.Hook == "forward" {
 			return true
 		}
 	}

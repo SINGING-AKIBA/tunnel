@@ -45,6 +45,7 @@ type egressPlan struct {
 	Confirmation string                       `json:"confirmation"`
 	Action       string                       `json:"action"`
 	Parent       string                       `json:"parent"`
+	Backend      string                       `json:"backend"`
 }
 type firewallLayout struct {
 	managed  bool
@@ -322,22 +323,29 @@ func egressRestoreScript(p config.WireGuardEgressPolicy, layout firewallLayout, 
 	return b.String()
 }
 
-func readEgressFirewall(ctx context.Context, p config.WireGuardEgressPolicy, removing bool) (string, firewallLayout, error) {
-	var invalid firewallLayout
+func checkEgressNetwork(p config.WireGuardEgressPolicy, removing bool) error {
 	if runtime.GOOS != "linux" {
-		return "", invalid, errors.New("仅 Linux 支持应用端口放行。")
+		return errors.New("仅 Linux 支持应用端口放行。")
 	}
 	if !removing {
 		for _, name := range []string{p.WireGuard, p.WAN} {
 			nic, err := net.InterfaceByName(name)
 			if err != nil || nic.Flags&net.FlagUp == 0 {
-				return "", invalid, errors.New("WireGuard 或 WAN 网卡未就绪，请先检查服务端网络。")
+				return errors.New("WireGuard 或 WAN 网卡未就绪，请先检查服务端网络。")
 			}
 		}
 		f, err := os.ReadFile("/proc/sys/net/ipv4/ip_forward")
 		if err != nil || strings.TrimSpace(string(f)) != "1" {
-			return "", invalid, errors.New("IPv4 转发未启用或无法读取。")
+			return errors.New("IPv4 转发未启用或无法读取。")
 		}
+	}
+	return nil
+}
+
+func readEgressFirewall(ctx context.Context, p config.WireGuardEgressPolicy, removing bool) (string, firewallLayout, error) {
+	var invalid firewallLayout
+	if err := checkEgressNetwork(p, removing); err != nil {
+		return "", invalid, err
 	}
 	raw, err := readIPTables(ctx, "-w", "2", "-S")
 	if err != nil {
@@ -414,6 +422,10 @@ func savedEgressPolicy(cfg config.ServerConfig) (config.WireGuardEgressPolicy, e
 	savedCfg := config.ServerConfig{WireGuardInterface: p.WireGuard, WireGuardWANInterface: p.WAN, WireGuardIPv4Pool: p.Pool, WireGuardEnableNAT: true}
 	valid, err := makeEgressPolicy(savedCfg, p.TCP, p.UDP, p.DNS)
 	valid.Standalone = p.Standalone
+	if p.FirewalldIn != "" && validFirewalldBinding(p) {
+		valid.FirewalldIn, valid.FirewalldOut = p.FirewalldIn, p.FirewalldOut
+		valid.FirewalldOwnZone, valid.FirewalldDigest = p.FirewalldOwnZone, p.FirewalldDigest
+	}
 	if err != nil || valid != p {
 		return p, errors.New("保存的放行策略无效，未修改防火墙。")
 	}
@@ -424,12 +436,13 @@ func sameEgressScope(a, b config.WireGuardEgressPolicy) bool {
 }
 
 type egressFirewall struct {
-	read  func(context.Context, config.WireGuardEgressPolicy, bool) (string, firewallLayout, error)
-	apply func(context.Context, string) error
+	native *firewalldBackend
+	read   func(context.Context, config.WireGuardEgressPolicy, bool) (string, firewallLayout, error)
+	apply  func(context.Context, string) error
 }
 
 func (s *Server) handleWireGuardEgress(w http.ResponseWriter, r *http.Request) {
-	s.serveWireGuardEgress(w, r, egressFirewall{read: readEgressFirewall, apply: applyEgressScript})
+	s.serveWireGuardEgress(w, r, egressFirewall{read: readEgressFirewall, apply: applyEgressScript, native: systemFirewalld()})
 }
 
 func (s *Server) serveWireGuardEgress(w http.ResponseWriter, r *http.Request, firewall egressFirewall) {
@@ -463,11 +476,18 @@ func (s *Server) serveWireGuardEgress(w http.ResponseWriter, r *http.Request, fi
 	defer s.egress.mu.Unlock()
 	cfg := s.store.Get()
 	if r.Method == http.MethodGet {
+		backend, detail, applied := "iptables", "", s.egress.lastApplied == cfg.WireGuardEgress && cfg.WireGuardEgress.WireGuard != ""
+		if firewall.native != nil {
+			ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+			defer cancel()
+			backend, detail, applied = firewall.native.status(ctx, cfg, applied)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"policy":      cfg.WireGuardEgress,
-			"lastApplied": s.egress.lastApplied == cfg.WireGuardEgress && cfg.WireGuardEgress.WireGuard != "",
-			"linux":       runtime.GOOS == "linux",
-			"defaultDNS":  config.DefaultClientConfig().WireGuardDNSServers,
+			"lastApplied": applied,
+			"backend":     backend, "detail": detail, "pool": cfg.WireGuardIPv4Pool,
+			"linux":      runtime.GOOS == "linux",
+			"defaultDNS": config.DefaultClientConfig().WireGuardDNSServers,
 		})
 		return
 	}
@@ -507,8 +527,27 @@ func (s *Server) serveWireGuardEgress(w http.ResponseWriter, r *http.Request, fi
 		fail(http.StatusBadRequest, err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 22*time.Second)
 	defer cancel()
+	if fw := firewall.native; fw != nil && !(removing && previous.FirewalldIn == "") {
+		active, detectErr := fw.active(ctx)
+		if detectErr != nil {
+			fail(http.StatusConflict, detectErr)
+			return
+		}
+		if active || previous.FirewalldIn != "" {
+			if !active || (previous.WireGuard != "" && previous.FirewalldIn == "") {
+				fail(http.StatusConflict, errors.New("防火墙已切换，请先在原后端撤销旧策略再重新预览。"))
+				return
+			}
+			if err := fw.check(p, removing); err != nil {
+				fail(http.StatusConflict, err)
+				return
+			}
+			s.serveFirewalld(ctx, w, fw, request, previous, p, removing)
+			return
+		}
+	}
 	raw, layout, err := firewall.read(ctx, p, removing)
 	if err != nil {
 		fail(http.StatusConflict, err)
@@ -529,7 +568,7 @@ func (s *Server) serveWireGuardEgress(w http.ResponseWriter, r *http.Request, fi
 		action = "revoke"
 	}
 	if strings.HasPrefix(request.Action, "preview") {
-		writeJSON(w, http.StatusOK, egressPlan{Policy: p, Confirmation: confirmation, Action: action, Parent: layout.parent()})
+		writeJSON(w, http.StatusOK, egressPlan{Policy: p, Confirmation: confirmation, Action: action, Parent: layout.parent(), Backend: "iptables"})
 		return
 	}
 	if request.Confirmation != confirmation {
@@ -581,6 +620,25 @@ func (s *Server) reconcileWireGuardEgress(removing bool) {
 		return
 	}
 	p, err := savedEgressPolicy(cfg)
+	if err == nil && p.FirewalldIn != "" {
+		// 原生策略由 firewalld 持久加载，服务启停时不重载全机防火墙。
+		if !removing {
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			defer cancel()
+			fw := systemFirewalld()
+			if fw == nil {
+				log.Warnf("仅 Linux 支持 firewalld 放行。")
+				return
+			}
+			_, detail, applied := fw.status(ctx, cfg, false)
+			if applied {
+				s.egress.lastApplied = p
+			} else {
+				log.Warnf("firewalld 放行未核实：%s", detail)
+			}
+		}
+		return
+	}
 	if err == nil && !removing {
 		current, validation := makeEgressPolicy(cfg, p.TCP, p.UDP, p.DNS)
 		current.Standalone = p.Standalone

@@ -82,6 +82,19 @@ jobs:
           command -v unshare
           sudo env PATH="$PATH" TUNNEL_FIREWALL_NETNS_TEST=1 go test ./internal/server -run '^TestWireGuardEgressLinuxNamespace$' -count=1 -v
 
+      - name: Verify native firewalld policies in an isolated network
+        timeout-minutes: 6
+        run: |
+          CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/egress.test" ./internal/server
+          docker build -t tunnel-firewalld-test - <<'EOF'
+          FROM debian:bookworm-slim
+          RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends firewalld dbus-daemon iproute2 nftables iptables python3-nftables polkitd
+          EOF
+          docker run --rm --network=none --cap-add=NET_ADMIN --sysctl net.ipv4.ip_forward=1 \
+            --security-opt=no-new-privileges -w /tmp \
+            -v "$RUNNER_TEMP/egress.test:/tmp/egress.test:ro" \
+            -v "$PWD/tools/ci/firewalld-egress.sh:/tmp/test.sh:ro" tunnel-firewalld-test sh test.sh
+
       - name: Verify real WireGuard handshake through UDP tunnel
         timeout-minutes: 5
         run: |

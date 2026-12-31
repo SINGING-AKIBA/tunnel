@@ -10,6 +10,7 @@ async function testNewEgress(page) {
     window.hold = 'egress-ports';
     window.fixture['egress-ports'].policy = { tcp: '', udp: '', wireguard: '' };
     window.fixture['egress-ports'].defaultDNS = ['9.9.9.9'];
+    Object.assign(window.fixture['egress-ports'], { backend: 'firewalld', pool: '10.240.1.0/24', detail: 'tunnelwg → public' });
     document.querySelector('[data-view="wireguard"]').click();
   });
   const form = page.locator('#wgEgressForm');
@@ -24,6 +25,8 @@ async function testNewEgress(page) {
   assert.deepEqual(await form.evaluate(f => [f.elements.tcp.value, f.elements.udp.value, f.elements.dns.value]),
     ['80,443', '', '9.9.9.9']);
   assert.match(await form.innerText(), /已预填/);
+  assert.equal(await form.locator('#wgEgressBackend').innerText(), 'firewalld');
+  assert.match(await form.locator('#wgEgressScope').innerText(), /10\.240\.1\.0\/24.*新增设备.*tunnelwg → public/);
   assert.equal(await form.locator('#wgEgressRevoke').isDisabled(), true);
   const warning = form.locator('#wgEgressWarning');
   assert.equal(await warning.isVisible(), false);

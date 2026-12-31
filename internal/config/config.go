@@ -27,6 +27,11 @@ type WireGuardEgressPolicy struct {
 	Pool      string `json:"pool"`
 	// Older saved policies were approved only for DOCKER-USER.
 	Standalone bool `json:"standalone,omitempty"`
+	// 空值保持旧版 iptables 策略语义。区域和对象摘要只由服务端探测并写入。
+	FirewalldIn      string `json:"firewalldIn,omitempty"`
+	FirewalldOut     string `json:"firewalldOut,omitempty"`
+	FirewalldOwnZone bool   `json:"firewalldOwnZone,omitempty"`
+	FirewalldDigest  string `json:"firewalldDigest,omitempty"`
 }
 
 // ServerConfig 服务端运行参数。

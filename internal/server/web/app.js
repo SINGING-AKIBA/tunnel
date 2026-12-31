@@ -440,7 +440,12 @@
     if (!form || form.dataset.loaded) return;
     const status = document.getElementById('wgEgressStatus');
     try {
-      const { policy, linux, defaultDNS, lastApplied } = await readDashboard('/api/wireguard/egress-ports');
+      const { policy, linux, defaultDNS, lastApplied, backend, detail, pool } = await readDashboard('/api/wireguard/egress-ports');
+      document.getElementById('wgEgressBackend').textContent = !linux ? '仅 Linux' :
+        backend === 'unknown' ? '防火墙未识别' : backend || 'iptables';
+      document.getElementById('wgEgressScope').textContent = [
+        pool ? '覆盖 ' + pool + ' 内所有已授权 VPN 设备，含新增设备' : '', detail,
+      ].filter(Boolean).join(' · ');
       form.elements.tcp.value = policy.tcp || '';
       form.elements.udp.value = policy.udp || '';
       form.elements.dns.value = policy.dns || '';
@@ -489,11 +494,17 @@
       const plan = await call(Object.assign({ action: revoke ? 'preview-revoke' : 'preview' }, ports));
       const p = plan.policy;
       const label = revoke ? '撤销 Tunnel 托管放行' : '应用以下公网出站放行';
-      const summary = [label, p.wireguard + ' → ' + p.wan, 'WireGuard 地址池：' + p.pool,
-        '转发链：' + (plan.parent || 'DOCKER-USER'),
+      const native = plan.backend === 'firewalld';
+      const summary = [label, p.wireguard + ' → ' + p.wan, '覆盖整个 VPN 地址池 ' + p.pool + '，含新增设备',
+        native ? 'firewalld 策略 ' + plan.parent + '（' + p.firewalldIn + ' → ' + p.firewalldOut + '）' :
+          '转发链：' + (plan.parent || 'DOCKER-USER'),
         'TCP：' + (p.tcp || '无'), 'UDP：' + (p.udp || '无'),
         'DNS（UDP 和 TCP 53）：' + (p.dns || '无'),
-        '保留防火墙默认策略，私网流量仍由原有规则处理。'].join('\n');
+        native && p.firewalldOwnZone ? (revoke ? '删除' : '使用或创建') + '专用区域 ' + p.firewalldIn : '',
+        native ? '写入永久配置并重载 firewalld，可能影响临时规则。保留手工策略和已有 NAT。' :
+          '保留防火墙默认策略，私网流量仍由原有规则处理。',
+        native && !revoke ? '此策略拒绝地址池访问出口侧的私网和保留网段。' : '',
+      ].filter(Boolean).join('\n');
       if (!window.confirm(summary)) return;
       const body = { action: revoke ? 'revoke' : 'apply', tcp: p.tcp, udp: p.udp, dns: p.dns || '', confirmation: plan.confirmation };
       await call(body);
