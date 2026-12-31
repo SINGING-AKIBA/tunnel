@@ -762,7 +762,12 @@
       document.getElementById('cfgServerPort').value = c.serverPort || '';
       document.getElementById('cfgToken').value = c.token || '';
       document.getElementById('cfgControlPin').value = c.wireguardServerFingerprint || '';
-      document.getElementById('cfgControlPin').readOnly = !!(c.wireguardDeviceTokenPresent || c.wireguardEnrollmentToken);
+      document.getElementById('cfgControlPin').readOnly = !!c.wireguardEnrollmentToken;
+      document.getElementById('controlPinHint').textContent = c.wireguardEnrollmentToken
+        ? '注册中的指纹由邀请码绑定。证书变更后，请取消未完成的注册并使用新邀请码。'
+        : c.wireguardDeviceTokenPresent
+          ? '仅用于同一服务器换证。请从可信服务端「客户端接入 → 查看连接指纹」复制新指纹，单独保存。换服务器时请勿沿用原设备身份。'
+          : '从服务端「客户端接入」复制。未绑定时传统令牌连接为明文。使用邀请码的设备会自动验证。';
       document.getElementById('cfgToken').closest('.field').hidden = !!c.wireguardOnly;
       document.getElementById('cfgDashboardPort').value = c.dashboardPort || '';
       document.getElementById('cfgDashboardUser').value = c.dashboardUser || '';
@@ -830,8 +835,6 @@
     if (!(dashPort >= 1 && dashPort <= 65535)) { setCfgError('cfgDashboardPort', '请输入 1-65535 之间的端口'); bad = true; }
     if (bad) return;
 
-    const curDashPort = +document.getElementById('cfgDashboardPort').dataset.orig || dashPort;
-
     const payload = {
       serverAddr,
       serverPort,
@@ -843,10 +846,37 @@
       logLevel: document.getElementById('cfgLogLevel').value,
     };
 
+    const current = configBaseline;
+    const publisherRotation = current?.token && current.wireguardServerFingerprint &&
+      serverAddr === current.serverAddr && serverPort === current.serverPort && payload.token === current.token;
+    const rotate = (current?.wireguardDeviceTokenPresent || publisherRotation) &&
+      pin !== (current.wireguardServerFingerprint || '').toLowerCase();
+    if (rotate) {
+      const otherEdits = Object.keys(payload).some(key =>
+        key !== 'wireguardServerFingerprint' && payload[key] !== (current[key] ?? ''));
+      if (otherEdits) {
+        setCfgError('cfgControlPin', '请单独更新指纹，保持服务器地址、端口和其他设置不变。');
+        return;
+      }
+      const credentials = [current.wireguardDeviceTokenPresent && '设备凭据', current.token && '发布令牌'].filter(Boolean).join('和');
+      if (!window.confirm('是否确认是同一台服务器换证，并已通过可信管理面板核对新指纹？\n' +
+        serverAddr + ':' + serverPort + '\n原指纹 ' + current.wireguardServerFingerprint +
+        '\n新指纹 ' + pin + '\n验证后将向该服务器发送原' + credentials +
+        '，恢复已启用的映射。更换服务器请取消。原 MCP 授权需重新确认。')) return;
+    }
     const btn = document.getElementById('saveConfigBtn');
     A.btnLoading(btn, true);
     try {
-      const res = await saveConnection(payload);
+      let res;
+      if (rotate) {
+        res = await A.api('/api/control/rotate-pin', { method: 'POST', body: {
+          serverAddr, serverPort, deviceId: current.wireguardDeviceId || '',
+          oldPin: current.wireguardServerFingerprint || '', newPin: pin, confirmed: true,
+        } });
+        await loadConfig();
+      } else {
+        res = await saveConnection(payload);
+      }
       A.btnLoading(btn, false);
       if (res.needRestart) {
         configMsg.innerHTML = '<div class="inline-error" style="background:var(--color-warning-bg);border-color:color-mix(in srgb,var(--color-warning) 30%,transparent)">' +
@@ -860,7 +890,7 @@
           '<div class="inline-error__desc">请到连接概览查看服务器状态，或回到首页继续设置。</div></div></div>';
       }
       configMsg.classList.remove('hidden');
-      A.toast('配置已保存', 'success');
+      A.toast(rotate ? '指纹已验证并保存，正在重连' : '配置已保存', 'success');
       setTimeout(loadOverview, 600);
     } catch (err) {
       A.btnLoading(btn, false);
@@ -869,7 +899,6 @@
       configMsg.classList.remove('hidden');
       A.toast('保存失败：' + err.message, 'error');
     }
-    void curDashPort;
   });
 
   /* ============================================================

@@ -17,7 +17,7 @@ import (
 	"tunnel/internal/wireguard"
 )
 
-var ErrControlTLSIdentityMismatch = errors.New("control TLS identity does not match the enrollment invitation")
+var ErrControlTLSIdentityMismatch = errors.New("控制连接 TLS 指纹不匹配。仅在确认同一服务器换证后，才可在「客户端配置」中更新指纹。未完成注册请使用新邀请码")
 
 // Windows 全局策略只放行 IPv4 控制连接，首次注册成功后会自动连接 VPN。
 // 单独运行服务分享或应用代理时，保留系统的双栈拨号选择。

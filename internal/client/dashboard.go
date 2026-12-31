@@ -99,6 +99,7 @@ func (d *Dashboard) routes() {
 	d.mux.HandleFunc("/api/proxies", d.auth(d.handleProxies))
 	d.mux.HandleFunc("/api/logs", d.auth(d.handleLogs))
 	d.mux.HandleFunc("/api/config", d.auth(d.handleConfig))
+	d.mux.HandleFunc("/api/control/rotate-pin", d.auth(d.handleRotateControlPin))
 	d.mux.HandleFunc("/api/reload", d.auth(d.handleReload))
 
 	// 隧道级 CRUD（直接操作配置并热生效）
@@ -1069,7 +1070,7 @@ func (d *Dashboard) handleConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if pin := strings.ToLower(strings.TrimSpace(incoming.WireGuardServerFingerprint)); pin != "" && pin != baseline.WireGuardServerFingerprint {
 			if _, err := hex.DecodeString(pin); len(pin) != 64 || err != nil || current.WireGuardDeviceToken != "" || current.WireGuardEnrollmentToken != "" {
-				writeJSON(w, 400, map[string]string{"error": "控制证书指纹无效或已由邀请码绑定"})
+				writeJSON(w, 400, map[string]string{"error": "指纹格式无效或已由邀请码绑定。已注册设备请在新版客户端配置中单独验证并更新指纹。"})
 				return
 			}
 			incoming.WireGuardServerFingerprint = pin

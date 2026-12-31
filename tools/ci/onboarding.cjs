@@ -53,6 +53,7 @@ async function checkVPN(page, png) {
   let caps = { platform: 'linux', supportedModes: ['app-proxy', 'global'] };
   const elevationRequests = [];
   const webChecks = [];
+  const rotations = [];
   const submissions = [];
   const visible = (selector) => page.locator(selector).waitFor({ state: 'visible' });
   const click = (selector) => page.locator(selector).click();
@@ -77,6 +78,12 @@ async function checkVPN(page, png) {
       return send({ ok: true });
     }
     if (path === '/api/proxy/list') return send({ proxies: [] });
+    if (path === '/api/control/rotate-pin' && req.method() === 'POST') {
+      const rotation = req.postDataJSON();
+      rotations.push(rotation);
+      cfg.wireguardServerFingerprint = rotation.newPin;
+      return send({ ok: true, reconnecting: true });
+    }
     if (path === '/api/config') {
       if (req.method() === 'GET') return send(cfg);
       cfg = req.postDataJSON().config;
@@ -260,6 +267,31 @@ async function checkVPN(page, png) {
   await hidden('#vpnCheckBtn');
   check(await page.locator('#vpnCheckResult').textContent() === '', '连接中断后应清除上次检测结果');
   await hidden('#proxyAddresses');
+
+  step('已注册设备只在用户确认后单独验证新指纹，未完成注册仍使用邀请绑定');
+  await page.setViewportSize({ width: 1366, height: 820 });
+  const oldPin = 'a'.repeat(64), newPin = 'b'.repeat(64);
+  Object.assign(cfg, { dashboardUser: 'admin', logLevel: 'info', wireguardDeviceId: 'desktop',
+    wireguardServerFingerprint: oldPin, wireguardDeviceTokenPresent: true });
+  await page.reload();
+  await click('[data-view="config"]');
+  const field = page.locator('#cfgControlPin');
+  await page.waitForFunction(pin => document.querySelector('#cfgControlPin').value === pin, oldPin);
+  check(await field.isEditable(), '已注册设备无法编辑指纹');
+  await field.fill(newPin.toUpperCase());
+  page.once('dialog', dialog => dialog.dismiss());
+  await click('#saveConfigBtn');
+  check(!rotations.length, '取消后仍提交指纹');
+  page.once('dialog', dialog => dialog.accept());
+  await click('#saveConfigBtn');
+  await visible('#configMsg:has-text("配置已保存")');
+  const change = rotations[0];
+  check(rotations.length === 1 && change.confirmed && change.oldPin === oldPin && change.newPin === newPin &&
+    change.deviceId === 'desktop' && !change.token && submissions.length === 4, '指纹更新意外提交了其他设置');
+  Object.assign(cfg, { wireguardEnrollmentToken: '********', wireguardDeviceTokenPresent: false });
+  await click('#reloadConfigBtn');
+  await visible('#controlPinHint:has-text("邀请码绑定")');
+  check(!await field.isEditable(), '待消费的邀请码允许修改指纹');
 }
 
 // 只向本次测试的回环监听发送固定工具申请，实际的 DNS 操作在面板中拒绝。

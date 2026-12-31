@@ -419,8 +419,8 @@
             </div>
             <div class="field">
               <label class="field__label" for="cfgControlPin">控制连接 TLS 指纹</label>
-              <input class="input input--mono" id="cfgControlPin" autocomplete="off" placeholder="服务端提供的 SHA-256 指纹">
-              <div class="field__hint">从服务端「客户端接入」复制。未绑定时传统令牌连接为明文。使用邀请码的设备会自动验证。</div>
+              <input class="input input--mono" id="cfgControlPin" autocomplete="off" spellcheck="false" aria-describedby="controlPinHint" placeholder="服务端提供的 SHA-256 指纹">
+              <div class="field__hint" id="controlPinHint"></div>
               <div class="field__error"><span></span></div>
             </div>
             <div class="field">

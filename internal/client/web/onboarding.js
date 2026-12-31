@@ -66,7 +66,8 @@ window.createOnboarding = function ({ navigate, getConfig, saveConnection, refre
 
   function connectionIssue(reason) {
     const text = String(reason || '');
-    if (/identity does not match|指纹不匹配/i.test(text)) return '服务器身份不匹配。请停止重试，向管理员核实服务器地址和连接指纹。';
+    if (/identity does not match|指纹不匹配/i.test(text)) return '服务器身份不匹配。仅在确认同一服务器换证后，才可在「客户端配置」中更新 TLS 指纹。未完成注册请使用新邀请码。';
+    if (/invalid wireguard device credential/i.test(text)) return '服务器不接受本机的 VPN 设备凭据。请核对服务器和设备记录，换服务器时不能沿用旧设备身份。';
     if (/token 不正确/i.test(text)) return '接入令牌不正确，请让管理员在「客户端配置」中更新。';
     if (/server data plane is not ready/i.test(text)) return '服务器还没有准备好 VPN。请管理员检查 WireGuard 设置。客户端会自动重试，暂时无需更换邀请码。';
     if (/尝试过多|未就绪|未启用|未绑定|缺少|TLS 安全连接/i.test(text)) return text;
